@@ -41,24 +41,24 @@ test('LOADS.forget covers contactbook/', () => {
   assert.ok(LOADS.forget.some((p) => covers(p, 'contactbook/acme-bank.json')));
 });
 
-test('forgetting a person empties the book of every account whose person they are, and redacts their name in the books of others', () => {
+test('forgetting a person empties the book of the account whose person they are, deletes whole items that name them at their bank, and leaves another institution alone', () => {
   const dir = seed();
   const before = readBook(dir, 'acme-bank');
   assert.equal(before.items.length, 2);
   const r = forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
-  assert.equal(r.counts.contactbook, 3, 'one book emptied, two redacted (the other bank\'s book too: a full name is redacted in every book)');
+  assert.equal(r.counts.contactbook, 2, 'one book emptied, one with items deleted');
+  assert.deepEqual(r.contactbookRemoved, { 'acme-bank': { byStamp: 3, named: 0 }, 'acme-bank-sa': { byStamp: 0, named: 2 } }, 'counts per account, never text');
   // Their own account: an empty record, no seat, no items, and when it happened.
   assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')), { accountId: 'acme-bank', seat: null, items: [], nextId: 3, forgotten: ['2026-12-09'] });
   assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09', rules }), []);
-  // The special assets account at the same bank is a different person's, so its book stays, with their name removed everywhere.
+  // The special assets account at the same bank is a different person's: its seat stays, and the two items that name the person (one in its text,
+  // one in its source quote) are deleted whole, not rewritten.
   const sa = JSON.stringify(readJson(join(dir, 'contactbook', 'acme-bank-sa.json')));
-  assert.ok(!/Jordan|Sample/.test(sa), sa);
-  assert.match(sa, /\[removed\] signs off/);
-  assert.match(sa, /Robin Lee, Head of Special Assets, reports to \[removed\]/);
-  assert.equal(readBook(dir, 'acme-bank-sa').items.length, 2, 'the items are kept, redacted');
+  assert.ok(!/Jordan|Sample|\[removed\]/.test(sa), sa);
+  assert.equal(readBook(dir, 'acme-bank-sa').items.length, 0);
   assert.equal(readBook(dir, 'acme-bank-sa').seat.id, 'special_assets');
-  // Another institution: the same name may be someone else, so nothing is DROPPED there (no stamp of theirs is removed), but their full name is redacted in the text, as in every book.
-  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /\[removed\], the president, decides alone/);
+  // Another institution: the same name may be someone else, so nothing is deleted or rewritten there.
+  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /Jordan Sample, the president, decides alone/);
   assert.equal(readBook(dir, 'other-bank').items.length, 1);
 });
 
@@ -73,7 +73,7 @@ test('the audit log holds counts only, and a second request leaves an emptied bo
 test('through a unit of work with the deletion\'s own load list, the same result is written', async () => {
   const dir = seed();
   const r = await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
-  assert.equal(r.counts.contactbook, 3);
+  assert.equal(r.counts.contactbook, 2);
   assert.deepEqual(readBook(dir, 'acme-bank').items, []);
   assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten, ['2026-12-09']);
 });

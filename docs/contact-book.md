@@ -88,26 +88,32 @@ counting, the person it came from, and a status.
   credit officer", "Sample, Chief" or "Mr Sample the treasurer" cannot be written that way. The refusal names the word and says a principal
   can add it to the list if it is a real job word. A title that holds all the name tokens of a person on file at the bank is refused first,
   without repeating the name. All the lists are placeholders.
-- **The text** (at write time and again on confirm) may not hold: (a) any name token of a person on file at the same bank (the account's own
-  person and the person of every account of the same institution): a whole word, capitalised or in capitals (a token of two letters:
-  capitalised only); (b) an honorific and a capitalised word ("Mr Smith"); (c) words or opinions pinned on a named person ("X said",
-  "per X", "according to X", "X told us", X a capitalised word that is not a pronoun or a word of the bank's own name); (d) a quoted passage of
-  `knowledge.quoteWordLimit` (6) words or more. The contact's own words belong in the source quote, which `knownFor` never returns. A person
-  who is not on file cannot be recognised by name: (b) to (d) are what catches a stranger's name.
+- **The text** (at write time and again on confirm): a **reminder** to the principal who is typing, with a recorded flag (below). It flags: (a) any
+  name token of a person on file at the same bank (the account's own person and the person of every account of the same institution; when a name
+  on file has a comma and only title words after it, "Jordan Sample, Chief Credit Officer", only the part before the comma), written as a name:
+  capitalised or in capitals, a token of two letters capitalised only; (b) an honorific and a capitalised word ("Mr Smith"); (c) words or opinions
+  pinned on a named person ("X said", "per X", "according to X"), where X is not a role: a subject made of title or seat words (the CCO, the
+  committee, management, the special assets group) is a role, and "The CCO wants bids by Friday" is stored without the flag; (d) a quoted passage
+  of `knowledge.quoteWordLimit` (6) words or more. The contact's own words belong in the source quote, which `knownFor` never returns.
+- **Every stored free-text field** (text, title, quote) is stored as `normaliseStored` makes it (NFKC, invisible characters removed), and every
+  detection (names, personal words, a deletion request) runs on a normalised and folded copy, so a zero-width character, a soft hyphen or
+  mathematical letters cannot hide a name or a word.
 - **Ids:** an item's id comes from `nextId`, never reused, even after a deletion empties the book.
-- **Duplicates:** a proposed item carries `source.proposalId` and `source.index` (its place in the proposal); the same pair is never stored
-  twice, whatever became of the first (a rejected one is not proposed again). A proposal id with no index is a duplicate when the kind and text
-  are the same; a public page is a duplicate when the kind, address and quote are the same.
+- **Duplicates:** a proposed item carries `source.proposalId` and `source.index` (its place in the proposal); the same pair is never stored twice. A
+  proposal id with no index is a duplicate when the kind and text are the same; a public page is a duplicate when the kind, address and quote are
+  the same. A rejected proposal is **removed from the file**, text and quote with it; the book keeps only the pair (`rejected`), so it is not
+  proposed again.
 - **A seat removed from the rule file** is not dropped: the roster still shows it, marked "no longer in contacts.json".
 
 ### Hand entry, proposals and confirming
 
 By hand an item is confirmed by the principal who records it. A later phase will add items as `proposed` (with the proposal it came from, its
-index and the words it rests on; `proposedBy` is an id such as `call.extract`, never a name), and a principal confirms or rejects each.
-**Confirming runs every check again**, with the principal's edits (`text`, `title`, `seatRef`, `who`, `byDate`, `kind`) applied, under the rules
-as they are then: the personal-life check, the kind being on, the source, the dates, the title. The names of the fields that were edited are
-kept on the item. The source stays as it was said. Only a confirmed, unexpired, open item of the current person, of a kind that is enabled
-now, is "known".
+index and the words it rests on; `proposedBy` is an id such as `call.extract`, never a name), and a principal confirms or rejects each. **A
+proposal is checked exactly like a confirmed item**: text that would need the flag cannot be stored as a proposal at all, and a proposal cannot carry
+the flag (nobody has taken responsibility for it). **Confirming runs every check again**, with the principal's edits (`text`, `title`, `seatRef`,
+`who`, `byDate`, `kind`) applied, under the rules as they are then: the personal-life check (and the flag, if the principal's edit needs it), the
+kind being on, the source, the dates, the title. The names of the fields that were edited are kept on the item. The source stays as it was said.
+Only a confirmed, unexpired, open item of the current person, of a kind that is enabled now, that was stored without the flag, is "known".
 
 ## Readers
 
@@ -116,7 +122,7 @@ now, is "known".
   address; the channel), not the principals' names, not the person keys. It filters to kinds that are enabled in the rules passed, which are
   checked first. It returns nothing for an account whose person is suppressed. **It runs the names check again against the people on file
   now** (a person can be put on file after an item was written) and leaves out an item that fails; the number left out is the array's
-  `withheld` property (not part of its data or its JSON). It also leaves out an item whose text or title mentions a **suppressed** person (a
+  `withheld` property (not part of its data or its JSON). It also leaves out every item stored with `--not-personal`, and leaves out an item whose text or title mentions a **suppressed** person (a
   forgotten person is no longer on file, so the names check cannot see them), found as `mentionsSuppressed` in `src/sweep.mjs` finds them (the
   suppression entries are hashes; every name the bank goes by and its key are tried), and counts it in `withheld`. It reads `accounts/` and `suppression.json`, so a later phase's load list must hold
   both. `test/contactbook-handoff.test.mjs` proves the projection holds nothing else.
@@ -126,59 +132,38 @@ now, is "known".
 
 ## The personal-life check
 
-It reads **English only**, and it is a **floor**: a principal reads every item before it is confirmed, and a refusal is never a promise that what
-passed is harmless. Before anything is stored, the text, a job title and a quote are checked, and again when a principal confirms. A principal's
-name (`--by`) and a proposer's id are checked too: a name field may hold no email address, phone number or street address, and `proposedBy`
-must be an id. The text that is stored is the normalised text (NFKC, invisible format characters removed), not the raw input.
+**What it is.** A reminder to the principal who is typing, in English only. A word list cannot recognise every way of writing something
+personal, so it is not a wall. The walls are elsewhere and are exact: contact details are refused by pattern; anything a list flags is stored only
+with a deliberate, recorded flag; nothing flagged and nothing that names a person is returned by `knownFor`; a deletion request removes whole
+items; no model-facing action can load the book (`LOADS`, `src/uow.mjs`).
 
-The text is **normalised** for the check: NFKC (full-width letters, digits and the full-width at sign become ordinary), invisible format
-characters removed (zero-width space, soft hyphen), the Cyrillic and Greek letters that look like Latin ones folded, marks inside words
-taken out ("husb-and", "w.i.f.e"), letters spaced out joined ("h u s b a n d"), and one space inside a long word allowed ("husb and"). Then:
+**Refused, no override:** a contact detail found by pattern (an email address, also spelled out; a phone number, also in digit words or with any
+separator; a street address or a PO box; a long run of digits), and what is structurally invalid (a blocked source link, a quote with an address).
+The message says a business address or number belongs on the account, and that a loan, ticket or reference number does not belong in an item.
 
-- **Email:** an address, one with no dot in the domain, one with spaces round the at sign, and the spelled-out forms ("jordan at acmebank dot
-  test", "[at]", "(dot)", "jordan at acmebank.test", "acmebank dot test"). The message says an address belongs on the account.
-- **Phone:** runs of digits with spaces, dots, dashes, slashes or brackets between them, of 10 to 15 digits, a 10 to 15 digit run, the 7-digit
-  form ("555 0100"), and seven or more digit words in a row ("five five five ..."). Dates (2026-12-01, 12/09/2026), dollar amounts, numbers with
-  thousands separators and lists of years do not count, and a loan count or an amount under 10 digits passes. The message says a phone number
-  belongs on the account and that a loan, ticket or reference number does not belong in an item either; leave it out.
-- **Address:** a number, up to four words and a street word (Street, Avenue, Road, Boulevard, Terrace, Circle, Parkway, Highway; and Drive,
-  Lane, Court, Way, Place, Trail, Square and their abbreviations when the words around them are capitalised, so "30 days on the way" and "12
-  loans in place" pass), and a PO box. The message says a business address belongs on the account.
-- **Three outcomes for words, in `contacts.json`.** Word lists alone cannot settle the ambiguous cases, so a principal is put on exactly those.
-  - `knowledge.refuse`: words and phrases about a person's life that no business use needs (wife, husband, spouse, chemo, widowed, hubby, mom,
-    hospice, miscarriage, FMLA, pregnan*, Christian, Muslim, Jewish, Baptist, Ramadan, GOP, "her ex", "friend of", ...). **Refused; no
-    override.** A plural, "s" or "'s" after a word counts as it; a term ending in `*` matches any ending.
-  - `knowledge.confirm`: wording that is risky whatever surrounds it (surgery, mental health, treatment for, diagnosis, on leave for, had a baby,
-    union member, "a stroke", "goes to mass", ...). **Not stored unless the principal adds `--not-personal`** (API `notPersonal: true`), which is
-    recorded on the item with who and when (`notPersonal: { by, at, about }`; `knownFor` does not expose it). The message says what was matched,
-    why it may be personal, and what to do: reword it if it is about a person; add `--not-personal` if it is about the bank's business.
-  - `knowledge.confirmWithCue`: words that are usually business (hospital, church, funeral, rehab, child, son, daughter, mother, sick, lives,
-    recovering from, "a democrat", "voted for", dating, ...). The same, but **only when a personal cue is in the same sentence**
-    (`knowledge.personalCues`): he, she, him, his, her, hers, they, them, their, "contact", the role nouns of the title vocabulary (CCO, CFO,
-    president, officer, lender, head, chief, manager, ...), or the sentence opens with a bare verb with no subject (`knowledge.cueVerbs`:
-    "Goes to temple", "Lives in ..."). ("member", "back" and "date" are not listed alone: "back pain", "dating" are phrases.)
-  - `knowledge.ordinaryPhrases` ("surgery center", "credit union", "funeral home", "child care", "family office", "hospital loan", "stroke of the
-    pen", ...) are taken out of the text before any list is looked at.
-  - A proposal may carry confirm wording (nobody has confirmed it); **confirming it runs the check again** and needs the flag. A refuse outcome
-    can never be flagged away. The reviewer's 34 sensitive texts all end in refuse or confirm; its 34 ordinary banking texts are all accepted
-    (`test/contactbook-round3.test.mjs`). Every key of every list is checked, any category name may be added, and the five original categories
-    are required in `refuse`.
+**Stored only with `--not-personal`** (API `notPersonal: true`; recorded on the item as `notPersonal: { by, at, about }`): **every** word-list hit,
+a name on file written as a name, an honorific and a name, reported speech by a named person, and a quotation of six words or more. The message says
+what was matched and why it may be personal, and what to do: reword it if it is about a person; add `--not-personal` if it is about the bank's
+business. The flag is the principal's, not the model's, and it makes the item invisible to `knownFor`. Nothing here is impossible to store.
 
-A refusal names the category and the one matched word or phrase, and nothing refused is stored anywhere (the audit log holds ids and codes).
+- `knowledge.confirm`: words and phrases about a person's life, wherever they are (wife, husband, chemo, surgery, mental health, treatment for,
+  diagnosis, on leave for, had a baby, union member, Christian, Baptist, Ramadan, GOP, dialysis, "her ex", "friend of", "personal bankruptcy",
+  ...). A plural, "s" or "'s" after a word counts as it; a term ending in `*` matches any ending.
+- `knowledge.confirmWithCue`: words that are usually business (hospital, church, funeral, rehab, child, son, daughter, mother, sick, lives,
+  recovering from, "a democrat", "voted for", ...), flagged only when a **personal cue** is in the same sentence or the one before it
+  (`knowledge.personalCues`: he, she, him, his, her, hers, they, them, their, "contact", and the role nouns of the title vocabulary: CCO, CFO,
+  president, officer, lender, head, ...), or the sentence opens with a bare verb with no subject (`knowledge.cueVerbs`: "Goes to temple").
+- `knowledge.ordinaryPhrases` ("surgery center", "credit union", "funeral home", "child care", "family office", "hospital loan", "Baptist
+  Health", "wheelchair ramps", "stroke of the pen", ...) are taken out of the text before any list is looked at, longest first.
+- Before the lists are matched the text is folded: accents and the letters of the guard's fold table are plain letters, Cyrillic and Greek
+  look-alikes are Latin ("cáncer", "dıvorce", "ѡife", "ϲhemo"), marks inside words and spaces inside long words are allowed ("husb-and", "h u s b a n
+  d").
+- Every key of both lists is checked, any category name may be added, and the five original categories are required in `confirm`.
 
-**Decisions where the rule left room.** Bare `home`, `health` and `family` still pass, so `home office`, `health of the portfolio` and `family
-office` are accepted; so are `parent bank`, `credit union` and `church loans`. Possessive phrases are listed for `his`, `her` and `their`.
-"Friend of" is in the lists (relationships): who knows whom is a profile of a person built from what was said. A business remark still
-passes ("The president has final say on any sale"). "Lives in", "hospital" and the like are cue words (they need a cue), where the review
-suggested "lives in" for the always-confirm list: "The file lives in the shared drive" is not about a person, and "The CCO lives in ..."
-and "Lives in ..." are caught by the cue.
-
-**Its limits.** It cannot read a sentence. It reads English: "Su esposa está enferma" passes. It misses a euphemism ("going through a
-separation"), an age, retirement plans, a club, a politician's name, a cue-less remark ("Out for surgery next week"), and anything by
-implication. A listed always-word in a business use is refused ("Cancer center loans"): reword it. It does not read the quote's meaning, only
-its words. A person's name is recognised only when the person is on file at the bank (see the text and title rules above), and then only
-when written as a name (capitalised, or in capitals): a person named Will Price on file does not stop "the bank will sell if the price is
-right". A phone-shaped or long digit run is refused even when it is a loan number.
+**How well it works, said plainly.** Words the lists do not know are stored without the flag. On the reviewer's 54 sensitive texts, after the terms
+the review pointed at were added, none was stored without the flag; on 30 fresh sentences written in different words, 14 were (a therapist, a
+veteran with PTSD, a sister who is a senator, "drinks too much", a lake house). That second number is the honest one, and it will never be zero.
+A principal still reads every item. Of the reviewer's 51 ordinary banking texts, none is refused and none needs the flag.
 
 ## What is switched off, and why
 
@@ -192,31 +177,29 @@ shipped. `seatsNote` says it is a PLACEHOLDER a principal may edit, and why it c
 
 ## A deletion request
 
-`outbound account forget-person` **needs a name** (`--name`) for anyone who is not the person on the account now: an address alone stops
-before anything is changed, whether or not a book exists, because the books are found by name (the stamps are hashes of it). Then it walks
-**every book**:
+`outbound account forget-person` **needs a name** (`--name`) for anyone who is not the person on the account now: an address alone stops before
+anything is changed, whether or not a book exists. Then it walks **every book**, and **deletes whole items; it never rewrites text inside one**
+(an item about a person with the name cut out is still about that person):
 
-- **the account it is run for, when the forgotten person is its current person: the book is emptied** (the seat and every item, whatever stamp
-  it carries). A corrected spelling or a changed surname leaves earlier entries under another stamp, so they would not be found by the name;
-  emptying the book is the safe side. *Known limit: correcting a name on an account makes the earlier items read as from a previous contact
-  (the stamp is of the name tokens); there is no re-stamp command yet.*
-- **at their bank** (an account of the same institution, an account that holds them now, or an account that no longer exists): drops the seat
-  and every item whose `person` equals theirs, or whose `personAlt` (first and last name) equals theirs; "Jordan A. Sample", "Jordan Alex
-  Sample", "Sample, Jordan" and "Sample Jordan" go with "Jordan Sample". **A first-and-last-name match only is not deleted when the entry
-  carries the stamp of that account's current person** (a different person with the same first and last name): that account is returned for a
-  look. An entry with a stamp of an earlier form goes from every book at the bank; one with no stamp goes from the book of the account it is run
-  for and of an account that holds them now;
-- **at another institution**: **never deleted** (the same name may be someone else); a book that holds a matching stamp, strict or first-and-last,
-  is returned in the result (`contactbookReview`), and the command prints one plain line telling the principal to look at that book and, if it is
-  them, run the deletion from that account.
+- **the account it is run for, when the forgotten person is its current person: the book is emptied** (the seat and every item).
+- **at their bank** (an account of the same institution, an account that holds them now, or one that no longer exists), an item goes if (i) it
+  carries their stamp in any form (all the name tokens, first and last only, an earlier form of the stamp), or (ii) it **names them**: a free-text
+  field (text, title, quote) holds a token of their name written as a name (capitalised or in capitals, with or without a possessive; letters with
+  accents and the fold table's letters found as written or folded), or dotted initials ("J.S.", "J. S."). When the name has a comma and only title
+  words after it, only the part before the comma is the name. **Not deleted:** an item that matches on first and last name only and carries the
+  stamp of that account's CURRENT person, who is someone else (the account is returned for a look). An item with no stamp goes from the book of the
+  account it is run for and of an account that holds them now. When the person was a **former** person of the run account, every item of that
+  account's book that is not the current person's goes too, so an earlier spelling is not missed.
+- **at another institution**: nothing is deleted (the same name may be someone else); a book with a matching stamp is returned in the result
+  (`contactbookReview`), and the command prints one plain line telling the principal to look at it.
+- **a book that is not valid JSON or not a book**: at an account of their bank it is replaced by an empty book and reported
+  (`contactbookDamaged`); at any other account, or when no account record exists for the file, it is skipped and reported
+  (`contactbookSkipped`). It never stops the request, which finishes every other store; the command says which books could not be handled.
 
-Then, **in every book**, their name is redacted in every free-text field (text, title, quote, address): the full name in either order (letters with
-accents, and the letters of the fold table in `src/guard.mjs` such as ø, ł, ß, found as written or folded), an initial and the surname ("J.
-Sample", "J Sample", "jsample"), a handle ("jordan.sample", "jordans"); in a book at their bank, each name token on its own too (three letters or
-more, whole word, capitalised), "Jordan S.", and the capital initials ("J.S.", "J. S.", "JS"). A character outside the basic plane (an emoji) never
-stops the redaction. This is the contact book's own pass; the older stores keep their own matcher. The document is not deleted (it cannot be,
-inside a unit of work); it keeps its `nextId` and gains the date in `forgotten`. After a deletion nothing `knownFor` returns from a book at the
-bank holds a token of the name (`test/contactbook-round2.test.mjs`).
+The result and the command's lines give counts per account (removed by stamp, removed because they named the person), never text. The document is
+not deleted (it cannot be, inside a unit of work); it keeps its `nextId` and gains the date in `forgotten`. Bare initials without dots ("JS") are
+not recognised anywhere. A name that is also an ordinary word deletes more than it should (an item with "Sample-size" goes, whole): the deletion errs
+toward deleting.
 
 The deletion leaves a suppression entry (hashes only; a name in any script is a name, `src/guard.mjs`). No seat or item can be recorded for a
 suppressed person, and the person cannot be named on an account again; if one were forced on the account, the book would still refuse.
@@ -232,10 +215,13 @@ source file names it (`test/contactbook-handoff.test.mjs`). The platform's path 
 
 ## Before any model reads it
 
-`knownFor` is read by nothing but the book's own code and the principals' screens. `test/contactbook-round3.test.mjs` fails if any other file
-under `src/` (or `cli.mjs`) uses it. **The first model-facing reader must not be added before free text has a further check**: a person who is
-not on file cannot be recognised by name, and nicknames ("Jordy"), initials, and words quoted without quotation marks pass the checks above.
-The checks are a floor for what a principal reads, not a screen for what a model sees.
+`knownFor` is read by nothing but the book's own code and the principals' screens. **The first model-facing reader must not be added before free
+text has a further check**: a person who is not on file cannot be recognised by name, nicknames ("Jordy"), initials and words quoted without
+quotation marks pass the checks above, and the personal-wording lists are English and incomplete. The checks are a floor for what a principal reads,
+not a screen for what a model sees. `test/contactbook-handoff.test.mjs` has a **tripwire**: it walks every file under `src/` and fails when any
+file other than `contactbook.mjs` and `forget.mjs` imports the book's module (a static import, a dynamic import or a re-export), or when a
+model-facing file names the book at all. It is a tripwire, not the wall. **The wall is `LOADS`** (`src/uow.mjs`): no model-facing action's load list
+can read `contactbook/`. Everything else imports the checks from `src/contactcheck.mjs`.
 
 ## What later phases will add
 
@@ -249,14 +235,27 @@ The checks are a floor for what a principal reads, not a screen for what a model
 The shape above (the person stamp, `nextId`, the dated `forgotten`, `done`, the `(proposalId, index)` pair, edits at confirmation) is what
 those phases need, so the document does not change again for them.
 
+## Known limits
+
+- Personal wording the lists do not know is stored without the flag.
+- Items stored with the flag, and items that name a person on file, never reach `knownFor`; nothing in the book reaches a model yet.
+- Bare initials ("JS") and nicknames ("Jordy") are not recognised, in the checks or in a deletion request.
+- A person who is not on file cannot be recognised by name; only an honorific, reported speech and a long quotation catch a stranger's name.
+- A sentence-initial word that is also a name on file ("Will the bank sell ...", "May 2026" with a Will or a May on file) needs the flag.
+- A title typed into the name field of an account ("Jordan Sample, Chief Credit Officer") is read as a name, the title words after a comma are
+  not made names, but the stamp (`personKeys`) still uses every word. A title such as "Partner of the owner" or a quoted title is accepted.
+- A credential the honorific set does not know ("MBA", "MAI") is part of the name when written with no comma or after a one-word left side.
+- Correcting a name on an account makes earlier items read as from a previous contact (the stamp is of the name words); there is no re-stamp.
+- A rule file that is not valid JSON stops every command at `loadRules()`; the message names the file.
+- Two writes at the same moment can lose one (`saveBook` is a plain write); two single-kind items observed on the same day are ordered by when
+  they were recorded.
+- English only.
+
 ## Decisions for a principal and counsel
 
 1. **The reading of B.6.5 itself.** Is a role at the bank, a decision process and the firm's own dealings, recorded against an account whose
    person is named, within items 2 and 4? Decision D13 and open question 25 in `docs/listening-sources.md`.
 2. **Whether `tenure` and `public_statement` may ever be turned on.**
-3. The seats, the expiry periods, the horizon, the title words, the regulators and the `refuse` words in `contacts.json` are placeholders to review.
-4. Known and left for a later round: two writers that read the same document can lose an update (`saveBook` is a plain write: a lock or a
-   compare-and-swap is needed when the CLI and a worker both write); and two single-kind items observed on the same day are ordered by
-   when they were recorded.
-5. Whether the items of a former contact should be kept for the record at all, or removed when the person is replaced (today they are kept,
+3. The seats, the expiry periods, the horizon, the title words, the regulators and the `confirm` and `confirmWithCue` words in `contacts.json` are placeholders to review.
+4. Whether the items of a former contact should be kept for the record at all, or removed when the person is replaced (today they are kept,
    apart and unused, and removed by a deletion request).

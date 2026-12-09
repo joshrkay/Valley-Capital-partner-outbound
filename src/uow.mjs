@@ -260,7 +260,8 @@ export function snapshotFromDir(dir, prefixes = ['']) {
       if (/\.tmp-\d+$/.test(name) || !prefixes.some((p) => covers(p, r))) continue;   // a write in progress, or not loaded
       const raw = readFileSync(a, 'utf8');
       const k = kindOf(r);
-      if (k === 'json') snap.docs[r] = JSON.parse(raw);
+      // A contact book that is not valid JSON must not stop a deletion request (src/forget.mjs): it is loaded as a marker the request can see.
+      if (k === 'json') { try { snap.docs[r] = JSON.parse(raw); } catch (e) { if (!r.startsWith('contactbook/')) throw e; snap.docs[r] = { __unreadable: true }; } }
       else if (k === 'log') snap.logs[r] = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l));
       else snap.texts[r] = raw;
     }

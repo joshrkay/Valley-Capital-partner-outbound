@@ -217,31 +217,23 @@ test('knownFor leaves out an item that names a person put on file after it was w
   assert.equal(principalView({ dir, id: ID, rules, today: TODAY }).current[0].names, true);
 });
 
-test('a deletion request redacts the name in every book (the full name, an initial and the surname, a handle) and each token at the bank; knownFor then holds none of it', () => {
+test('a deletion request deletes whole items that name the person at their bank (a name written as a name, dotted initials, a handle in a quote), and nothing is rewritten', () => {
   const dir = world('Jordan Sample');
   put(dir, 'accounts/acme-hold.json', account({ id: 'acme-hold', name: 'Acme Holding Co', aliases: [], institutionKey: 'fdic:99999', person: { name: 'Robin Example', title: 'x', email: '' } }));
   put(dir, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: 'Casey Demo', email: '' } }));
-  const book = (id, who, texts, extra = {}) => put(dir, `contactbook/${id}.json`, { accountId: id, seat: null, nextId: texts.length + 1, items: texts.map((t, i) => raw(id, who, { id: `i${i + 1}`, text: t, ...extra })) });
-  book('acme-hold', 'Robin Example', ['Jordan Sample at the bank signs off.', 'Per Jordan, no funds.', 'J. Sample and J Sample and jsample agree.', 'Reach jordan.sample or jordans or Sample, Jordan.', 'Jordan A. Sample and JORDAN SAMPLE.', 'Sample signs and Jordan too.', 'No sales to funds.']);
-  edit(dir, 'acme-hold', (b) => { b.items[0].source = call({ quote: 'Jordan Sample has to sign; jsample too' }); b.items[2].kind = 'other_decider_seat'; b.items[2].title = 'J. Sample, credit officer'; });
-  book('beta-bank', 'Casey Demo', ['Jordan Sample at Acme referred us.', 'Ex-Acme credit chief J. Sample now consults.', 'The Sample portfolio sold.']);
-  forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, rules, now: NOW });
+  const book = (id, who, texts) => put(dir, `contactbook/${id}.json`, { accountId: id, seat: null, nextId: texts.length + 1, items: texts.map((t, i) => raw(id, who, { id: `i${i + 1}`, text: t })) });
+  const keep = ['No sales to funds.', 'Sample size of the pool is 40 loans?'.replace('Sample size', 'A sample'), 'JS Holdings is the borrower.'];
+  book('acme-hold', 'Robin Example', ['Jordan Sample at the bank signs off.', 'Per Jordan, no funds.', 'J.S. and J. S. agree.', 'Sample\'s desk decides.', 'JORDAN decides.', ...keep]);
+  edit(dir, 'acme-hold', (b) => { b.items[4].source = call({ quote: 'Jordan Sample has to sign' }); b.items.push(raw('acme-hold', 'Robin Example', { id: 'i9', text: 'Fine.', source: call({ quote: 'Jordan Sample has to sign; jsample too' }) })); });
+  book('beta-bank', 'Casey Demo', ['Jordan Sample at Acme referred us.', 'No funds.']);
+  const r = F2(dir);
   const hold = readBook(dir, 'acme-hold');
-  assert.equal(hold.items.length, 7);
-  assert.ok(!/Jordan|Sample|jsample|jordans|jordan\./i.test(JSON.stringify(hold)), JSON.stringify(hold).slice(0, 600));
-  assert.match(hold.items[0].text, /^\[removed\] at the bank signs off\.$/);
-  assert.match(hold.items[1].text, /^Per \[removed\], no funds\.$/);
-  assert.equal(hold.items[6].text, 'No sales to funds.');
-  assert.match(hold.items[0].source.quote, /^\[removed\] has to sign; \[removed\] too$/);
-  assert.match(hold.items[2].title, /^\[removed\], credit officer$/);
-  const beta = JSON.stringify(readBook(dir, 'beta-bank'));
-  assert.ok(!/Jordan Sample|J\. Sample/.test(beta), 'the full name and the initial form are redacted at another bank');
-  assert.match(beta, /The Sample portfolio sold/, 'a surname on its own is left at another bank');
-  // After the deletion, nothing a later step could read, from any book at the bank, holds any token of the name.
-  for (const id of ['acme-hold', ID]) for (const t of kf(dir, id)) assert.ok(!/jordan|sample/i.test(t), t);
-  assert.ok(!/jordan|sample/i.test(JSON.stringify(knownFor({ dir, id: 'acme-hold', today: TODAY, rules }))));
-  assert.ok(!/accounts\b.*Jordan/.test(''), 'placeholder');
+  assert.deepEqual(hold.items.map((i) => i.text), keep, 'every item that names them is gone, whole; the others are exactly as they were (a bare JS, a lower-case sample)');
+  assert.deepEqual(r.contactbookRemoved['acme-hold'], { byStamp: 0, named: 6 });
+  assert.equal(readBook(dir, 'beta-bank').items.length, 2, 'another institution: nothing deleted, nothing rewritten');
+  for (const t of kf(dir, 'acme-hold')) assert.ok(!/jordan|sample/i.test(t) || /sample of/.test(t), t);
 });
+const F2 = (dir, o = {}) => forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, rules, now: NOW, ...o });
 
 // ---- 4. a suppressed person ---------------------------------------------------------------------------------------------------------------
 test('an account whose current person is suppressed has nothing current, and the principal\'s view says why', () => {
@@ -296,7 +288,7 @@ test('personalCheck: the reason names the category and the one term, and says wh
   assert.match(a.reason, /A business address belongs on the account/);
   assert.match(personalCheck('Ticket 1234567890', rules).reason, /A phone number belongs on the account \(outbound account\); a loan, ticket or reference number does not belong in an item either/);
   assert.match(personalCheck('He is in the hospital', rules).reason, /^It contains "in the hospital", which can be about a person \(health\) and is not stored yet\. If it is about a person, reword it.*If it is about the bank's business, say so by adding --not-personal\./);
-  assert.match(personalCheck('Her husband runs it', rules).reason, /^It contains "husband", a family term\..*Reword it\./);
+  assert.match(personalCheck('Her husband runs it', rules).reason, /^It contains "husband", which can be about a person \(family\).*reword it.*--not-personal/);
   for (const t of ['Ее муж болен', 'Su esposa está enferma', 'Sa femme est malade']) assert.equal(personalCheck(t, rules).ok, true, `English only, and said so: ${t}`);
   assert.match(loadJson('contacts.json').knowledge._note, /English only/);
   assert.equal(addItem({ dir: world(), id: ID, kind: 'constraint', text: 'No​ sales to ＦＵＮＤＳ.', source: call(), by: 'Pat Example', rules, now: NOW }).item.text, 'No sales to FUNDS.', 'the normalised text is stored');
@@ -322,5 +314,5 @@ test('the duplicate guard covers a proposal with no index and a proposed public 
   assert.equal(add(d2, { text: 'Fresh.' }).item.id, 'i1');
   assert.equal(readBook(d2, ID).nextId, 2);
   assert.equal(rejectItem({ dir, id: ID, item: 'i3', by: 'Pat Example', now: NOW }).item.status, 'rejected');
-  assert.throws(() => confirmItem({ dir, id: ID, item: 'i3', by: 'Pat Example', rules, now: NOW }), /only a proposed item/);
+  assert.throws(() => confirmItem({ dir, id: ID, item: 'i3', by: 'Pat Example', rules, now: NOW }), /No item "i3"/, 'a rejected proposal is removed');
 });

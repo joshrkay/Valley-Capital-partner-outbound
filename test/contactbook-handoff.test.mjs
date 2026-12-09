@@ -69,11 +69,24 @@ test('each of the book\'s own actions loads only what it uses: one account\'s bo
   assert.ok(!contactbookLoads('write', ID).some((x) => covers(x, 'contactbook/acme-bank-sa.json')), 'a change reads no other account\'s book');
 });
 
-test('every source file that reaches a model, a search or a mailbox names no contact book', () => {
-  const files = ['score.mjs', 'triage.mjs', 'draft.mjs', 'research.mjs', 'guard.mjs', 'calls.mjs', 'candidates.mjs', 'paper.mjs', 'events.mjs', 'accounts.mjs', 'routes.mjs', 'sweep.mjs', 'model.mjs', 'mailbox.mjs', 'pilot.mjs', 'network.mjs', 'outcomes.mjs',
-    ...readdirSync(new URL('../src/retrieval/', import.meta.url)).map((f) => `retrieval/${f}`)];
-  for (const f of files) assert.doesNotMatch(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), /contactbook|contact-book|contact book/i, `src/${f} must not read the contact book`);
-  assert.doesNotMatch(readFileSync(new URL('../src/platform/worker.mjs', import.meta.url), 'utf8'), /contactbook/i, 'no worker job kind runs on the book yet');
+// A TRIPWIRE, not the wall. The wall is LOADS (src/uow.mjs): no model-facing action's load list can read contactbook/, which the first test
+// above proves. This test walks every file under src/ and fails when one of them starts to name the book's module: a static import, a dynamic
+// import or a re-export all name 'contactbook.mjs' in a path (a comment that says so is fine). Only contactbook.mjs itself, forget.mjs (the deletion request) and cli.mjs (a principal's
+// command) may. Everything else imports the checks from contactcheck.mjs. A file that reaches the module another way (a computed path) is not
+// caught by this; LOADS still stops it reading the data. The first model-facing reader must also wait for a further check of free text
+// (docs/contact-book.md, Known limits).
+test('tripwire: no file under src/ other than contactbook.mjs and forget.mjs names the contact book\'s module, and none that reaches a model names the book at all', () => {
+  const walk = (d) => readdirSync(new URL(`../src/${d}`, import.meta.url), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}${e.name}/`) : [`${d}${e.name}`]));
+  const files = walk('').filter((f) => f.endsWith('.mjs'));
+  assert.ok(files.length > 40);
+  const MAY_NAME_THE_MODULE = new Set(['contactbook.mjs', 'forget.mjs']);
+  const MAY_NAME_THE_BOOK = new Set(['contactbook.mjs', 'contactcheck.mjs', 'forget.mjs', 'uow.mjs', 'people.mjs']);   // uow.mjs holds the load lists; people.mjs has one comment that says its title check is the book's
+  for (const f of files) {
+    const text = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+    if (!MAY_NAME_THE_MODULE.has(f)) assert.doesNotMatch(text, /(?:from|import)\s*\(?\s*['"`][^'"`]*contactbook\.mjs/, `src/${f} must not import the contact book's module`);
+    if (!MAY_NAME_THE_BOOK.has(f)) assert.doesNotMatch(text, /contactbook|contact-book|contact book/i, `src/${f} must not name the contact book`);
+  }
+  assert.match(readFileSync(new URL('../src/people.mjs', import.meta.url), 'utf8'), /from '\.\/contactcheck\.mjs'/, 'the people directory takes the checks from contactcheck.mjs');
   assert.doesNotMatch(JSON.stringify({ ...rules.scoring, ...rules.triage, health: undefined }), /contactbook/i);
 });
 

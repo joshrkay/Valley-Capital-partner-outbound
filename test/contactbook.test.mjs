@@ -71,7 +71,7 @@ test('broken rule shapes are refused with plain messages', () => {
   assert.match(bad((c) => { delete c.knowledge.kinds.commitment.graceDays; }).join('\n'), /commitment\.graceDays must be a whole number/);
   assert.match(bad((c) => { c.knowledge.kinds.next_step.expiresAfterDays = 30; }).join('\n'), /carries a date, so it has graceDays/);
   assert.match(bad((c) => { c.knowledge.kinds.tenure.enabled = true; }).join('\n'), /tenure still has \[CONFIRM\] in it, so it must stay off/);
-  assert.match(bad((c) => { delete c.knowledge.refuse.health; }).join('\n'), /refuse\.health must be a list/);
+  assert.match(bad((c) => { delete c.knowledge.confirm.health; }).join('\n'), /confirm\.health must be a list/);
 });
 
 test('an error in the rule file stops an action before anything is written', () => {
@@ -87,7 +87,8 @@ test('the personal-life check refuses a note about a person\'s life, an address 
   assert.equal(r1.ok, false);
   assert.equal(r1.category, 'family');
   assert.equal(r1.match, 'husband');
-  assert.match(r1.reason, /"husband", a family term/);
+  assert.match(r1.reason, /"husband", which can be about a person \(family\) and is not stored yet/);
+  assert.equal(r1.tier, 'confirm');
   assert.equal(personalCheck('call his mobile 555 0100', rules).category, 'phone');
   assert.equal(personalCheck('lives on Maple Street', rules).category, 'home');
   assert.equal(personalCheck('He is out for surgery next week', rules).category, 'health');
@@ -110,8 +111,8 @@ test('false positives: ordinary business words pass (the decision), whole words 
   assert.deepEqual(personalCheck('Hospital loans are not for sale.', rules), { ok: true });
   assert.equal(personalCheck('He is in the hospital.', rules).category, 'health');
   // A word that is never ordinary banking language is refused wherever it is.
-  assert.equal(personalCheck('Cancer centers are not for sale.', rules).category, 'health');
-  const other = clone(); other.knowledge.refuse.family = ['spouse'];
+  assert.equal(personalCheck('Cancer centers are not for sale.', rules).category, 'health');   // flagged: stored only with --not-personal
+  const other = clone(); other.knowledge.confirm.family = ['spouse'];
   assert.deepEqual(personalCheck('her husband', other), { ok: true }, 'the lists decide; the file is the rule');
 });
 
@@ -235,7 +236,8 @@ test('a proposed item (phase 2 will make them): needs the proposal and the quote
   const r = rejectItem({ dir, id: ID, item: p2.item.id, by: 'Sam Example', now: NOW });
   assert.equal(r.item.status, 'rejected');
   assert.equal(r.item.rejectedBy, 'Sam Example');
-  assert.throws(() => confirmItem({ dir, id: ID, item: p2.item.id, by: 'Sam Example', rules, now: NOW }), /is rejected/);
+  assert.throws(() => confirmItem({ dir, id: ID, item: p2.item.id, by: 'Sam Example', rules, now: NOW }), /No item/, 'a rejected proposal is removed from the file');
+  assert.ok(!JSON.stringify(readBook(dir, ID)).includes('participations'), 'text and quote are gone');
   assert.deepEqual(knownFor({ dir, id: ID, today: TODAY, rules }).map((i) => i.id), [`contact:${item.id}`]);
   assert.throws(() => confirmItem({ dir, id: ID, item: 'i99', by: 'Sam Example', rules, now: NOW }), /No item "i99"/);
 });
@@ -376,7 +378,7 @@ test('outbound contactbook: seat, know, show, confirm, reject, withdraw, as a pe
   assert.match(shown, /Chief lending officer: takes part; nobody named/);
   assert.match(cli(dir, 'contactbook', 'withdraw', ...A, '--item', 'i2', '--by', 'Pat Example'), /i2 is now withdrawn\./);
   assert.match(fails(dir, 'contactbook', 'reject', ...A, '--item', 'i1', '--by', 'Pat Example'), /Error: Item i1 is confirmed; only a proposed item can be rejected/);
-  assert.match(fails(dir, 'contactbook', 'know', ...A, '--kind', 'constraint', '--text', 'Her husband is ill.', '--on', '2026-12-01', '--channel', 'call', '--by', 'Pat Example'), /Error: The text was not stored\. It contains "husband", a family term/);
+  assert.match(fails(dir, 'contactbook', 'know', ...A, '--kind', 'constraint', '--text', 'Her husband is ill.', '--on', '2026-12-01', '--channel', 'call', '--by', 'Pat Example'), /Error: The text was not stored\. It contains "husband", which can be about a person/);
   assert.match(fails(dir, 'contactbook', 'know', ...A, '--kind', 'tenure', '--text', 'Since 2020.', '--url', 'https://acmebank.test/team', '--quote', 'q', '--by', 'Pat Example'), /switched off/);
   assert.match(fails(dir, 'contactbook', 'know', ...A, '--kind', 'role', '--text', 'x', '--url', 'https://www.linkedin.com/in/x', '--quote', 'q', '--by', 'Pat Example'), /linkedin\.com is a site the firm does not read/);
   assert.match(fails(dir, 'contactbook', 'show'), /Error: --account is required\./);

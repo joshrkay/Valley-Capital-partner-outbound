@@ -167,12 +167,12 @@ test('personalCheck: more street words and a PO Box, but not "on our way"', () =
   for (const t of ['We are 30 days on the way to a decision.', '12 loans in place.', 'We spent 120 days in court on it.', 'a 5 year plan']) passes(t);
 });
 
-test('personalCheck: every key under knowledge.refuse is used, and the lists cover life events, health, religion and the rest', () => {
-  const extra = withContacts((c) => { c.knowledge.refuse.hobbies = ['sailing club']; });
+test('personalCheck: every key under knowledge.confirm is used, and the lists cover life events, health, religion and the rest', () => {
+  const extra = withContacts((c) => { c.knowledge.confirm.hobbies = ['sailing club']; });
   assert.equal(personalCheck('he is in the sailing club', extra).category, 'hobbies', 'a new category is not ignored');
   assert.deepEqual(validateContactRules(extra.contacts), [], 'and the validator accepts it');
-  assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse.hobbies = []; }).contacts).join('\n'), /refuse\.hobbies must be a list/);
-  assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse['Bad Name'] = ['x']; }).contacts).join('\n'), /Bad Name/);
+  assert.match(validateContactRules(withContacts((c) => { c.knowledge.confirm.hobbies = []; }).contacts).join('\n'), /confirm\.hobbies must be a list/);
+  assert.match(validateContactRules(withContacts((c) => { c.knowledge.confirm['Bad Name'] = ['x']; }).contacts).join('\n'), /Bad Name/);
   for (const [t, cat] of [['his son is at college', 'family'], ['her daughter', 'family'], ['his child', 'family'], ['her children', 'family'], ['their kids', 'family'], ['his mother died', 'family'], ['her father', 'family'], ['her parents', 'family'],
     ['he passed away', 'family'], ['his funeral is Friday', 'family'], ['she is pregnant', 'family'], ['on maternity leave', 'family'], ['paternity leave', 'family'], ['their family', 'family'], ['their health', 'health'],
     ['his diagnosis', 'health'], ['he has diabetes', 'health'], ['recovering from cancer', 'health'], ['he is in rehab', 'health'], ['her medical leave', 'health'],
@@ -182,7 +182,7 @@ test('personalCheck: every key under knowledge.refuse is used, and the lists cov
   // The decision stands: a bare home, health or family in a business phrase passes; so does a parent bank and a credit union.
   for (const t of ['The home office reviews every sale.', 'The health of the portfolio.', 'A family office may buy the loans.', 'The parent bank decides.', 'The credit union buys pools.', 'The president has final say on any sale.']) passes(t);
   const r = refused('He is a devout Catholic who attends mass', 'religion');
-  assert.match(r.reason, /^It contains "[^"]+", a religion term\./);
+  assert.match(r.reason, /^It contains "[^"]+", which can be about a person \(religion\)/);
   assert.ok(!/mass/.test(r.reason), 'only the one matched term is repeated');
 });
 
@@ -331,7 +331,7 @@ test('confirmItem takes a principal\'s edits and re-runs every check', () => {
   assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', edits: { text: 'Call 555 010 0199.' }, rules, now: NOW }), /phone/);
   assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', edits: { kind: 'tenure' }, rules, now: NOW }), /switched off/);
   assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', edits: { kind: 'commitment', who: 'us', byDate: '9999-12-31' }, rules, now: NOW }), /more than 1095 days/);
-  assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', rules: withContacts((x) => { x.knowledge.refuse.family.push('sales'); }), now: NOW }), /sales/, 'a stricter rule file applies at confirmation');
+  assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', rules: withContacts((x) => { x.knowledge.confirm.family.push('sales'); }), now: NOW }), /sales/, 'a stricter rule file applies at confirmation');
   assert.equal(readBook(dir, ID).items[0].status, 'proposed', 'every refusal left it as it was');
   const c = confirmItem({ dir, id: ID, item: p.id, by: 'Sam Example', edits: { kind: 'commitment', who: 'us', byDate: '2026-12-20', text: 'We send our bid.' }, rules, now: NOW });
   assert.deepEqual([c.item.status, c.item.kind, c.item.who, c.item.byDate, c.item.expiresOn], ['confirmed', 'commitment', 'us', '2026-12-20', '2027-01-19']);
@@ -349,7 +349,7 @@ test('a proposal cannot be stored twice: the same proposalId and index', () => {
   rejectItem({ dir, id: ID, item: 'i1', by: 'Pat Example', now: NOW });
   assert.throws(() => prop(0, 'No sales to funds.'), /already stored/, 'a rejected proposal is not proposed again');
   assert.throws(() => add(dir, { source: call({ proposalId: 'p-1', index: 1 }) }), /already stored/);
-  assert.equal(readBook(dir, ID).items.length, 2);
+  assert.equal(readBook(dir, ID).items.length, 1, 'the rejected proposal is gone from the file; only its place in the proposal is kept');
 });
 
 test('closeItem marks a commitment or next step done; knownFor leaves it out, the principals\' view shows it', () => {

@@ -4,15 +4,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, cpSync } from 'node:fs';
 import { REPO, makeDir, put, account } from './kit.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { readJson } from '../src/store.mjs';
 import { personHashesStored } from '../src/guard.mjs';
 import { forgetPerson } from '../src/forget.mjs';
-import { personalCheck, redactPersonInBook } from '../src/contactcheck.mjs';
-import { addItem, confirmItem, knownFor, readBook, personKeys, principalView, renderContactBook } from '../src/contactbook.mjs';
+import { personalCheck, namesPerson } from '../src/contactcheck.mjs';
+import { addItem, confirmItem, rejectItem, knownFor, readBook, personKeys, principalView, renderContactBook } from '../src/contactbook.mjs';
 
 const rules = loadRules();
 const ID = 'acme-bank';
@@ -110,30 +110,6 @@ const FPS_B1 = [
 const TITLES = ['EVP, Chief Credit Officer','Managing Director, Special Assets Group','SVP & Senior Lender','Workout Officer II','Senior Vice President','Chief Risk Officer','Director of Loan Sales','Head of Asset Resolution','VP, Credit Risk Management','Senior Credit Officer','Commercial Loan Officer','Loan Workout Specialist','Chief Credit Officer & EVP','Regional President','Market President','Chief Operating Officer','General Counsel','Corporate Secretary','Controller','Senior Managing Director','Special Assets Manager III','Head of ORE','OREO Manager','Credit Administrator','Chief Banking Officer','Chief Lending Officer/EVP','SBA Lending Manager','Portfolio Manager','Loan Review Officer','Senior Lender','Director, Problem Loan Management','Executive Vice President','Assistant Vice President','Chief Executive Officer','Founder and Chairman','Principal','Partner'];
 
 // ---- 1. redaction that never gives up ------------------------------------------------------------------------------------------------
-test('an emoji (a character outside the basic plane) does not switch redaction off, at the same bank or at another', () => {
-  const dir = world();
-  hold(dir); beta(dir);
-  book(dir, 'acme-hold', [raw('acme-hold', 'Robin Example', { text: 'Jordan decides 🏦, Sample signs' })]);
-  book(dir, 'beta-bank', [raw('beta-bank', 'Casey Demo', { text: 'Jordan Sample at Acme referred us 👍' })]);
-  F(dir);
-  assert.equal(readBook(dir, 'acme-hold').items[0].text, '[removed] decides 🏦, [removed] signs');
-  assert.equal(readBook(dir, 'beta-bank').items[0].text, '[removed] at Acme referred us 👍');
-  const direct = redactPersonInBook({ items: [{ text: '😀😀 Jordan Sample 😀', title: 'x 🙂 J. Sample' }] }, 'Jordan Sample', '[removed]', { tokens: true });
-  assert.deepEqual(direct.items[0], { text: '😀😀 [removed] 😀', title: 'x 🙂 [removed]' });
-});
-
-test('at their bank the capital initials of the name are redacted too ("J.S.", "J. S.", "JS"); at another bank they are left', () => {
-  const dir = world();
-  hold(dir); beta(dir);
-  const t = 'JS at the bank signs off; J.S. too; J. S. agrees; Mr. Sample agrees; jordan_sample on chat.';
-  book(dir, 'acme-hold', [raw('acme-hold', 'Robin Example', { text: t })]);
-  book(dir, 'beta-bank', [raw('beta-bank', 'Casey Demo', { text: 'JS is the bank\'s ticker.' })]);
-  F(dir);
-  const out = readBook(dir, 'acme-hold').items[0].text;
-  assert.ok(!/JS|J\.S\.|J\. S\.|Sample|jordan_sample/.test(out), out);
-  assert.equal(readBook(dir, 'beta-bank').items[0].text, 'JS is the bank\'s ticker.');
-});
-
 test('forgetting drops entries with a stamp of an earlier form from every book at the bank, and keeps a book at another institution alone', () => {
   const dir = world('Robin Example');
   hold(dir, 'Casey Demo'); beta(dir);
@@ -207,26 +183,53 @@ test('personalCheck, three outcomes: every sensitive text ends in refuse or conf
   assert.deepEqual(needFlag, [], 'with the ordinary phrases in contacts.json none of the reviewer\'s ordinary texts even needs the flag');
 });
 
-test('a confirm outcome is not stored without --not-personal; with it, it is stored and recorded with who and when; a refuse outcome has no override', () => {
+test('an emoji, a zero-width character or mathematical letters do not hide a name: the whole item goes at the bank, and nothing is rewritten', () => {
+  const dir = world();
+  hold(dir); beta(dir);
+  book(dir, 'acme-hold', [raw('acme-hold', 'Robin Example', { id: 'i1', text: 'Jordan decides 🏦, Sample signs' }), raw('acme-hold', 'Robin Example', { id: 'i2', text: 'Jor​dan Sam­ple signs' }), raw('acme-hold', 'Robin Example', { id: 'i3', text: '𝐉𝐨𝐫𝐝𝐚𝐧 𝐒𝐚𝐦𝐩𝐥𝐞 signs' }), raw('acme-hold', 'Robin Example', { id: 'i4', text: 'No sales to funds 👍' }),
+    raw('acme-hold', 'Robin Example', { id: 'i5', text: 'Fine.', source: call({ quote: 'Jor​dan Sam­ple told us' }) })]);
+  book(dir, 'beta-bank', [raw('beta-bank', 'Casey Demo', { text: 'Jordan Sample at Acme referred us 👍' })]);
+  const r = F(dir);
+  assert.deepEqual(readBook(dir, 'acme-hold').items.map((i) => i.text), ['No sales to funds 👍']);
+  assert.deepEqual(r.contactbookRemoved['acme-hold'], { byStamp: 0, named: 4 });
+  assert.equal(readBook(dir, 'beta-bank').items[0].text, 'Jordan Sample at Acme referred us 👍', 'another institution: untouched');
+  assert.equal(namesPerson({ text: 'x 😀😀 J.S. y' }, 'Jordan Sample', new Set()), true);
+});
+
+test('dotted initials and a possessive name the person; bare initials do not (a known limit); a title after a comma does not make Chief, Credit and Officer names', () => {
+  const roles = new Set(['chief', 'credit', 'officer']);
+  const n = (text, name = 'Jordan Sample', r = roles) => namesPerson({ text }, name, r);
+  for (const t of ['J.S. signs', 'J. S. signs', 'J. Sample signs', 'Jordan S. signs', 'Sample\'s desk', 'Sample’s desk', 'JORDAN decides', 'jordan\'s view is Jordan\'s']) assert.equal(n(t), t === 'jordan\'s view is Jordan\'s' ? true : true, t);
+  for (const t of ['JS signs', 'JS Holdings', 'the sample of loans', 'sample-size', 'the jordan valley hotel', 'The chief credit officer signs']) assert.equal(n(t), false, t);
+  assert.equal(n('The Chief Credit Officer signs; Credit decides.', 'Jordan Sample, Chief Credit Officer'), false, 'only the part before the comma is the name');
+  assert.equal(n('Jordan decides.', 'Jordan Sample, Chief Credit Officer'), true);
+  assert.equal(n('Chief decides.', 'Jordan Sample, Chief Credit Officer', new Set()), true, 'without the role list the title words would be names: the rule needs the vocabulary');
+  assert.equal(n('A Sample-size.', 'Jordan Sample'), true, 'a capitalised token is a name even in a compound: the whole item goes (it errs toward deleting)');
+});
+
+test('a confirm outcome is not stored without --not-personal; with it, it is stored, recorded with who and when, and knownFor withholds it; a contact detail has no override', () => {
   const dir = world();
   const risky = 'The CCO is out for surgery until March, so the deal waits.';
   assert.throws(() => add(dir, { text: risky }), /"surgery", which can be about a person \(health\) and is not stored yet\. If it is about a person, reword it.*--not-personal/);
   assert.equal(readJson(join(dir, 'contactbook', `${ID}.json`), null), null, 'nothing stored');
   const { item } = add(dir, { text: 'The surgery center loan is on the list; the CCO decides.', notPersonal: true });
-  assert.deepEqual(item.notPersonal, undefined, 'ordinary phrase: nothing to override');
-  const w = add(dir, { text: 'Their son plays hockey with our analyst, who decides.', notPersonal: true, by: 'Sam Example' }).item;
-  assert.deepEqual(w.notPersonal, { by: 'Sam Example', at: NOW.toISOString(), about: ['text: family'] });
-  assert.ok(!JSON.stringify(kf(dir)).includes('notPersonal'), 'knownFor does not expose it');
-  assert.throws(() => add(dir, { text: 'Her husband runs the desk.', notPersonal: true }), /family term.*Reword it/, 'no override for a refuse outcome');
-  assert.throws(() => add(dir, { text: 'Ok.', notPersonal: true, source: call({ quote: 'she is on maternity leave' }) }), /quote was not stored/);
-  // A proposal is stored (nobody has confirmed it); the principal's confirmation runs the check again.
-  const p = add(dir, { text: 'The CCO has a hospital stay planned.', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p1', index: 0, quote: 'in hospital next week' }) }).item;
-  assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', rules, now: NOW }), /hospital stay.*--not-personal/);
-  assert.equal(readBook(dir, ID).items.find((i) => i.id === p.id).status, 'proposed');
-  const c = confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', edits: { text: 'The CCO has a hospital stay planned. It is the hospital loan.' }, notPersonal: true, rules, now: NOW });
-  assert.equal(c.item.status, 'confirmed');
-  const c2 = readBook(dir, ID).items.find((i) => i.id === p.id);
-  assert.ok(c2.notPersonal === undefined || c2.notPersonal.by === 'Pat Example');
+  assert.deepEqual(item.notPersonal, undefined, 'an ordinary phrase: nothing to override');
+  const w = add(dir, { text: 'He is back after knee surgery.', notPersonal: true, by: 'Sam Example' }).item;
+  assert.deepEqual(w.notPersonal, { by: 'Sam Example', at: NOW.toISOString(), about: ['text: health'] });
+  assert.deepEqual(kf(dir).map((i) => i.text), ['The surgery center loan is on the list; the CCO decides.'], 'the flagged item is not returned');
+  assert.equal(kf(dir).withheld, 1);
+  assert.throws(() => add(dir, { text: 'Call him on 555 010 0199.', notPersonal: true }), /phone number/, 'no override for a contact detail');
+  assert.throws(() => add(dir, { text: 'Ok.', notPersonal: true, source: call({ quote: 'write to jordan@acmebank.test' }) }), /quote was not stored/);
+  assert.equal(add(dir, { text: 'The wife of the borrower signs.', notPersonal: true }).item.notPersonal.about[0], 'text: family', 'a word list hit can always be stored with the flag');
+  // A proposal is checked exactly like a confirmed item: text that needs the flag cannot be stored as one.
+  const prop = (text, i) => add(dir, { text, status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p1', index: i, quote: `the call ${i}` }) });
+  assert.throws(() => prop('The CCO has a hospital stay planned.', 0), /"hospital stay".*--not-personal/);
+  assert.throws(() => add(dir, { text: 'The CCO has a hospital stay planned.', status: 'proposed', notPersonal: true, proposedBy: 'call.extract', source: call({ proposalId: 'p1', index: 1, quote: 'x' }) }), /--not-personal/, 'a proposal cannot carry the flag');
+  const p = prop('The CCO wants bids by Friday.', 2).item;
+  assert.ok(p, 'a role is not a name: "The CCO wants bids" is stored without the flag');
+  const c = confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', edits: { text: 'The CCO has had a long day. It is the hospital loan.' }, rules, now: NOW });
+  assert.equal(c.item.notPersonal, undefined);
+  assert.throws(() => confirmItem({ dir, id: ID, item: prop('The CFO wants bids.', 3).item.id, by: 'Pat Example', edits: { text: 'The CFO is in the hospital.' }, rules, now: NOW }), /--not-personal/);
   const cli = (d, ...args) => execFileSync(process.execPath, [join(REPO, 'cli.mjs'), ...args], { env: { ...process.env, OUTBOUND_DATA_DIR: d }, encoding: 'utf8', stdio: 'pipe' });
   const d2 = world();
   const know = (...extra) => cli(d2, 'contactbook', 'know', '--account', ID, '--kind', 'constraint', '--text', 'He is out for surgery until March.', '--on', '2026-12-01', '--channel', 'call', '--by', 'Pat Example', ...extra);
@@ -237,12 +240,58 @@ test('a confirm outcome is not stored without --not-personal; with it, it is sto
   assert.equal(principalView({ dir: d2, id: ID, rules, today: TODAY }).current[0].notPersonal.by, 'Pat Example');
 });
 
-// ---- 5. a guard for later ------------------------------------------------------------------------------------------------------------------
-test('no file under src/ except contactbook.mjs reads knownFor: the first model-facing reader must not be added before free text has a further check', () => {
-  // A person who is not on file cannot be recognised by name, and nicknames and words quoted without quotation marks pass the checks. Before
-  // knownFor reaches a model, free text needs a further check (docs/contact-book.md). This test fails when anything else starts to import it.
-  const walk = (d) => readdirSync(new URL(`../src/${d}`, import.meta.url), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}${e.name}/`) : [`${d}${e.name}`]));
-  for (const f of walk('').filter((x) => x.endsWith('.mjs') && x !== 'contactbook.mjs')) assert.doesNotMatch(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), /\bknownFor\b/, `src/${f} must not use knownFor yet`);
-  const cli = readFileSync(join(REPO, 'cli.mjs'), 'utf8');
-  assert.doesNotMatch(cli, /\bknownFor\b/);
+test('a rejected proposal is removed from the file, text and quote with it; only its place in the proposal is kept so it is not proposed again', () => {
+  const dir = world();
+  const p = add(dir, { text: 'The committee decides on Tuesdays.', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p9', index: 0, quote: 'the zebra committee decides on Tuesdays' }) }).item;
+  rejectItem({ dir, id: ID, item: p.id, by: 'Pat Example', now: NOW });
+  const raw1 = readFileSync(join(dir, 'contactbook', `${ID}.json`), 'utf8');
+  assert.ok(!/zebra|Tuesdays/.test(raw1), raw1);
+  assert.deepEqual(readJson(join(dir, 'contactbook', `${ID}.json`)).rejected, [['p9', 0]]);
+  assert.throws(() => add(dir, { text: 'The committee decides on Tuesdays.', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p9', index: 0, quote: 'again' }) }), /already stored/);
+});
+
+test('a contact book that is not valid JSON, or not a book, never stops a deletion request: replaced at the bank, skipped elsewhere, reported by account', async () => {
+  const { forgetInFolder } = await import('../src/forget.mjs');
+  for (const run of ['direct', 'unit']) {
+    const dir = world();
+    hold(dir); beta(dir);
+    put(dir, 'contactbook/acme-hold.json', '{ "accountId": "acme-hold", "items": [ {"text": "Jordan Sample decides"} ');
+    put(dir, 'contactbook/beta-bank.json', [{ text: 'Jordan Sample decides' }]);
+    put(dir, 'contactbook/ghost.json', '{ broken');
+    book(dir, ID, [raw(ID, 'Jordan Sample', { text: 'Fine.' })]);
+    put(dir, 'drafts/acme-bank/1.md', 'Dear Jordan Sample');
+    const r = run === 'direct' ? F(dir) : await forgetInFolder({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, rules, now: NOW });
+    assert.deepEqual(r.contactbookDamaged, ['acme-hold'], run);
+    assert.deepEqual([...r.contactbookSkipped].sort(), ['beta-bank', 'ghost'], run);
+    assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-hold.json')).items, []);
+    assert.equal(readBook(dir, ID).items.length, 0, 'the other books were still done');
+    assert.ok(!readFileSync(join(dir, 'drafts', 'acme-bank', '1.md'), 'utf8').includes('Jordan Sample'), 'and the other stores');
+    assert.equal(readJson(join(dir, 'suppression.json')).entries.length >= 1, true);
+    const out = execFileSync(process.execPath, [join(REPO, 'cli.mjs'), 'account', 'forget-person', '--account', 'acme-bank', '--by', 'Pat Example', '--reason', 'again', '--confirm', CONFIRM, '--name', 'Jordan Sample'], { env: { ...process.env, OUTBOUND_DATA_DIR: dir }, encoding: 'utf8' });
+    assert.match(out, /could not be read or changed and was left as it is \(account beta-bank, ghost\)/);
+  }
+});
+
+test('forgetting a FORMER person of the account also deletes every item that is not the current person\'s (an earlier spelling included), and says how many', () => {
+  const dir = world('Casey Demo');
+  put(dir, `contactbook/${ID}.json`, { accountId: ID, seat: null, nextId: 6, items: [raw(ID, 'Jordon Sample', { id: 'i1', text: 'Typo-era item.' }), raw(ID, 'Jordan Sample', { id: 'i2', text: 'Jordan era.' }), raw(ID, 'Robin Example', { id: 'i3', text: 'A third person.' }), raw(ID, 'Casey Demo', { id: 'i4', text: 'Current.' })] });
+  const r = F(dir, { name: 'Jordan Sample' });
+  assert.deepEqual(readBook(dir, ID).items.map((i) => i.text), ['Current.']);
+  assert.deepEqual(r.contactbookRemoved[ID], { byStamp: 3, named: 0 });
+});
+
+test('a rule file that is not valid JSON stops every command at loadRules, and the message names the file (a known limit)', () => {
+  const dir = makeDir();
+  const root = join(dir, 'root');
+  cpSync(REPO, root, { recursive: true, filter: (f) => !/^(node_modules|\.git|\.claude|web|test|docs|supabase)(\/|$)/.test(f.slice(REPO.length + 1)) });
+  writeFileSync(join(root, 'contacts.json'), '{ "reverifyDays": ');
+  assert.throws(() => loadRules(root), new RegExp(`${join(root, 'contacts.json').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is not valid JSON`));
+});
+
+test('an account person written with a title ("Jordan Sample, Chief Credit Officer") does not make Chief, Credit and Officer names', () => {
+  const dir = world('Jordan Sample, Chief Credit Officer');
+  assert.equal(add(dir, { text: 'The Chief Credit Officer decides, and Credit committee agrees.' }).item.id, 'i1');
+  assert.throws(() => add(dir, { text: 'Jordan decides.' }), /name of a person at this bank/);
+  assert.equal(kf(dir).length, 1);
+  assert.equal(kf(dir).withheld, 0);
 });

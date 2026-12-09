@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { REPO, SITE } from './paths.mjs';
 import { loadBrandsSafe } from './brands.mjs';
 
-const json = (p) => JSON.parse(readFileSync(p, 'utf8'));
+const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch (e) { if (e instanceof SyntaxError) throw new Error(`${p} is not valid JSON (${e.message}). Every command reads it: fix or restore the file.`); throw e; } };
 
 // Turns a list of website source files (relative paths) into the site's page addresses: src/pages/banks/index.astro -> /banks/
 export function pagePaths(relFiles) {
