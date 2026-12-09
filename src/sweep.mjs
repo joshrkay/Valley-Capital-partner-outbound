@@ -267,7 +267,20 @@ const addrViews = (url) => {
   return views;
 };
 const scanAll = (views, patterns) => { const out = new Set(); for (const v of views) for (const re of patterns) for (const m of v.matchAll(re)) for (const d of String(m[1]).split(/[^0-9]+/).filter(Boolean)) out.add(cikNum(d) || '0'); return [...out]; };
-export const ciksInUrl = (url) => scanAll(addrViews(url), [/\/archives\/edgar\/data\/0*(\d+)(?=[/?#&;]|$)/gi, /\/cik0*(\d+)(?!\d)/gi, /(?:^|[^a-z])ciks?\s*[:=]\s*([0-9][0-9,\s]*)/gi]);
+export const ciksInUrl = (url) => scanAll(addrViews(url), [/\/archives\/edgar\/data\/0*(\d+)(?=[/?#&;]|$)/gi, /\/cik0*(\d+)(?!\d)/gi, /(?:^|[^a-z])ciks?\s*[:=]\s*[\[("']*\s*([0-9][0-9,\s"'\]]*)/gi, /\(\s*cik\s*[:#]?\s*0*(\d+)\s*\)/gi]);
+// An FDIC `filters` (or `filter`) value the code can read completely: after whitespace, quotes and parentheses are removed, only CERT:<digits>
+// terms joined by OR, AND or commas ("CERT:(101 OR 999)" reads as 101 and 999). A range, IN, another field or anything else is not readable.
+const READABLE_FILTER = /^CERT:\d+(?:(?:OR|AND|,)(?:CERT:)?\d+)*$/i;
+export function fdicFilters(url) {
+  let values = [];
+  try { const u = new URL(String(url ?? '').trim()); values = [...u.searchParams.getAll('filters'), ...u.searchParams.getAll('filter')]; } catch { return { present: false, readable: true, certs: [] }; }
+  const certs = new Set(); let readable = true;
+  for (const v of values) {
+    const c = String(v).replace(/[\s"'()]/g, '');
+    if (READABLE_FILTER.test(c)) for (const d of c.match(/\d+/g)) certs.add(cikNum(d) || '0'); else readable = false;
+  }
+  return { present: values.length > 0, readable, certs: [...certs] };
+}
 // Every FDIC certificate number in an address: cert= / cert: (also old_cert=, repeated, or "CERT:101 OR CERT:999") and /details/<n>.
 export const certsInUrl = (url) => scanAll(addrViews(url), [/(?:^|[^a-z])certs?\s*[:=]\s*0*(\d+)/gi, /\/details\/0*(\d+)(?=[/?#&;]|$)/gi]);
 const padCik = (c) => String(c).padStart(10, '0');
@@ -281,9 +294,15 @@ export const sourceTied = (f) => !!f?.sourceMatch && f.sourceMatch !== 'unconfir
 // filer's name needs neither the city nor the clean check).
 const LONGER = new Set(['holdings', 'holding', 'bancorp', 'bancorporation', 'bancshares', 'financial', 'corp', 'corporation', 'group']);
 const phraseAt = (words, ph) => { const out = []; if (!ph.length) return out; for (let i = 0; i + ph.length <= words.length; i++) if (ph.every((w, j) => words[i + j] === w)) out.push(i); return out; };
-const makesLonger = (rest, cityWords) => {
+const FINANCIAL_NEXT = new Set(['corp', 'corporation', 'inc', 'incorporated', 'group', 'services', 'holdings', 'partners', 'network']);
+const TRUST_NEXT = new Set(['company', 'co', 'corp', 'corporation']);
+const makesLonger = (rest, cityWords, matched) => {
   const [w1, w2] = rest;
-  if (w1 === 'trust' || (w1 === 'and' && w2 === 'trust') || LONGER.has(w1)) return true;
+  if (w1 && canonBank(`${matched.join(' ')} ${w1}`) === canonBank(matched.join(' '))) return false;   // a suffix canonBank strips is no other bank
+  if (w1 === 'financial') return rest.length === 1 || FINANCIAL_NEXT.has(w2);
+  if (w1 === 'trust') return rest.length === 1 || TRUST_NEXT.has(w2);
+  if (w1 === 'group' && w2 === 'of') return false;
+  if ((w1 === 'and' && w2 === 'trust') || LONGER.has(w1)) return true;
   return w1 === 'of' && rest.length > 1 && !(cityWords.length && cityWords.every((w, j) => rest[1 + j] === w));
 };
 function namedIn(texts, tie) {
@@ -301,7 +320,7 @@ function namedIn(texts, tie) {
     const covered = longer.flatMap((l) => phraseAt(words, l).map((j) => [j, j + l.length]));
     for (const n of forms) {
       const ph = n.split(' ');
-      for (const i of phraseAt(words, ph)) if (!makesLonger(words.slice(i + ph.length), cityWords) && !covered.some(([x, y]) => x < i + ph.length && i < y)) return true;
+      for (const i of phraseAt(words, ph)) if (!makesLonger(words.slice(i + ph.length), cityWords, ph) && !covered.some(([x, y]) => x < i + ph.length && i < y)) return true;
     }
   }
   return false;
@@ -336,7 +355,9 @@ export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, sup
     if (own) sourceMatch = 'own_site';
     else {
       const ciks = onSec ? ciksInUrl(f.sourceUrl) : [];
-      const certs = hostIn(host, FDIC_HOST) ? certsInUrl(f.sourceUrl) : [];
+      const onFdic = hostIn(host, FDIC_HOST);
+      const filt = onFdic ? fdicFilters(f.sourceUrl) : { present: false, readable: true, certs: [] };
+      const certs = onFdic ? [...new Set([...certsInUrl(f.sourceUrl), ...filt.certs])] : [];
       // Every filer number the address carries must be confirmed for this bank; every certificate number must be this bank's.
       if (ciks.length) {
         const bad = ciks.filter((c) => !confirmed.has(c));
@@ -351,12 +372,13 @@ export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, sup
           continue;
         }
         sourceMatch = 'filer';
-      } else if (certs.length) {
-        if (certs.some((c) => c !== cikNum(tie.cert))) { dropped.otherBank++; continue; }
-        sourceMatch = 'cert';
-      } else sourceMatch = namedIn([...info.titles, ...info.snippets], tie) ? 'named' : 'unconfirmed';
+      } else if (onSec) sourceMatch = 'unconfirmed';   // on an SEC host only a confirmed filer counts; the name rule is not consulted
+      else if (certs.some((c) => c !== cikNum(tie.cert))) { dropped.otherBank++; continue; }
+      else if (filt.present && !filt.readable) sourceMatch = 'unconfirmed';   // a filter the code cannot fully read is not tied by name
+      else if (certs.length) sourceMatch = 'cert';
+      else sourceMatch = namedIn([...info.titles, ...info.snippets], tie) ? 'named' : 'unconfirmed';
     }
-    // On sec.gov only a filing under a confirmed filer number is primary: a page with no filer number (a press release, an enforcement notice) never is.
+    // On sec.gov only a filing under a confirmed filer number counts at all (every other SEC page is unconfirmed).
     const primary = own || (onSec ? sourceMatch === 'filer' : sourceMatch !== 'unconfirmed' && hostIn(host, FDIC_HOST));
     if (f.topic === 'person' && !primary) { dropped.personNotPrimary++; continue; }   // a person is named only from the bank's own site or a filing of this bank
     kept.push({ id: `F${kept.length + 1}`, ...f, host, primary, sourceMatch, dateStatus: dateStatus(f.sourceDate, now, cfg), quoteCheck: quoteCheck(f.quote, info.snippets) });
@@ -551,13 +573,13 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
   const filers = loadFilers(dir);   // a missing file means no filer is confirmed for anyone
   const activeCanon = new Map();
   for (const i of Object.values(institutions ?? {})) if (i?.status === 'active' && i.NAME) { const c = canonBank(i.NAME); activeCanon.set(c, [...(activeCanon.get(c) ?? []), String(i.CERT)]); }
-  const activeNames = Object.values(institutions ?? {}).filter((i) => i?.status === 'active' && i.NAME).map((i) => ({ cert: String(i.CERT), canon: canonBank(i.NAME), forms: [...new Set([norm(i.NAME), canonBank(i.NAME)])] }));
-  // The normalized names of OTHER active institutions (another certificate, not the same canonical name) that contain one of this bank's name
+  const allNames = Object.values(institutions ?? {}).filter((i) => i?.NAME).map((i) => ({ cert: String(i.CERT), canon: canonBank(i.NAME), forms: [...new Set([norm(i.NAME), canonBank(i.NAME)])] }));   // inactive ones too: a failed bank's name is on FDIC failed-bank pages
+  // The normalized names of OTHER institutions, active or not, (another certificate, not the same canonical name) that contain one of this bank's name
   // forms as a whole-word proper substring: "Zephyr Test Bank and Trust" for "Zephyr Test Bank". A mention inside one of them is not this bank.
   const longerOf = (it, names) => {
     const mine = [...new Set(names.map(norm).filter((n) => n.length >= 3))];
     const out = new Set();
-    for (const o of activeNames) if (o.cert !== String(it.cert) && o.canon !== canonBank(it.name)) for (const f of o.forms) if (f && mine.some((m) => f !== m && ` ${f} `.includes(` ${m} `))) out.add(f);
+    for (const o of allNames) if (o.cert !== String(it.cert) && o.canon !== canonBank(it.name)) for (const f of o.forms) if (f && mine.some((m) => f !== m && ` ${f} `.includes(` ${m} `))) out.add(f);
     return [...out].filter((f) => !mine.includes(f));
   };
   const items = Array.isArray(latest.items) ? latest.items : [];

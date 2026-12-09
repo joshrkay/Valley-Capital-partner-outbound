@@ -141,11 +141,11 @@ test('a bank whose name another active institution shares is tied by name only w
   assert.equal(one('Anytown news', 'Zephyr Test Bank, Anytown, said.'), 'named');
 });
 
-test('a bare sec.gov page with no CIK is tied by name but never primary; without the name it is unconfirmed', () => {
+test('a bare sec.gov page with no CIK is unconfirmed even when it names the bank (review 5: on SEC hosts only a confirmed filer counts)', () => {
   const u = 'https://www.sec.gov/news/press-release/x';
   const named = check([fact({ sourceUrl: u })], [res(u, 'Zephyr Test Bank filed.')]).kept[0];
   const bare = check([fact({ sourceUrl: u })], [res(u, 'A company filed.')]).kept[0];
-  assert.deepEqual([named.sourceMatch, named.primary, bare.sourceMatch, bare.primary], ['named', false, 'unconfirmed', false]);   // review 4: an SEC page with no filer number is never primary
+  assert.deepEqual([named.sourceMatch, named.primary, bare.sourceMatch, bare.primary], ['unconfirmed', false, 'unconfirmed', false]);
 });
 
 // ---- Effects ---------------------------------------------------------------------------------------------------------------------------------

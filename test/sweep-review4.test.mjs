@@ -62,16 +62,17 @@ test('two different filer numbers in one address, and a ".." path that resolves 
   assert.equal(outcome(run(SEC)), 'filer/true');
 });
 
-test('an SEC page with no filer number may be named but is never primary, and cannot name a person', () => {
+test('an SEC page with no filer number counts toward nothing, whatever its title says, and cannot name a person', () => {
   const u = 'https://www.sec.gov/newsroom/press-releases/2026-77';
-  assert.equal(outcome(run(u, 'Zephyr Test Bank settles')), 'named/false');
+  assert.equal(outcome(run(u, 'Zephyr Test Bank settles')), 'unconfirmed/false');
   assert.equal(outcome(run(u, 'Some other company')), 'unconfirmed/false');
   const person = { topic: 'person', scope: 'category', statement: 'Pat Invented is chief credit officer.', quote: 'Pat Invented, chief credit officer', personName: 'Pat Invented', personTitle: 'Chief Credit Officer', amountUsd: null, propertyType: null };
   const r = run(u, 'Zephyr Test Bank names officers', 'Pat Invented, chief credit officer', {}, person);
   assert.equal(r.kept.length, 0);
   assert.equal(r.dropped.personNotPrimary, 1);
   const v = computeVerdicts({ facts: run(u, 'Zephyr Test Bank settles').kept, buybox, cfg, now: NOW }).verdicts;
-  assert.equal(v.publishesFilings, true, 'a named SEC page still counts as a filing host fact');
+  assert.equal(v.publishesFilings, false, 'an SEC page that is not a confirmed filer\'s filing counts toward no verdict');
+  assert.equal(v.inBox, 'unclear');
   assert.equal(outcome(run('https://www.sec.gov.evil.test/Archives/edgar/data/9990001/x.htm', 'Zephyr Test Bank')), 'named/false', 'not an SEC host at all');
 });
 
@@ -96,7 +97,7 @@ test('the name rule needs the bank\'s whole name: a longer name that contains it
   const t = (title, tie = {}) => outcome(run(u, title, 'Nothing here.', tie));
   assert.equal(t('Zephyr Test Bank reports'), 'named/false');
   assert.equal(t('Zephyr Test Bank, N.A. reports'), 'named/false');
-  for (const longer of ['Zephyr Test Bank and Trust', 'Zephyr Test Bank & Trust', 'Zephyr Test Bank Trust Company', 'Zephyr Test Bank of Othertown', 'Zephyr Test Bank Holdings Inc', 'Zephyr Test Bank Holding Co', 'Zephyr Test Bank Bancorp', 'Zephyr Test Bank Bancorporation', 'Zephyr Test Bank Bancshares', 'Zephyr Test Bank Financial', 'Zephyr Test Bank Corp', 'Zephyr Test Bank Corporation', 'Zephyr Test Bank Group'])
+  for (const longer of ['Zephyr Test Bank and Trust', 'Zephyr Test Bank & Trust', 'Zephyr Test Bank Trust Company', 'Zephyr Test Bank of Othertown', 'Zephyr Test Bank Holdings Inc', 'Zephyr Test Bank Holding Co', 'Zephyr Test Bank Bancorp', 'Zephyr Test Bank Bancorporation', 'Zephyr Test Bank Bancshares', 'Zephyr Test Bank Financial Corp', 'Zephyr Test Bank Group'])
     assert.equal(t(`${longer} reports`), 'unconfirmed/false', longer);
   assert.equal(t('Zephyr Test Bank of Anytown reports'), 'named/false', 'of <this bank\'s own city> is the same bank');
   assert.equal(t('Zephyr Test Bank of Anytown, Colorado'), 'named/false');
@@ -128,7 +129,7 @@ test('selection lists the longer names of other active institutions that contain
     101: { CERT: 101, NAME: 'Zephyr Test Bank, N.A.', status: 'active' }, 102: { CERT: 102, NAME: 'Zephyr Test Bank and Trust Company', status: 'active' },
     103: { CERT: 103, NAME: 'Zephyr Test Bank of Othertown', status: 'inactive' }, 104: { CERT: 104, NAME: 'Quillfield Test Bank', status: 'active' }, 105: { CERT: 105, NAME: 'The Zephyr Test Bank', status: 'active' } });
   const [b] = selectBanks({ dir, params: {}, cfg, now: NOW });
-  assert.deepEqual([...b.longerNames].sort(), ['zephyr test bank and trust', 'zephyr test bank and trust company'], 'active only; another bank of the same name is the shared-name rule\'s, not a longer name');
+  assert.deepEqual([...b.longerNames].sort(), ['zephyr test bank and trust', 'zephyr test bank and trust company', 'zephyr test bank of othertown'], 'inactive ones too (failed banks\' names appear on FDIC pages); another bank of the same name is the shared-name rule\'s, not a longer name');
   assert.equal(b.sharedName, true);
 });
 
