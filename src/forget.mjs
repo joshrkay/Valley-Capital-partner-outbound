@@ -50,7 +50,7 @@ import { removePerson, stampMatches, holdsFormerContact } from './contactbook.mj
 import { redactPersonInBook } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
-import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, sameKeys } from './people.mjs';
+import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -407,13 +407,15 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       const ik = typeof doc.institutionKey === 'string' ? doc.institutionKey : null;
       const own = !!ik && (ik === acct.institutionKey || accounts.some((a) => a.institutionKey === ik && sameInst(a)));
       const lv = own ? 'strong' : 'contact';
-      const mine = ik ? personKeys(target.name, ik) : [];
-      if (!own && doc.people.some((x) => x && sameKeys([String(x.key)], mine))) peopleReview.push(ik);
+      const mine = ik ? personKeys(target.name, ik) : [];   // every form of their key: a rejected hash in any form goes
+      const theirs = ik ? personKey(target.name, ik) : null;   // the one key a record is stored under
+      const isThem = (x) => !!theirs && (String(x.key) === theirs || personKey(x.name, ik) === theirs || (!x.name && mine.includes(String(x.key))));
+      if (!own && doc.people.some((x) => x && isThem(x))) peopleReview.push(ik);
       const hit = (v) => m.mentions(String(v ?? ''), lv);
       const people = [];
       for (const x of doc.people) {
         if (!x || typeof x !== 'object') continue;
-        if ((own && sameKeys([String(x.key)], mine)) || hit(x.name)) continue;
+        if ((own && isThem(x)) || hit(x.name)) continue;
         const all = Array.isArray(x.sources) ? x.sources : [];
         const srcs = all.filter((s) => !['name', 'title', 'quote', 'url', 'host', 'ref'].some((k) => hit(s?.[k])));
         if (!srcs.length) continue;

@@ -24,6 +24,7 @@ business address." So a directory record holds only:
   with no second scheme. It is never the lookup input, and the same name at another bank is another key. Every comparison of names in
   `src/people.mjs` goes through two helpers (`personKeys`, which gives every key a name may have, and `sameKeys`, which asks whether two
   sets share one), so a change in how the guard folds a name changes the directory with it;
+- **how a person is identified**: a record is stored under one key, the guard's newest-form hash (`personHashesStored`), so "Jordán Sámple", "Jordan Sample", "JORDAN SAMPLE", "Sample, Jordan" and "Jordan A. Sample" are one person and "Jordán Sámple" and "Jordín Símple" are two; names in any script get a key. A key or rejected hash written in an older form is still recognised (`personHashes`) when an earlier record or a rejection is looked up, and is rewritten in the new form, but the older forms are lossy and are never used to join two written names;
 - the **name** and the **title**, as the best source writes them, and the **seat** (an id from `contacts.json`, or none: "unplaced");
 - a **`disagree`** flag, set when the sources name different seats (below);
 - the **sources**: for each, the page, its host, its kind, the name and title that page writes and the seat that title places, a quote

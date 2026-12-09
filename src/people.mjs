@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
 import { REPO } from './paths.mjs';
-import { norm, nameTokens, personHashes, suppressedEmail } from './guard.mjs';
+import { norm, nameTokens, personHashes, personHashesStored, suppressedEmail } from './guard.mjs';
 import { hostBlocked, canonUrl } from './model.mjs';
 import { ciksInUrl, canonBank, mentionsSuppressed, bankHost, sweepRel } from './sweep.mjs';
 import { personalCheck } from './contactbook.mjs';
@@ -53,8 +53,8 @@ export const FLOOR_BLOCKED = Object.freeze([
 // ---- Names: the only place a name is turned into a key or compared ------------------------------------------------------------------
 // Every key a name may have at a bank (the guard may give more than one where an old and a newer form differ; the first is the newest form).
 export const personKeys = (name, institutionKey) => (nameTokens(name).length ? [...new Set(personHashes(str(name), [institutionKey]))] : []);
-// The key a record is stored under.
-export const personKey = (name, institutionKey) => personKeys(name, institutionKey)[0] ?? null;
+// The key a record is stored under: the one canonical (newest-form) hash. Checks use personKeys, which also holds the older forms.
+export const personKey = (name, institutionKey) => (nameTokens(name).length ? personHashesStored(str(name), [institutionKey])[0] ?? null : null);
 // Are these the same person? Any shared key says so.
 export const sameKeys = (a, b) => { const set = new Set(b); return a.some((k) => set.has(k)); };
 // A name that mixes scripts inside one word (a Latin name with one Cyrillic letter) is a look-alike, not a name.
@@ -452,15 +452,16 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
 
   const rejected = new Set((prior?.rejected ?? []).filter((h) => KEY_FORM.test(String(h))));
   // An account whose person's address is suppressed: that person is not written.
-  const mailSuppressed = accounts.filter((a) => a.person?.email && suppressedEmail(allSup.filter((e) => e?.type === 'email'), a.person.email)).map((a) => personKeys(a.person.name, institutionKey));
+  const mailSuppressed = accounts.filter((a) => a.person?.email && suppressedEmail(allSup.filter((e) => e?.type === 'email'), a.person.email)).map((a) => personKey(a.person.name, institutionKey)).filter(Boolean);
   const groups = [];
   for (const raw of found) {
     const s = cleanSource(raw, c, why);
     if (!s) continue;
     const keys = personKeys(s.name, institutionKey);
-    const hits = groups.filter((g) => sameKeys(keys, [...g.keys]));
-    const g = hits[0] ?? (groups.push({ keys: new Set(), byUrl: new Map(), first: keys[0] }), groups.at(-1));
-    for (const other of hits.slice(1)) { for (const k of other.keys) g.keys.add(k); for (const [u, v] of other.byUrl) g.byUrl.set(u, v); groups.splice(groups.indexOf(other), 1); }
+    // Two written names are one person when their newest-form keys are equal. The older forms are lossy (they drop an accented letter), so they are
+    // used only to recognise a key or a rejected hash already on file, never to join two names.
+    const first = personKey(s.name, institutionKey);
+    const g = groups.find((x) => x.first === first) ?? (groups.push({ keys: new Set(), byUrl: new Map(), first }), groups.at(-1));
     for (const k of keys) g.keys.add(k);
     const at = canonUrl(s.url);
     const have = g.byUrl.get(at);
@@ -471,16 +472,16 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   for (const g of groups) {
     const keys = [...g.keys];
     if (sameKeys(keys, [...rejected])) { dropped.rejected = (dropped.rejected ?? 0) + g.byUrl.size; continue; }
-    if (mailSuppressed.some((k) => sameKeys(keys, k))) { dropped.suppressed = (dropped.suppressed ?? 0) + g.byUrl.size; continue; }
-    const was = before.find((p) => sameKeys([String(p.key)], keys));
-    const acct = accounts.find((a) => sameKeys(keys, personKeys(a.person?.name, institutionKey)));
-    people.push(refreshPerson({ key: was && KEY_FORM.test(String(was.key)) ? was.key : g.first, name: '', firstSeen: was?.firstSeen ?? '', sources: [...g.byUrl.values()], accountId: acct?.id ?? null }, { rules: R, seats }));
+    if (mailSuppressed.includes(g.first)) { dropped.suppressed = (dropped.suppressed ?? 0) + g.byUrl.size; continue; }
+    const was = before.find((p) => p.key === g.first || personKey(p.name, institutionKey) === g.first || (sameKeys([String(p.key)], keys) && !str(p.name)));   // an earlier record, under its old-form key too
+    const acct = accounts.find((a) => personKey(a.person?.name, institutionKey) === g.first);
+    people.push(refreshPerson({ key: g.first, name: '', firstSeen: was?.firstSeen ?? '', sources: [...g.byUrl.values()], accountId: acct?.id ?? null }, { rules: R, seats }));
   }
   people.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
   const refusedHosts = [...refused.entries()].map(([k, count]) => { const [reason, host] = k.split('|'); return { host, reason, count }; }).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host) || a.reason.localeCompare(b.reason)).slice(0, 50);
   const doc = { institutionKey, bankName, bankHosts, builtAt: now.toISOString(), people, rejected: [...rejected].sort(), refusedHosts };
   writeJson(join(dir, rel), doc);
-  const added = people.filter((p) => !before.some((b) => sameKeys([String(b.key)], [p.key]))).length;
+  const added = people.filter((p) => !before.some((b) => b.key === p.key || personKey(b.name, institutionKey) === p.key)).length;
   audit(dir, { type: 'people_built', institutionKey, people: people.length, added, refused: Object.values(dropped).reduce((n, x) => n + x, 0) });
   return { doc, summary: { institutionKey, bankName, people: people.length, added, onAccount: people.filter((p) => p.accountId).length, dropped, refusedHosts } };
 }
