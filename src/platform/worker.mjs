@@ -126,7 +126,8 @@ export async function runJob({ client, job, rules, deps = {} }) {
       // No parameters: the standing view, refreshed (a no-op when the catalogue's as-of date is the one stored; force: true downloads anyway).
       // With filters and a name: an ad hoc search over the same files, stored under that name and nothing else. Parameters are checked first.
       const cfg = rules.config.sba504;
-      const params = jobParams(p, sba504Rules({ config: cfg, buybox: rules.buybox, metros: rules.metros }));
+      // No bank list here: a lender filter that reads like a person's is checked by runSba504Search, which has it (a bank named like a person is not refused)
+      const params = jobParams(p, sba504Rules({ config: cfg, buybox: rules.buybox, metros: rules.metros }), { deferLenderCheck: true });
       const common = { sba504: cfg, buybox: rules.buybox, metros: rules.metros, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) };
       const { result } = await client.unitOfWork(LOADS.sba504, (dir) => (params.filters ? runSba504Search({ dir, ...common, filters: params.filters, name: params.name, force: !!params.force }) : runSba504({ dir, ...common, force: !!params.force })), { retries: 0 });
       return { ok: result.outcome !== 'failed', summary: sba504Summary(result, params) };

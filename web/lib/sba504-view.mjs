@@ -75,7 +75,7 @@ export function valuesOfFilters(given = {}) {
   const f = given ?? {};
   const list = (v) => (Array.isArray(v) ? v.join(',') : v ?? '');
   return { sector: list(f.sector), naics: list(f.naics), metros: Array.isArray(f.metro) ? f.metro : f.metro ? [f.metro] : [], state: list(f.state), county: list(f.county), min: f.min ?? '', max: f.max ?? '',
-    status: Array.isArray(f.status) ? f.status.join(',') || 'active' : f.status ?? 'active', approvedFrom: f.approvedFrom ?? '', approvedTo: f.approvedTo ?? '', chargedOffFrom: f.chargedOffFrom ?? '', chargedOffTo: f.chargedOffTo ?? '', lender: f.lender ?? '', brand: f.brand ?? '' };
+    status: Array.isArray(f.status) ? f.status.join(',') || 'active' : f.status ?? 'active', approvedFrom: f.approvedFrom ?? '', approvedTo: f.approvedTo ?? '', chargedOffFrom: f.chargedOffFrom ?? '', chargedOffTo: f.chargedOffTo ?? '', lender: /name withheld\)$/.test(String(f.lender ?? '')) ? '' : f.lender ?? '', brand: f.brand ?? '' };
 }
 export function queryOf(values = {}, extra = {}) {
   const p = new URLSearchParams();

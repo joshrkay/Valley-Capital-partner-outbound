@@ -114,6 +114,7 @@ export function validateSba504Config(c) {
   posInt(c.timeoutMs, 'timeoutMs', 3_600_000);
   posInt(c.maxSearchLoans, 'maxSearchLoans', 100000);
   posInt(c.maxMalformedRows, 'maxMalformedRows', 1_000_000);
+  if (typeof c.maxRowDropPercent !== 'number' || !(c.maxRowDropPercent >= 0 && c.maxRowDropPercent <= 100)) errors.push('sba504.maxRowDropPercent must be a number from 0 to 100: how far a file\'s row count may fall against the last read before the read is refused');
   if (!Number.isInteger(c.catalogueMaxBytes) || c.catalogueMaxBytes < 1000 || c.catalogueMaxBytes > 100_000_000) errors.push('sba504.catalogueMaxBytes must be a whole number from 1000 to 100000000');
   if (!Array.isArray(c.requiredFiles) || !c.requiredFiles.length || c.requiredFiles.some((x) => !FILE_STEM.test(String(x))) || new Set(c.requiredFiles.map((x) => String(x).toLowerCase())).size !== c.requiredFiles.length) errors.push('sba504.requiredFiles must list, once each, the file name stems a complete read needs (letters, digits, underscores, dots and hyphens, without the as-of part or .csv)');
   errors.push(...validateBaseConfig(c));
@@ -200,9 +201,23 @@ export function readTable(text) {
   return { header: names, at, missing: REQUIRED_COLUMNS.filter((c) => at[c] === undefined), unknown: names.filter((n) => !COLUMNS.includes(n)), rows, malformed: all.length - rows.length };
 }
 // The malformed rows of a read, as a plain sentence for the run's notes, and whether they are more than the rule file allows.
-export const malformedNote = (name, n) => `${name}: ${n} row${n === 1 ? ' has' : 's have'} a number of cells that differs from the header's and ${n === 1 ? 'was' : 'were'} not read.`;
+export const malformedNote = (name, n) => `${name}: ${n} row${n === 1 ? ' has' : 's have'} a number of cells that differs from the header's and ${n === 1 ? 'was' : 'were'} not read (config.json sba504.maxMalformedRows allowed it). A row that is not read is not in the stored data, and the ids of rows that share a key can have moved.`;
 export const tooMalformed = (total, config) => total > (config?.maxMalformedRows ?? 0);
-export const malformedFailure = (total, config) => `${total} rows have a number of cells that differs from the header's, more than config.json sba504.maxMalformedRows (${config?.maxMalformedRows ?? 0}). The file may be damaged or its format changed; nothing was written.`;
+// `files`: [{ name, n }], the files with malformed rows (a bare total is read as one unnamed file). The sentence names each file and how many.
+export const malformedFailure = (files, config) => {
+  const list = Array.isArray(files) ? files : [{ name: 'The file', n: files }];
+  const total = list.reduce((n, f) => n + f.n, 0), max = config?.maxMalformedRows ?? 0;
+  return `${list.map((f) => `${f.name}: ${f.n} row${f.n === 1 ? '' : 's'}`).join('; ')} (${total} in all) ${total === 1 ? 'has' : 'have'} a number of cells that differs from the header's, more than config.json sba504.maxMalformedRows allows (${max}). The file may be damaged (one unclosed quote can swallow every row after it into a single row) or its format changed; nothing was written. To read it anyway, raise sba504.maxMalformedRows in config.json: a row that is skipped is not in the stored data, and the ids of rows that share a key can then move.`;
+};
+// N2(b): a file whose row count has fallen against the last read by more than config.json sba504.maxRowDropPercent. `last`: the stored
+// catalogue's files ([{ name, rows }]); `now`: this read's ([{ name, rows }]). Matched by the file's name stem, as requiredFiles are.
+export function rowDrops(last = [], now = [], config) {
+  const pct = config?.maxRowDropPercent ?? 1;
+  const before = new Map((last ?? []).map((f) => [fileStem(f.name), f.rows]));
+  return (now ?? []).filter((f) => Number.isFinite(before.get(fileStem(f.name))) && before.get(fileStem(f.name)) > 0 && f.rows < before.get(fileStem(f.name)) * (1 - pct / 100))
+    .map((f) => ({ name: f.name, before: before.get(fileStem(f.name)), now: f.rows, pct }));
+}
+export const rowDropFailure = (drops) => `${drops.map((d) => `${d.name} has ${d.now} rows, down from ${d.before} at the last read (more than ${d.pct}%)`).join('; ')}. A file that shrinks is more likely damaged or cut short than changed, and reading it would mark stored loans as no longer listed, so nothing was written. If the SBA really removed rows, force the pull (--force; on the Status page, the force box), or raise sba504.maxRowDropPercent in config.json.`;
 
 const money = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]/g, '')); return String(v ?? '').trim() !== '' && Number.isFinite(n) ? n : null; };
 const wholeNumber = (v) => { const n = money(v); return n === null ? null : Math.round(n); };
@@ -256,9 +271,30 @@ export const rowObject = (cells, at) => Object.fromEntries(Object.entries(at).ma
 // matcher says so AND the name is not a principal's alias AND it does not match exactly one institution under the engine's exact rule (the
 // normalised name, narrowed by the lender's state and then city). An alias wins first. A person-looking name that equals a bank's name but is
 // ambiguous, or fails the state and city narrowing, stays withheld. `lenderPolicy` holds the institutions and aliases the decision needs.
+const TAILS = [
+  /[\s,]+(?:as\s+)?(?:(?:successor|substitute|co)[\s-]+)?trustees?\b.*$/i,
+  /[\s,]+(?:the\s+)?(?:(?:family|living|revocable|irrevocable|joint|marital|bypass|survivors?|declaration\s+of)\s+)*trust(?:\s+(?:dated|dtd|u\/a|udt)\b.*|\s+\d{1,3})?$/i,
+  /[\s,]+(?:the\s+)?estate(?:\s+of\b.*)?$/i,
+  /[\s,#-]+\d{1,3}$/,
+];
+// The name with each tail removed in turn (and every combination of them, in order), never empty and never the name itself.
+export function withoutTail(name) {
+  const out = new Set();
+  let cur = [String(name ?? '').trim()];
+  for (let pass = 0; pass < 3; pass++) {
+    const next = [];
+    for (const n of cur) for (const t of TAILS) { const s = n.replace(t, '').trim(); if (s && s !== n && !out.has(s)) { out.add(s); next.push(s); } }
+    cur = next;
+  }
+  return [...out];
+}
 export function lenderPolicy({ institutions = {}, aliases = {} } = {}) {
   const memo = new Map();
-  const personLike = (name) => { const m = matchLender({ role: 'lender', name: String(name ?? '') }, {}); return m.status === 'set-aside' && m.class === 'person'; };
+  const baseLike = (name) => { const m = matchLender({ role: 'lender', name: String(name ?? '') }, {}); return m.status === 'set-aside' && m.class === 'person'; };
+  // A person with a trust word or a trailing number ("Pat Example, Trustee", "Pat Example Living Trust", "Pat Example 2") is a person too: the name
+  // with that tail removed is tested as above. (Here only: the shared matcher, and the county pipeline's order of checks, are unchanged.) A trust
+  // COMPANY is not touched: the tail must end the name.
+  const personLike = (name) => baseLike(name) || withoutTail(String(name ?? '')).some(baseLike);
   // The match that takes a person-looking name out of the person class: an alias, else exactly one institution. null when there is none.
   const recovered = (name, city = null, state = null) => {
     const raw = String(name ?? '').replace(/\s+/g, ' ').trim(), clean = cleanLenderName(raw);
@@ -292,10 +328,15 @@ export function withheldFilters(filters, lenders = NO_CONTEXT) {
   if (!filters || typeof filters !== 'object') return filters;
   const person = (v) => typeof v === 'string' && !/^fdic:\d+$/.test(v) && lenders.filterIsPerson(v);
   let out = filters;
-  if (person(filters.lender)) out = { ...out, lender: null };
-  if (person(filters.given?.lender)) { const { lender, ...given } = filters.given; out = { ...out, given }; }
+  // The value is replaced by the withheld marker, not deleted, so the description still says a lender filter was given.
+  if (person(filters.lender)) out = { ...out, lender: PERSON_WITHHELD };
+  if (person(filters.given?.lender)) out = { ...out, given: { ...filters.given, lender: PERSON_WITHHELD } };
   return out;
 }
+// The version of the person rule a saved search was written under. A search stamped with it is already withheld on every read (withheldSearch)
+// and is never rewritten: only a search saved before the rule existed (no stamp) is rewritten at a pull, once, and then stamped. So a change in
+// the bank list later cannot rewrite a newer search for good.
+export const SEARCH_RULE_VERSION = 2;
 // A stored saved search as it may be shown: every loan's lender withheld when a person, and no person's name in its filters. One helper for every
 // reader (the web page, the command line) and for the scrub at each standing pull.
 export function withheldSearch(doc, lenders = NO_CONTEXT) {
@@ -308,8 +349,9 @@ export function scrubSearches(dir, lenders = NO_CONTEXT) {
   for (const name of listSearches(dir)) {
     const doc = readSearch({ dir, name });
     if (!doc) continue;
-    const clean = withheldSearch(doc, lenders);
-    if (stable(clean) !== stable(doc)) { writeJson(searchPath(dir, name), clean); n++; }
+    if ((doc.ruleVersion ?? 0) >= SEARCH_RULE_VERSION) continue;
+    const clean = { ...withheldSearch(doc, lenders), ruleVersion: SEARCH_RULE_VERSION };
+    if (stable(clean) !== stable(doc)) { writeJson(searchPath(dir, name), clean); if (stable(withheldSearch(doc, lenders)) !== stable(doc)) n++; }
   }
   return n;
 }
@@ -925,7 +967,7 @@ export const listSearches = (dir) => listFiles(join(dir, 'sba504', 'searches'), 
 // The part of a search result that is stored. `result` is searchTables' (or the runner's) result.
 export function searchRecord({ name, result, asOf, runId, now = new Date(), match }) {
   return {
-    name, builtAt: now.toISOString(), runId, asOf, contextOnly: true, note: CONTEXT_NOTE, area: AREA_NOTE, notes: [...LABEL_LIST],
+    name, builtAt: now.toISOString(), runId, asOf, contextOnly: true, ruleVersion: SEARCH_RULE_VERSION, note: CONTEXT_NOTE, area: AREA_NOTE, notes: [...LABEL_LIST],
     filters: describeFilters(result.filters), counts: { ...result.counts, ...result.totals },
     perBank: [...result.perBank.values()].sort((a, b) => b.firstMortgageDollars - a.firstMortgageDollars || (a.key < b.key ? -1 : 1)),
     review: result.review, setAside: result.setAside,
@@ -988,7 +1030,9 @@ export function filtersFromFlags(flags = {}) {
 // under, and a name needs filters (a name alone would store the standing view under it, which the standing view already is). Returns the
 // parameters as the job should carry them; throws a plain error for an unknown key, a wrong type or a bad filter.
 export const JOB_PARAM_KEYS = Object.freeze(['force', 'filters', 'name']);
-export function jobParams(p, rules, { lenders } = {}) {
+// `deferLenderCheck`: the worker's pre-check has no bank list, so it cannot tell a bank named like a person from a person: it leaves the person
+// check to runSba504Search, which applies it with the list loaded, before anything is requested or stored. (The web checks with the list at queue time.)
+export function jobParams(p, rules, { lenders, deferLenderCheck = false } = {}) {
   if (p === null || p === undefined) return {};
   if (typeof p !== 'object' || Array.isArray(p)) throw new Error('The SBA 504 job takes an object of parameters.');
   for (const k of Object.keys(p)) if (!JOB_PARAM_KEYS.includes(k)) throw new Error(`Unknown SBA 504 job parameter "${String(k).slice(0, 40)}". The parameters are: ${JOB_PARAM_KEYS.join(', ')}.`);
@@ -998,7 +1042,7 @@ export function jobParams(p, rules, { lenders } = {}) {
   const searching = Object.keys(filters).length > 0;
   if (searching && !p.name) throw new Error('A search with filters needs a name to be stored under (lowercase letters, digits, hyphens and underscores).');
   if (!searching && p.name) throw new Error('A name is for a search with filters; with no filters the job refreshes the standing view.');
-  if (rules && searching) resolveFilters(filters, rules, lenders ? { lenders } : {});
+  if (rules && searching) resolveFilters(filters, rules, lenders ? { lenders } : deferLenderCheck ? { lenders: { ...NO_CONTEXT, filterIsPerson: () => false } } : {});
   return { ...(p.force ? { force: true } : {}), ...(searching ? { filters, name: p.name } : {}) };
 }
 

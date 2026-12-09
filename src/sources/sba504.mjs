@@ -30,7 +30,7 @@ import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
   buildSba504Index, bankFilesLackBrands, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase, lenderPolicy, scrubSearches, readSearch,
-  missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure,
+  missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure, rowDrops, rowDropFailure,
 } from '../sba504.mjs';
 import { safeId } from '../store.mjs';
 
@@ -104,7 +104,9 @@ export function newestCached(cacheDir, cfg = null) {
   const files = readdirSync(join(cacheDir, d)).filter((f) => f.endsWith('.csv')).sort();
   let listed = null;
   try { const m = JSON.parse(readFileSync(join(cacheDir, d, MANIFEST), 'utf8')); if (Array.isArray(m?.files)) listed = m.files.map(String); } catch { /* none, or unreadable: treated as none */ }
-  return { asOf: d, files, manifest: !!listed, missing: (listed ?? []).filter((n) => !files.includes(n)), missingStems: cfg ? missingFileStems(files, cfg) : [] };
+  // When a manifest exists, only the files it lists are read: a stray .csv beside them (a "(1)" copy) is not.
+  const read = listed ? files.filter((n) => listed.includes(n)) : files;
+  return { asOf: d, files: read, manifest: !!listed, missing: (listed ?? []).filter((n) => !files.includes(n)), missingStems: cfg ? missingFileStems(read, cfg) : [] };
 }
 // Why an offline read of the cache must be refused, in a plain sentence, or null when the cache is complete.
 export function cacheProblem(c) {
@@ -211,8 +213,11 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
         const c = buildSba504Index({ dir, rules, now: clock(), runId: run.runId, institutions, aliases });
         notes.push(`Bank files written before brand counts were kept were rebuilt from the stored loans (${c.bankFilesWritten} written); nothing was downloaded.`);
       }
-      const line = finishRun(dir, run, { rowsRead: 0, quiet: true, notes, now: clock() });
-      return { runId: run.runId, outcome: line.outcome, action: 'unchanged', pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...(baseFailedHere && state.base?.asOf !== found.asOf ? { baseError: state.base.error, baseFailedForThisFile: true } : {}), ...counts, notes };
+      // Still failed (without downloading again) while the stored data for searching has failed for this same file: the Status page's failure line
+      // stays until the cause is fixed. The sentence is the base's own (metro labels and counts, no name).
+      const stillFailed = baseFailedHere && state.base?.asOf !== found.asOf;
+      const line = finishRun(dir, run, { rowsRead: 0, quiet: true, notes, now: clock(), ...(stillFailed ? { outcome: 'failed', errors: [`The stored data for searching has failed for this same file and was not tried again: ${state.base.error}`] } : {}) });
+      return { runId: run.runId, outcome: line.outcome, action: 'unchanged', ...(stillFailed ? { errors: line.errors } : {}), pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...(baseFailedHere && state.base?.asOf !== found.asOf ? { baseError: state.base.error, baseFailedForThisFile: true } : {}), ...counts, notes };
     }
     // Read the files, one at a time, applying the standing filters (no filters given) and following every stored loan.
     const stored = readSba504Loans(dir);
@@ -222,10 +227,11 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     const base = createBase(rules, { asOf: found.asOf, lenders });
     const fileInfo = [];
     let malformed = 0;
+    const malformedFiles = [];
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
       const table = readTable(f.text);
       if (table.missing.length) return fail(`${f.name} has no column ${table.missing.map((c) => `"${c}"`).join(', ')} (it has: ${table.header.length} columns). The format may have changed; nothing was written.`);
-      if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(f.name, table.malformed)); }
+      if (table.malformed) { malformed += table.malformed; malformedFiles.push({ name: f.name, n: table.malformed }); notes.push(malformedNote(f.name, table.malformed)); }
       if (table.unknown.length) notes.push(`${f.name}: ${table.unknown.length} column(s) the dictionary does not list: ${table.unknown.slice(0, 5).join(', ')}`);
       const first = tidy(table.rows[0]?.[table.at.AsOfDate]).slice(0, 10);
       if (first && first !== found.asOf) notes.push(`${f.name}: its AsOfDate column says ${first}, the catalogue ${found.asOf}`);
@@ -236,7 +242,10 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
       base.addTable(table);
     }
     counts.requests = ctx.requests;
-    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformed, cfg));
+    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformedFiles, cfg));
+    // A file whose row count fell against the last read is more likely damaged or cut short than changed (one unclosed quote can drop many rows
+    // without a count of malformed rows): refused unless forced, before anything is written.
+    if (!force) { const drops = rowDrops(state.catalogue?.files, fileInfo, cfg); if (drops.length) return fail(rowDropFailure(drops)); }
     if (!counts.rows) return fail('The 504 files held no rows; nothing was written.');
     const { loans: records, counts: sc } = search.finish();
     // The base (docs/sba-504.md, "The base"): built from the same rows. A metro over the cap fails this step loudly; the standing view is
@@ -305,16 +314,17 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
     const search = createSearch(resolved, rules, { matchOf: (lender, state) => match(lender, state), lenders: match.policy });
     const fileInfo = [];
     let malformed = 0;
+    const malformedFiles = [];
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
       const table = readTable(f.text);
       if (table.missing.length) return fail(`${f.name} has no column ${table.missing.map((c) => `"${c}"`).join(', ')}; the format may have changed.`);
-      if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(f.name, table.malformed)); }
+      if (table.malformed) { malformed += table.malformed; malformedFiles.push({ name: f.name, n: table.malformed }); notes.push(malformedNote(f.name, table.malformed)); }
       counts.files++; counts.rows += table.rows.length;
       fileInfo.push({ name: f.name, from: f.from, rows: table.rows.length });
       search.addTable(table);
     }
     counts.requests = ctx.requests;
-    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformed, cfg));
+    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformedFiles, cfg));
     const { loans, counts: sc } = search.finish();
     const sum = summarizeLoans(loans, { match, institutions: inst });
     const result = { filters: resolved, loans, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts: sc, totals: sum.totals };
@@ -340,16 +350,17 @@ export function runSba504Base({ dir, sba504: cfg, buybox, metros, cacheDir, now 
   const lenders = lenderPolicy({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
   const base = createBase(rules, { asOf: c.asOf, lenders });
   let rows = 0, malformed = 0;
+  const malformedFiles = [];
   const notes = [`base rebuilt from the cache (${c.asOf})`];
   for (const name of c.files) {
     const { text } = decodeFile(readFileSync(join(cacheDir, c.asOf, name)));
     const table = readTable(text);
     if (table.missing.length) throw new Error(`${name} has no column ${table.missing.map((x) => `"${x}"`).join(', ')}; the format may have changed.`);
-    if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(name, table.malformed)); }
+    if (table.malformed) { malformed += table.malformed; malformedFiles.push({ name, n: table.malformed }); notes.push(malformedNote(name, table.malformed)); }
     rows += table.rows.length;
     base.addTable(table);
   }
-  if (tooMalformed(malformed, cfg)) throw new Error(malformedFailure(malformed, cfg));
+  if (tooMalformed(malformed, cfg)) throw new Error(malformedFailure(malformedFiles, cfg));
   if (!c.manifest) notes.push(`The cache for ${c.asOf} has no manifest (it was written before manifests existed); it was checked against config.json sba504.requiredFiles.`);
   const built = base.finish();
   const docs = baseDocuments(built, { rules, asOf: c.asOf, runId: run.runId, now });

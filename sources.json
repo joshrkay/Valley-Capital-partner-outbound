@@ -549,6 +549,11 @@
         "relevant": ["User-agent: *", "Disallow: /profiles/", "Disallow: /sites/README.txt", "Disallow: /dataset/search?"],
         "allowsUs": true
       },
+      "redirects": {
+        "checkedOn": "2026-12-09",
+        "status": 200,
+        "note": "Both 504 file links in the catalogue answered a header request directly on data.sba.gov, status 200, with no redirect to another host. The fetcher still refuses a redirect to any host outside hosts (src/sources/http.mjs allowedHosts)."
+      },
       "terms": {
         "checkedOn": "2026-12-09",
         "url": "https://data.sba.gov/about",

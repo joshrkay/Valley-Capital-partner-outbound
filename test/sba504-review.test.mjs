@@ -238,7 +238,7 @@ test('F11: rows whose cell count differs from the header are not read, are count
   const site = fakeSba({ quarters: [q] });
   const orig = site.fetchImpl;
   const withShort = async (url, init) => { const r = await orig(url, init); return String(url).endsWith(NAMES.now('260930')) ? new Response(`${await r.text()}"2026-09-30","504"\r\n`) : r; };
-  const ok = await run(dir, { fetchImpl: withShort });
+  const ok = await run(dir, { fetchImpl: withShort }, { cfg: { maxMalformedRows: 10 } });   // the shipped rule is now 0 (N2a): a principal who raises it reads the file
   assert.equal(ok.outcome, 'ok');
   assert.match(ok.notes.join(' '), /1 row has a number of cells that differs/);
   const strict = await run(world(), { fetchImpl: withShort }, { cfg: { maxMalformedRows: 0 } });

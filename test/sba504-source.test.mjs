@@ -153,7 +153,7 @@ test('a file that yields nothing in the buy box while loans are stored is suspec
   const bad = fakeSba({ quarters: [Q1(), q] });
   bad.state.q = 1;
   const before = readFileSync(sba504Paths(dir).loans, 'utf8');
-  const r = await run(dir, bad);
+  const r = await run(dir, bad, { force: true });   // forced: the fixture also shrinks the file by more than the row-count guard allows (N2b, tested on its own)
   assert.equal(r.outcome, 'suspect');
   assert.equal(readFileSync(sba504Paths(dir).loans, 'utf8'), before);
   assert.equal(readSba504State(dir).asOf, '2026-09-30', 'the stored date does not move, so the next run reads again');

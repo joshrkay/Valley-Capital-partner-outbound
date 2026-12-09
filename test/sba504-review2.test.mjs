@@ -38,8 +38,8 @@ test('W1: a saved search stored before the rule is withheld on every read, and a
   const shown = withheldSearch(readSearch({ dir, name: 'old' }), lenders);
   assert.equal(shown.loans[0].lender.name, PERSON_WITHHELD);
   assert.ok(!JSON.stringify(shown).includes('Marbury'), 'no name in the loans or the filters');
-  assert.equal(shown.filters.given.lender, undefined);
-  assert.equal(shown.filters.lender, null);
+  assert.equal(shown.filters.given.lender, PERSON_WITHHELD, 'the description still says a lender filter was given (N3: the value is replaced by the marker, not deleted)');
+  assert.equal(shown.filters.lender, PERSON_WITHHELD);
   assert.ok(JSON.stringify(readSearch({ dir, name: 'old' })).includes('Marbury'), 'the helper does not touch the stored file');
   const r = await runSba504(common(dir, site));
   assert.equal(r.outcome, 'ok');
