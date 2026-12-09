@@ -71,7 +71,7 @@ export const canonUrl = (u) => {
   } catch { return String(u ?? '').trim().toLowerCase(); }
 };
 
-export function newLedger() { return { queries: [], fetches: [], sources: new Map(), pool: [], errors: [] }; }
+export function newLedger() { return { queries: [], fetches: [], sources: new Map(), pool: [], errors: [], searchRequests: 0, blocked: [] }; }
 
 function addSource(ledger, url, patch = {}) {
   const k = canonUrl(url);
@@ -161,4 +161,78 @@ export async function callResearch({ client, cfg, system, user, ledger = newLedg
     return { ok: true, text, ledger, usage, turns: turn, model: res.model ?? cfg.model };
   }
   return { ok: false, reason: 'turn_limit', ledger, usage, turns: cfg.maxTurns };
+}
+
+// ---- Client-side retrieval -----------------------------------------------------------------------------------------------------
+// The other way to run research: the model gets one custom tool, web_search, and THIS code runs it through an injected `search`
+// function (src/retrieval/perplexity.mjs in production, a fake in tests), so this file still knows nothing of any search API's HTTP.
+// Every result carries page text, which goes into the ledger so checkQuote can verify a quote against it. Results from blocked
+// domains are dropped here, before the model sees them and before they become ledger sources: a code guarantee, not a prompt rule.
+
+export const hostBlocked = (url, blocked = []) => {
+  let host;
+  try { host = new URL(String(url).trim()).hostname.toLowerCase().replace(/\.$/, ''); } catch { return null; }
+  for (const raw of blocked) { const d = String(raw).toLowerCase().replace(/^\*?\./, ''); if (d && (host === d || host.endsWith(`.${d}`))) return d; }
+  return null;
+};
+
+const SEARCH_TOOL = {
+  name: 'web_search',
+  description: 'Search the web. Each result has a url, title, date and the extracted text of the page. Give 1 to 5 queries in one call; the results come back merged in one list. There is no separate fetch tool: to read more of a page, search again with a more specific query.',
+  input_schema: { type: 'object', additionalProperties: false, required: ['queries'], properties: { queries: { type: 'array', minItems: 1, maxItems: 5, items: { type: 'string' } } } },
+};
+
+const toolResult = (id, content, isError = false) => ({ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) });
+const FATAL_SEARCH = new Set(['missing_key', 'auth']);
+
+// Same return shape as callResearch. cfg.maxRequests caps search requests (default cfg.maxSearches), cfg.maxRounds caps model turns
+// (default 12). Never throws.
+export async function callResearchWithSearch({ client, cfg, system, user, ledger = newLedger(), search }) {
+  const maxRequests = cfg.maxRequests ?? cfg.maxSearches ?? 25;
+  const maxRounds = cfg.maxRounds ?? 12;
+  const blocked = cfg.fetchBlockedDomains ?? [];
+  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], tools: [SEARCH_TOOL], output_config: { effort: cfg.effort } };
+  const messages = [{ role: 'user', content: user }];
+  let usage = {};
+  for (let turn = 1; turn <= maxRounds; turn++) {
+    let res;
+    try { res = await request(client, { ...params, messages }, cfg); }
+    catch (e) { return { ok: false, reason: 'api_error', detail: `${e?.status ?? ''} ${String(e?.message ?? e).slice(0, 200)}`.trim(), ledger, usage, turns: turn }; }
+    usage = addUsage(usage, res?.usage ?? {});
+    if (res?.stop_reason === 'refusal') return { ok: false, reason: 'refusal', detail: res.stop_details?.category ?? '', ledger, usage, turns: turn };
+    if (res?.stop_reason === 'max_tokens') return { ok: false, reason: 'max_tokens', ledger, usage, turns: turn };
+    const calls = (res?.content ?? []).filter((b) => b?.type === 'tool_use');
+    if (res?.stop_reason !== 'tool_use' || !calls.length) {
+      const text = (res?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      return { ok: true, text, ledger, usage, turns: turn, model: res.model ?? cfg.model };
+    }
+    const results = [];
+    for (const c of calls) {
+      if (c.name !== 'web_search') { results.push(toolResult(c.id, `Unknown tool "${c.name}".`, true)); continue; }
+      const qs = Array.isArray(c.input?.queries) ? c.input.queries.map((q) => String(q ?? '').trim()).filter(Boolean).slice(0, 5) : [];
+      if (!qs.length) { results.push(toolResult(c.id, 'Give 1 to 5 queries as the "queries" array.', true)); continue; }
+      if (ledger.searchRequests >= maxRequests) { results.push(toolResult(c.id, `The search limit (${maxRequests} requests) is reached. Finish with what you have.`, true)); continue; }
+      ledger.searchRequests++;
+      ledger.queries.push(...qs);
+      let r;
+      try { r = await search({ queries: qs }); } catch (e) { r = { ok: false, reason: 'search_error', detail: String(e?.message ?? e).slice(0, 100) }; }
+      if (!r?.ok) {
+        ledger.errors.push(String(r?.reason ?? 'search_error'));
+        if (FATAL_SEARCH.has(r?.reason)) return { ok: false, reason: `search_${r.reason}`, detail: r.detail, ledger, usage, turns: turn };
+        results.push(toolResult(c.id, `The search failed (${r?.reason ?? 'error'}). You may try again with a different query.`, true));
+        continue;
+      }
+      const kept = [];
+      for (const x of r.results ?? []) {
+        const d = hostBlocked(x.url, blocked);
+        if (d) { ledger.blocked.push(d); continue; }
+        const s = addSource(ledger, x.url, { title: x.title, retrievedAt: x.date });
+        if (x.text) s.texts.push(x.text);
+        kept.push({ url: x.url, title: x.title, date: x.date, text: x.text });
+      }
+      results.push(toolResult(c.id, `<results>${neutralize(kept)}</results>`));
+    }
+    messages.push({ role: 'assistant', content: res.content }, { role: 'user', content: results });
+  }
+  return { ok: false, reason: 'turn_limit', ledger, usage, turns: maxRounds };
 }

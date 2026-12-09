@@ -56,7 +56,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
 
-  outbound research run --account ID [--dry-run]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
+  outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
   outbound account set-person --account ID --name N [--title T] --by NAME SOURCE   a principal names the person, usually one of an institution
                                                   brief's candidates (--finding F3); a new person starts with an unconfirmed role and no address
@@ -326,7 +326,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
-  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|research.run|draft.run|call.prep|call.extract [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD]
+  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|research.run|draft.run|call.prep|call.extract [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
   outbound platform pull --to DIR                 write everything back to a new or empty folder outside this repository
   outbound platform verify [fdic|edgar|filings|fdicsales|enforcement|occorders|mergerapps|sales] [--sample N]   the same checks on the platform's data (read-only); no spot-check list unless asked
@@ -402,7 +402,7 @@ async function main() {
     }
     if (cmd === 'enqueue') {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
-      const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}) };
+      const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}) };
       if (sub === 'call.extract' && (!params.account || !params.date || !params.by)) throw new Error('call.extract needs --account, --date and --by. The notes must already be saved in the platform.');
       return out(`Queued job ${await client.enqueue(sub, params)} (${sub}).`);
     }
@@ -458,8 +458,8 @@ async function main() {
     const account = loadAccount(dir, id);
     if (!flags['dry-run']) { const g = researchGate({ dir, account, config: rules.config }); if (!g.allowed) throw new Error(g.reason); }
     const client = flags['dry-run'] ? null : await makeClient({ timeout: rules.models.research.timeoutMs });
-    const r = await runBriefer({ client, dir, account, models: rules.models, playbooks: rules.playbooks, events: loadEvents(), dryRun: !!flags['dry-run'] });   // events.json: the forum event list (E22-S2)
-    if (r.dryRun) return out(`--- SYSTEM ---\n${r.system}\n\n--- USER ---\n${r.user}\n\n--- TOOLS ---\nweb_search (max ${r.cfg.maxSearches}), web_fetch (max ${r.cfg.maxFetches}), model ${r.cfg.model}, effort ${r.cfg.effort}`);
+    const r = await runBriefer({ client, dir, account, models: rules.models, playbooks: rules.playbooks, events: loadEvents(), dryRun: !!flags['dry-run'], retrieval: flags.retrieval });   // events.json: the forum event list (E22-S2)
+    if (r.dryRun) return out(`--- SYSTEM ---\n${r.system}\n\n--- USER ---\n${r.user}\n\n--- TOOLS ---\n${r.retrieval === 'perplexity' ? `web_search through the Perplexity Search API (max ${r.cfg.perplexity?.maxRequests} requests, 1 to 5 queries each; no fetch tool)` : `web_search (max ${r.cfg.maxSearches}), web_fetch (max ${r.cfg.maxFetches})`}, model ${r.cfg.model}, effort ${r.cfg.effort}`);
     return out(r);
   }
 

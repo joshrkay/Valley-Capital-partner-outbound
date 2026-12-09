@@ -147,6 +147,16 @@ Every finding is checked after the model returns:
 
 Deep research is the expensive step. Caps are in `models.json`: searches, fetches, continuation turns and output tokens, per account. The run reports what it used. **The first run measures the real cost; I have not.** Use it on Tier A accounts only. If quality is short, raise effort before raising the model; the one place a top-tier model may genuinely pay for itself is this one, and it is a one-line change.
 
+#### Retrieval layers
+
+The briefer can search the web two ways, chosen per run. The default, `models.research.retrieval = "anthropic"`, is Anthropic's server-side search and fetch. `"perplexity"` uses the Perplexity Search API through one client-side `web_search` tool (1 to 5 queries a call); every result carries extracted page text, so quotes can be verified against search results and not only fetched pages. Override for one run with `outbound research run --account ID --retrieval perplexity`, `outbound enqueue research.run --account ID --retrieval perplexity`, or `retrieval` in the job payload.
+
+- Needs `PERPLEXITY_API_KEY` in the environment (the worker workflow passes the repository secret). Without it the run stops before any model call or search, with reason `missing_perplexity_key`. There is no silent fallback to the other layer.
+- Caps are in `models.research.perplexity`: `maxRequests`, `maxRounds`, `maxResults`, `maxTokensPerPage`, `recency`, `timeoutMs`. A multi-query call counts as one request.
+- Results from `fetchBlockedDomains` (social networks and the people-data brokers, subdomains included) are dropped in code before the model or the ledger sees them, and counted.
+- The research file's `run` block records `retrieval`, `searchRequests`, `blockedResults`, `blockedHosts` and `searchCostUsd` (requests times `pricePerRequestUsd`; $5 per 1,000 requests, one request however many queries, no token charge [verify]), so the two layers compare account by account.
+- Observed live, 2026-12: a multi-query request returns one flat merged list (`max_results` caps the whole list), so a result is not tied to a query. `search_domain_filter` takes a deny list with a leading "-" (twelve entries accepted). `search_after_date_filter` works; the briefer does not use it yet.
+
 ### 2.6 Build-time research the briefer needs
 
 | # | Research | Why | Owner |
