@@ -82,7 +82,7 @@ test('quote check: verified when it is in a snippet returned for that URL, else 
 test('primary flag: sec.gov, any fdic.gov host and the bank\'s own site; not a look-alike or a news site', () => {
   const urls = ['https://www.sec.gov/a', 'https://efr.fdic.gov/b', 'https://www.zephyrbank.test/c', 'https://news.test/d?zephyrbank.test', 'https://notsec.gov.example.test/e', 'https://evil-sec.gov/f'];
   const { kept } = checkFacts({ tie: TIE, now: NOW, cfg, bankSite: bankHost('https://www.zephyrbank.test/home'), results: urls.map((url) => ({ url, snippet: 'Zephyr Test Bank' })), facts: urls.map((sourceUrl) => fact({ sourceUrl })) });
-  assert.deepEqual(kept.map((f) => f.primary), [true, true, true, false, false, false]);
+  assert.deepEqual(kept.map((f) => f.primary), [false, true, true, false, false, false]);   // review 4: sec.gov with no filer number (here /a) is never primary
   assert.equal(bankHost('www.Example.test'), 'example.test'); assert.equal(bankHost(''), null);
 });
 

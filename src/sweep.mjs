@@ -257,29 +257,52 @@ export function mentionsSuppressed(entries, texts, institutions = [], urls = [])
 // CIK that is not confirmed, and an FDIC page of another certificate, are dropped (another company's filing is not this bank's fact).
 const cikNum = (v) => { const d = String(v ?? '').replace(/\D/g, '').replace(/^0+/, ''); return d || ''; };
 const decoded = (url) => { let u = String(url ?? ''); for (let i = 0; i < 2; i++) { try { u = decodeURIComponent(u); } catch { break; } } return u; };
-export function cikInUrl(url) {
-  const u = decoded(url);
-  const m = /\/archives\/edgar\/data\/0*(\d+)(?=[/?#]|$)/i.exec(u) ?? /[?&;]cik=0*(\d+)/i.exec(u);
-  return m ? cikNum(m[1]) || '0' : null;
-}
-export function certInUrl(url) {
-  const u = decoded(url);
-  const m = /(?:^|[^a-z])cert\s*[:=]\s*0*(\d+)/i.exec(u) ?? /\/details\/0*(\d+)(?=[/?#]|$)/i.exec(u);
-  return m ? cikNum(m[1]) || '0' : null;
-}
+// Every filer number an SEC address carries, as digits without leading zeros: the path /Archives/edgar/data/<n>/, a CIK0009990001 path
+// segment (data.sec.gov submissions, companyfacts, companyconcept), and cik= / ciks= (a comma list) in the query or the fragment. The address
+// is read both normalized by new URL() (so ".." is resolved) and as the decoded raw string (so a number nested in doc=... is found): the union.
+const addrViews = (url) => {
+  const raw = String(url ?? '').trim();
+  const views = [decoded(raw)];
+  try { const u = new URL(raw); views.push(decoded(u.pathname + u.search + u.hash)); } catch { /* the raw view alone */ }
+  return views;
+};
+const scanAll = (views, patterns) => { const out = new Set(); for (const v of views) for (const re of patterns) for (const m of v.matchAll(re)) for (const d of String(m[1]).split(/[^0-9]+/).filter(Boolean)) out.add(cikNum(d) || '0'); return [...out]; };
+export const ciksInUrl = (url) => scanAll(addrViews(url), [/\/archives\/edgar\/data\/0*(\d+)(?=[/?#&;]|$)/gi, /\/cik0*(\d+)(?!\d)/gi, /(?:^|[^a-z])ciks?\s*[:=]\s*([0-9][0-9,\s]*)/gi]);
+// Every FDIC certificate number in an address: cert= / cert: (also old_cert=, repeated, or "CERT:101 OR CERT:999") and /details/<n>.
+export const certsInUrl = (url) => scanAll(addrViews(url), [/(?:^|[^a-z])certs?\s*[:=]\s*0*(\d+)/gi, /\/details\/0*(\d+)(?=[/?#&;]|$)/gi]);
 const padCik = (c) => String(c).padStart(10, '0');
 export const sourceTied = (f) => !!f?.sourceMatch && f.sourceMatch !== 'unconfirmed';   // a stored fact with no sourceMatch is an older one: unconfirmed
 
-// `texts`: the returned title and snippets for one URL. A bank name must stand as whole words in the normalized text; when another active
-// institution has the same name, the bank's city must be in that same text too (a confirmed filer's name needs no city).
+// `texts`: the returned title and snippets for one URL. The bank's WHOLE name must stand as whole words in the normalized text: an occurrence
+// is clean only if (a) it is not followed by what makes a longer name ("and Trust", "Trust", "of <word>" unless that is the bank's own city,
+// Holdings, Bancorp, Bancshares, Financial, Corp, Group) and (b) it does not lie inside the longer name of another active institution
+// (`tie.longerNames`, from the FDIC list). A longer string that is one of the bank's own names matches cleanly by itself. One clean occurrence
+// in any text is enough. When another active institution has the same name, the bank's city must be in that same text too (a confirmed
+// filer's name needs neither the city nor the clean check).
+const LONGER = new Set(['holdings', 'holding', 'bancorp', 'bancorporation', 'bancshares', 'financial', 'corp', 'corporation', 'group']);
+const phraseAt = (words, ph) => { const out = []; if (!ph.length) return out; for (let i = 0; i + ph.length <= words.length; i++) if (ph.every((w, j) => words[i + j] === w)) out.push(i); return out; };
+const makesLonger = (rest, cityWords) => {
+  const [w1, w2] = rest;
+  if (w1 === 'trust' || (w1 === 'and' && w2 === 'trust') || LONGER.has(w1)) return true;
+  return w1 === 'of' && rest.length > 1 && !(cityWords.length && cityWords.every((w, j) => rest[1 + j] === w));
+};
 function namedIn(texts, tie) {
   const forms = [...new Set((tie.names ?? []).map(norm).filter((n) => n.length >= 3))];
   const filers = [...new Set((tie.filerNames ?? []).flatMap((n) => [norm(n), norm(canonBank(n))]).filter((n) => n.length >= 3))];
+  const own = new Set([...forms, ...filers]);
+  const longer = [...new Set((tie.longerNames ?? []).map(norm).filter((n) => n && !own.has(n)))].map((n) => n.split(' '));
+  const cityWords = norm(tie.city).split(' ').filter(Boolean);
   const city = norm(tie.city);
   for (const t of texts) {
     const hay = ` ${norm(t)} `;
     if (filers.some((n) => hay.includes(` ${n} `))) return true;
-    if (forms.some((n) => hay.includes(` ${n} `)) && (!tie.shared || (city && hay.includes(` ${city} `)))) return true;
+    if (tie.shared && !(city && hay.includes(` ${city} `))) continue;
+    const words = hay.trim().split(' ');
+    const covered = longer.flatMap((l) => phraseAt(words, l).map((j) => [j, j + l.length]));
+    for (const n of forms) {
+      const ph = n.split(' ');
+      for (const i of phraseAt(words, ph)) if (!makesLonger(words.slice(i + ph.length), cityWords) && !covered.some(([x, y]) => x < i + ph.length && i < y)) return true;
+    }
   }
   return false;
 }
@@ -287,7 +310,7 @@ function namedIn(texts, tie) {
 // The checks, in code, after the model returns. Returns the kept facts (numbered F1, F2, ...), what was dropped and why, and the SEC filers
 // that were cited but are not confirmed for this bank (`unconfirmedFilers`: cik, how many facts, up to 3 returned titles).
 // `institutions` are the bank's names (its name, aliases and key), for a suppression entry that names a person at an institution.
-// `tie`: { cert, names, city, shared, ciks, filerNames } says which sources are this bank's; with none, only its own site is.
+// `tie`: { cert, names, city, shared, ciks, filerNames, longerNames } says which sources are this bank's; with none, only its own site is.
 export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, suppression = [], institutions = [], now = new Date() }) {
   const returned = new Map();
   for (const r of results) { const k = canonUrl(r.url); const e = returned.get(k) ?? { snippets: [], titles: [] }; e.snippets.push(r.snippet); if (r.title) e.titles.push(String(r.title)); returned.set(k, e); }
@@ -309,26 +332,32 @@ export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, sup
     const host = hostOf(f.sourceUrl);
     const own = !!bankSite && hostIn(host, bankSite);
     let sourceMatch;
+    const onSec = hostIn(host, SEC_HOST);
     if (own) sourceMatch = 'own_site';
     else {
-      const cik = hostIn(host, SEC_HOST) ? cikInUrl(f.sourceUrl) : null;
-      const cert = hostIn(host, FDIC_HOST) ? certInUrl(f.sourceUrl) : null;
-      if (cik !== null) {
-        if (!confirmed.has(cik)) {
+      const ciks = onSec ? ciksInUrl(f.sourceUrl) : [];
+      const certs = hostIn(host, FDIC_HOST) ? certsInUrl(f.sourceUrl) : [];
+      // Every filer number the address carries must be confirmed for this bank; every certificate number must be this bank's.
+      if (ciks.length) {
+        const bad = ciks.filter((c) => !confirmed.has(c));
+        if (bad.length) {
           dropped.filerNotConfirmed++;
-          const u = unconf.get(cik) ?? { cik: padCik(cik), facts: 0, titles: [] };
-          u.facts++;
-          for (const r of results) if (hostIn(hostOf(r.url), SEC_HOST) && cikInUrl(r.url) === cik && r.title && u.titles.length < 3 && !u.titles.includes(String(r.title)) && !mentionsSuppressed(suppression, [r.title], institutions)) u.titles.push(String(r.title));
-          unconf.set(cik, u);
+          for (const cik of bad) {
+            const u = unconf.get(cik) ?? { cik: padCik(cik), facts: 0, titles: [] };
+            u.facts++;
+            for (const r of results) if (hostIn(hostOf(r.url), SEC_HOST) && ciksInUrl(r.url).includes(cik) && r.title && u.titles.length < 3 && !u.titles.includes(String(r.title)) && !EMAIL.test(String(r.title)) && !hasPhone(String(r.title)) && !mentionsSuppressed(suppression, [r.title], institutions)) u.titles.push(String(r.title));
+            unconf.set(cik, u);
+          }
           continue;
         }
         sourceMatch = 'filer';
-      } else if (cert !== null) {
-        if (cert !== cikNum(tie.cert)) { dropped.otherBank++; continue; }
+      } else if (certs.length) {
+        if (certs.some((c) => c !== cikNum(tie.cert))) { dropped.otherBank++; continue; }
         sourceMatch = 'cert';
       } else sourceMatch = namedIn([...info.titles, ...info.snippets], tie) ? 'named' : 'unconfirmed';
     }
-    const primary = sourceMatch !== 'unconfirmed' && (hostIn(host, SEC_HOST) || hostIn(host, FDIC_HOST) || own);
+    // On sec.gov only a filing under a confirmed filer number is primary: a page with no filer number (a press release, an enforcement notice) never is.
+    const primary = own || (onSec ? sourceMatch === 'filer' : sourceMatch !== 'unconfirmed' && hostIn(host, FDIC_HOST));
     if (f.topic === 'person' && !primary) { dropped.personNotPrimary++; continue; }   // a person is named only from the bank's own site or a filing of this bank
     kept.push({ id: `F${kept.length + 1}`, ...f, host, primary, sourceMatch, dateStatus: dateStatus(f.sourceDate, now, cfg), quoteCheck: quoteCheck(f.quote, info.snippets) });
   }
@@ -438,7 +467,7 @@ export const factCounts = (facts) => ({ kept: facts.length, verified: facts.filt
 // out) is counted at cfg.assumedCallCostUsd, so the run's cap holds.
 export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fetchImpl, sleep }) {
   const bank = { institutions: candidate.institutions ?? [candidate.name, candidate.key], suppression: candidate.suppression ?? [], bankSite: candidate.site ?? null,
-    tie: { cert: candidate.cert, names: candidate.names ?? [candidate.name, canonBank(candidate.name)], city: candidate.city ?? '', shared: !!candidate.sharedName, ciks: candidate.ciks ?? [], filerNames: candidate.filerNames ?? [] } };
+    tie: { longerNames: candidate.longerNames ?? [], cert: candidate.cert, names: candidate.names ?? [candidate.name, canonBank(candidate.name)], city: candidate.city ?? '', shared: !!candidate.sharedName, ciks: candidate.ciks ?? [], filerNames: candidate.filerNames ?? [] } };
   const req = buildSweepRequest({ candidate, effort, cfg, buybox, now });
   const r = await callAgent({ input: req.input, effort, maxSteps: cfg.maxSteps, schema: SWEEP_SCHEMA, name: 'sweep', excludeDomains: cfg.blocked, apiKey, fetchImpl, timeoutMs: cfg.timeoutMs, ...(sleep ? { sleep } : {}) });
   const assumed = r.costKnown === false;
@@ -522,6 +551,15 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
   const filers = loadFilers(dir);   // a missing file means no filer is confirmed for anyone
   const activeCanon = new Map();
   for (const i of Object.values(institutions ?? {})) if (i?.status === 'active' && i.NAME) { const c = canonBank(i.NAME); activeCanon.set(c, [...(activeCanon.get(c) ?? []), String(i.CERT)]); }
+  const activeNames = Object.values(institutions ?? {}).filter((i) => i?.status === 'active' && i.NAME).map((i) => ({ cert: String(i.CERT), canon: canonBank(i.NAME), forms: [...new Set([norm(i.NAME), canonBank(i.NAME)])] }));
+  // The normalized names of OTHER active institutions (another certificate, not the same canonical name) that contain one of this bank's name
+  // forms as a whole-word proper substring: "Zephyr Test Bank and Trust" for "Zephyr Test Bank". A mention inside one of them is not this bank.
+  const longerOf = (it, names) => {
+    const mine = [...new Set(names.map(norm).filter((n) => n.length >= 3))];
+    const out = new Set();
+    for (const o of activeNames) if (o.cert !== String(it.cert) && o.canon !== canonBank(it.name)) for (const f of o.forms) if (f && mine.some((m) => f !== m && ` ${f} `.includes(` ${m} `))) out.add(f);
+    return [...out].filter((f) => !mine.includes(f));
+  };
   const items = Array.isArray(latest.items) ? latest.items : [];
   const small = (it) => {
     const names = [...new Set([it.name, ...(aliases[it.key] ?? [])].flatMap((n) => (n ? [n, canonBank(n)] : [])).filter(Boolean))];
@@ -529,7 +567,7 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
     return { key: it.key, cert: String(it.cert), name: it.name, city: it.city ?? '', state: it.state ?? '', site: bankHost(it.website ?? institutions?.[String(it.cert)]?.WEBADDR),
       names, institutions: [...new Set([...names, it.key])], suppression,
       ciks: conf.map(([c]) => c), filerNames: [...new Set(conf.map(([, d]) => d.filer).filter((n) => typeof n === 'string' && n))],
-      sharedName: (activeCanon.get(canonBank(it.name)) ?? []).some((c) => c !== String(it.cert)) };
+      sharedName: (activeCanon.get(canonBank(it.name)) ?? []).some((c) => c !== String(it.cert)), longerNames: longerOf(it, names) };
   };
   if (params.candidate) {
     const it = items.find((i) => i.key === params.candidate);
@@ -616,6 +654,7 @@ export const sweepSummary = (r) => (r.reason ? { reason: r.reason } : { selected
 export function renderSweep(rec) {
   const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost $${rec.costUsd.toFixed(4)}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
   if (rec.status === 'ambiguous') return [...L, 'The agent could not tell this bank apart from another of the same name, and stopped. No facts.'].join('\n');
+  if ((rec.facts ?? []).some((f) => !f.sourceMatch)) L.push('This record was stored before sources were checked against the bank. Its verdicts may rest on facts that no longer count. Sweep this bank again.', '');
   const v = rec.verdicts;
   L.push(`In the buy box: ${v.inBox}${v.inBox === 'possible' ? ' (labelled so, but no verified quote shows one loan and its amount)' : ''}. Seller behavior: ${v.sellerBehavior}. Decision maker named from a primary source: ${v.decisionMaker ? 'yes' : 'no'}. Publishes securities filings: ${v.publishesFilings ? 'yes' : 'no'}.`);
   L.push(`Facts kept ${rec.checks.kept} of ${rec.checks.returned} (${rec.checks.verified} quotes verified, ${rec.checks.unchecked} unchecked, ${rec.checks.primary} from primary sources, ${rec.checks.outOfWindow ?? 0} out of the window, ${rec.checks.undated ?? 0} undated: those count toward no verdict). Dropped: ${Object.entries(rec.checks.dropped).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}.`, '');

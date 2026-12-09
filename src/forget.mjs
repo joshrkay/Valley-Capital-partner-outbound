@@ -310,7 +310,8 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       || (strong && mentionsSuppressed(nameEntry, [x.statement, x.quote, x.personName, x.personTitle].filter(Boolean), instNames, [x.sourceUrl]));
     const gone = new Set(doc.facts.filter(names).map((x) => x.id));
     // The titles the sweep kept for an SEC filer it did not confirm are other companies' page titles: scrubbed the same way.
-    const titleGone = (t) => m.mentions(String(t), lv) || (strong && mentionsSuppressed(nameEntry, [String(t)], instNames));
+    // They are another company's titles in EVERY bank's record, so they are scrubbed at the strong level wherever the sweep is.
+    const titleGone = (t) => m.mentions(String(t), 'strong') || mentionsSuppressed(nameEntry, [String(t)], instNames);
     const filersNow = Array.isArray(doc.unconfirmedFilers) ? doc.unconfirmedFilers.map((u) => ({ ...u, titles: (u.titles ?? []).filter((t) => !titleGone(t)) })) : doc.unconfirmedFilers;
     const titlesChanged = Array.isArray(doc.unconfirmedFilers) && doc.unconfirmedFilers.some((u, i) => (u.titles ?? []).length !== filersNow[i].titles.length);
     if (!gone.size && !titlesChanged && !mentionsDeep(doc.facts, m, lv)) continue;

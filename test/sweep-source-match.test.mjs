@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeDir, put, models, loadJson, account } from './kit.mjs';
-import { runSweep, readSweep, checkFacts, computeVerdicts, sweepConfig, buildSweepPrompt, selectBanks, renderSweep, storeBank, sweepSummary, factCounts, cikInUrl, certInUrl } from '../src/sweep.mjs';
+import { runSweep, readSweep, checkFacts, computeVerdicts, sweepConfig, buildSweepPrompt, selectBanks, renderSweep, storeBank, sweepSummary, factCounts, ciksInUrl, certsInUrl } from '../src/sweep.mjs';
 import { forgetInFolder } from '../src/forget.mjs';
 import { LOADS } from '../src/uow.mjs';
 
@@ -67,7 +67,7 @@ test('a confirmed CIK ties its filings with or without leading zeros, in the pat
   assert.deepEqual(r.kept.map((f) => [f.sourceMatch, f.primary]), ok.map(() => ['filer', true]));
   assert.equal(r.dropped.filerNotConfirmed, 3);
   assert.deepEqual(r.unconfirmedFilers.map((u) => u.cik).sort(), ['0000999999', '0007654321', '0012345678']);
-  assert.equal(cikInUrl('https://www.sec.gov/news/x'), null);
+  assert.deepEqual(ciksInUrl('https://www.sec.gov/news/x'), []);   // (the helper now returns every filer number: none is [])
   const v = verdicts(r.kept);
   assert.equal(v.publishesFilings, true);
 });
@@ -103,7 +103,7 @@ test('an FDIC page that carries this bank\'s certificate is tied; another certif
   const r = check([...mine, ...theirs].map((sourceUrl) => fact({ sourceUrl })), [...mine, ...theirs].map((u) => res(u)));
   assert.deepEqual(r.kept.map((f) => [f.sourceMatch, f.primary]), mine.map(() => ['cert', true]));
   assert.equal(r.dropped.otherBank, 3);
-  assert.deepEqual([certInUrl(theirs[0]), certInUrl(theirs[1]), certInUrl('https://www.fdic.gov/about')], ['202', '202', null]);
+  assert.deepEqual([certsInUrl(theirs[0]), certsInUrl(theirs[1]), certsInUrl('https://www.fdic.gov/about')], [['202'], ['202'], []]);   // (every certificate number, as an array)
 });
 
 // ---- Everything else: the name in what was returned ----------------------------------------------------------------------------------------
@@ -141,11 +141,11 @@ test('a bank whose name another active institution shares is tied by name only w
   assert.equal(one('Anytown news', 'Zephyr Test Bank, Anytown, said.'), 'named');
 });
 
-test('a bare sec.gov page with no CIK is tied by name; without the name it is unconfirmed and not primary', () => {
+test('a bare sec.gov page with no CIK is tied by name but never primary; without the name it is unconfirmed', () => {
   const u = 'https://www.sec.gov/news/press-release/x';
   const named = check([fact({ sourceUrl: u })], [res(u, 'Zephyr Test Bank filed.')]).kept[0];
   const bare = check([fact({ sourceUrl: u })], [res(u, 'A company filed.')]).kept[0];
-  assert.deepEqual([named.sourceMatch, named.primary, bare.sourceMatch, bare.primary], ['named', true, 'unconfirmed', false]);
+  assert.deepEqual([named.sourceMatch, named.primary, bare.sourceMatch, bare.primary], ['named', false, 'unconfirmed', false]);   // review 4: an SEC page with no filer number is never primary
 });
 
 // ---- Effects ---------------------------------------------------------------------------------------------------------------------------------
