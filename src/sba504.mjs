@@ -304,11 +304,11 @@ export function withoutTail(name) {
   }
   return [...out];
 }
-// Bank words the shared list lacks. ALWAYS: BANK (singular), BNK, BKG, BANKING, BANKERS (plural), BANCORP, BANCORPORATION, BANCSHARES, BANC, BANCO and BANCO-prefixed words,
-// BANCFIRST, BANCOMPANY, FCU, NATL, FSB, SSB, SVGS, S&L / S AND L (never a bare "SL"), CREDIT UNION, NATIONAL ASSOCIATION, N.A. POSITIONAL, because each can be a
+// Bank words the shared list lacks. ALWAYS: BANK (singular), BNK, BKG, BANKING, BANKERS (plural), any word beginning BANC (BANC, BANCO, BANCORP,
+// BANCSHARES and the like) except the surname Bancroft, FCU, NATL, FSB, SSB, SVGS, S&L / S AND L (never a bare "SL"), CREDIT UNION, NATIONAL ASSOCIATION, N.A. POSITIONAL, because each can be a
 // surname: BK / BKS only when it is not the first word; BANKS only before "of" or after "&" / "and"; TRADERS only beside "&" or "and". Not bank words: singular
-// BANKER, THRIFT, bare SL and other BANC* words (Bancroft is a surname).
-const BANKISH_ALWAYS = /\b(?:bank|bnk|bkg|banking|bankers|bancorp|bancshares|banc|banco\w*|bancfirst|fcu|natl|fsb|ssb|svgs|s\s?&\s?l|s\s?and\s?l|credit\s+union|national\s+association)\b|\bN\.A\b/i;
+// BANKER, THRIFT, bare SL and Bancroft.
+const BANKISH_ALWAYS = /\b(?:bank|bnk|bkg|banking|bankers|banc(?!roft\b)\w*|fcu|natl|fsb|ssb|svgs|s\s?&\s?l|s\s?and\s?l|credit\s+union|national\s+association)\b|\bN\.A\b/i;
 const BANKISH_POSITIONAL = [/^\S+\s.*?\bbks?\b/i, /\bbanks\s+of\b/i, /(?:&|\band)\s+banks\b/i, /(?:&|\band)\s+traders\b|\btraders\s*(?:&|and\b)/i];
 const BANKISH = { test: (v) => { const t = String(v ?? ''); return BANKISH_ALWAYS.test(t) || BANKISH_POSITIONAL.some((r) => r.test(t)); } };
 const CUT_OFF = /(?:&|,|\band)\s*$/i;
