@@ -44,12 +44,15 @@ test('one row per seat with the holder\'s name, title as written, state badges, 
   assert.equal(cfo.nobody, NOBODY);
   assert.equal(NOBODY, 'Nobody found yet');
   assert.deepEqual(c.unplaced.map((h) => h.name), ['Pat Example'], 'then the unplaced people');
+  assert.deepEqual(c.candidates.map((h) => [h.name, h.seatLabel, h.linkedIn]), [['Robin Lee', 'President or chief executive (small bank)', null]], 'a candidate is shown apart, under its own heading, with no LinkedIn link');
+  assert.ok(!rowOf(c, 'president_ceo').holders.length && rowOf(c, 'president_ceo').empty, 'and is never the person in the seat');
+  assert.match(c.candidatesNote, /not shown as the person in a seat/);
   assert.equal(c.unplaced[0].title, 'Vice President', 'the title as the source writes it');
   assert.match(c.context, /for the firm's principals only/);
   assert.equal(c.context, PEOPLE_CONTEXT);
   assert.match(c.builtLine, /^Directory built December 9, 2026\.$/);
   assert.equal(c.count, 4);
-  assert.deepEqual(c.legend.map((l) => l.label), ['Candidate', 'Sourced', 'Corroborated', 'On an account', 'Stale'], 'the badges are explained on the card, not on hover');
+  assert.deepEqual(c.legend.map((l) => l.label), ['Candidate', 'Sourced', 'Corroborated', 'On an account', 'Roles disagree', 'Stale'], 'the badges are explained on the card, not on hover');
 });
 
 test('a person with no title is said to have none, a stale person says so, and a candidate is not shown as sourced', () => {
@@ -57,7 +60,7 @@ test('a person with no title is said to have none, a stale person says so, and a
   const robin = doc.people.find((p) => p.name === 'Robin Lee');
   robin.title = '';
   const t = seatTableFrom({ doc, rules: R, today: '2027-06-01', institutionKey: KEY });
-  const h = holderView([...t.seats.flatMap((s) => s.holders), ...t.unplaced].find((x) => x.name === 'Robin Lee'));
+  const h = holderView([...t.seats.flatMap((s) => s.holders), ...t.unplaced, ...t.candidates].find((x) => x.name === 'Robin Lee'));
   assert.equal(h.title, 'No title given');
   assert.equal(h.titleKnown, false);
   assert.deepEqual(h.badges.map((b) => b.id), ['candidate', 'stale']);
@@ -71,7 +74,7 @@ test('the LinkedIn link is the engine\'s own search address, only for a person w
   const { table } = builtTable();
   const c = peopleCard(table);
   const all = [...c.rows.flatMap((r) => r.holders), ...c.unplaced];
-  assert.ok(all.length === 4 && all.every((h) => h.linkedIn));
+  assert.ok(all.length === 3 && all.every((h) => h.linkedIn), 'offered for sourced or better');
   for (const h of all) {
     assert.equal(h.linkedIn.label, 'Search LinkedIn (opens in your browser; nothing comes back to this tool)');
     assert.equal(h.linkedIn.label, LINKEDIN_LABEL);
@@ -106,6 +109,21 @@ test('with no directory built, every seat says nobody found yet and the card say
   assert.equal(peopleCard({}), null);
 });
 
+test('a record whose pages disagree says so and shows each title with its page date; refused pages are counted for a principal', () => {
+  const { doc } = builtTable();
+  const pat = doc.people.find((p) => p.name === 'Pat Example');
+  pat.disagree = true;
+  pat.sources.push({ ...pat.sources[0], url: 'https://acmebank.test/other', title: 'Teller', seat: null, pageDate: '2025-02-01' });
+  doc.refusedHosts = [{ host: 'news.example', reason: 'notListed', count: 2 }];
+  const c = peopleCard(seatTableFrom({ doc, rules: R, today: TODAY, institutionKey: KEY }));
+  const h = c.unplaced.find((x) => x.name === 'Pat Example');
+  assert.deepEqual(h.badges.map((b) => b.label), ['Sourced', 'Roles disagree']);
+  assert.equal(h.disagreeNote, 'Two roles on file; this may be two people.');
+  assert.deepEqual(h.titles, ['Vice President (page dated 2026-10-01, acmebank.test)', 'Teller (page dated 2025-02-01, acmebank.test)']);
+  assert.match(c.refusedLine, /^2 pages were refused at the last build because their hosts are not on a list\. Run: outbound people show --bank fdic:99999$/);
+  assert.equal(peopleCard(seatTableFrom({ doc: { ...doc, refusedHosts: [] }, rules: R, today: TODAY })).refusedLine, '');
+});
+
 // ---- The page's data path ------------------------------------------------------------------------------------------------------------------
 async function pageWorld({ build = true } = {}) {
   const dir = world();
@@ -133,7 +151,7 @@ test('the bank page reads that bank\'s directory as the signed-in principal, and
   assert.ok(d, 'the page loads');
   assert.equal(d.people.built, true);
   assert.equal(d.people.bankName, BANK);
-  assert.equal(peopleCard(d.people).count, 4);
+  assert.equal(peopleCard(d.people).count, 3, 'read with the rules as shipped (no press or event host listed): Robin Lee\'s only page, an event page, no longer counts');
   const asked = [];
   const spy = { ...client, load: async (paths, ...rest) => { asked.push(paths); return client.load(paths, ...rest); } };
   const t = await ops.peopleDetail(spy, KEY);

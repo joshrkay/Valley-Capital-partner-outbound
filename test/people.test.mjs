@@ -31,6 +31,8 @@ test('people.json ships valid, with placeholder values and a note that says so',
   const ranks = Object.values(r.sourceKinds).map((k) => k.rank);
   assert.deepEqual([...ranks].sort((a, b) => a - b), ranks, 'the order in the file is the trust order');
   assert.ok(r.sourceKinds.regulator.hosts.length);
+  assert.deepEqual([r.pressHosts, r.eventHosts], [[], []], 'press and event hosts ship empty: no press or event page is a source until a principal lists hosts');
+  assert.match(r._note, /\[CONFIRM/);
 });
 
 test('a typo in people.json is named in plain words, and stops only the directory', () => {
@@ -45,6 +47,10 @@ test('a typo in people.json is named in plain words, and stops only the director
   assert.match(bad((c) => { c.sourceKinds.regulator.hosts = ['sec.gov']; }).join(), /sec.gov is a filing/);
   assert.match(bad((c) => { c.sourceKinds.press.hosts = ['x.test']; }).join(), /only regulator does/);
   assert.match(bad((c) => { delete c.seatMatch; }).join(), /seatMatch is required/);
+  assert.match(bad((c) => { c.seatMatch.formerWords = ['Former']; }).join(), /seatMatch.formerWords must be a list of lower-case words/);
+  assert.match(bad((c) => { c.pressHosts = ['not a host']; }).join(), /pressHosts must be a list of host names/);
+  assert.match(bad((c) => { c.eventHosts = ['linkedin.com']; }).join(), /eventHosts must be a list of host names/, 'a blocked site cannot be listed');
+  assert.match(bad((c) => { delete c.pressHosts; }).join(), /pressHosts must be a list/);
   assert.match(bad((c) => { c._note = ''; }).join(), /_note is required/);
   assert.deepEqual(validatePeopleRules(null), ['people.json is not an object']);
   // Read where it is used: a broken file stops the directory's own functions, with the errors named, and loadRules() never reads it.
@@ -60,16 +66,17 @@ test('a typo in people.json is named in plain words, and stops only the director
 test('the directory holds a name, a title, a seat and its sources, with the guard\'s own hash as the key, and nothing more', () => {
   const dir = world();
   const { doc: d, summary } = build(dir);
-  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'builtAt', 'people', 'rejected']);
+  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'bankHosts', 'builtAt', 'people', 'rejected', 'refusedHosts']);
+  assert.deepEqual(d.bankHosts, ['acmebank.test'], 'the hosts that make a page the bank\'s own, hosts only');
   assert.equal(d.institutionKey, KEY);
   assert.equal(d.bankName, BANK);
   assert.deepEqual(d.rejected, []);
   assert.deepEqual(readJson(join(dir, peopleRel(KEY))), d, 'written as returned');
   for (const p of d.people) {
-    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
+    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
     assert.equal(p.key, keyOf(p.name), 'the guard\'s person-at hash, never the lookup input');
     assert.match(p.key, /^sha256:[0-9a-f]{64}$/);
-    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'quote', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
+    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seat', 'quote', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
   }
   assert.deepEqual(d.people.map((p) => p.name), ['Jordan Sample', 'Pat Example', 'Robin Lee', 'Sam Example']);
   assert.equal(summary.people, 4);
@@ -104,12 +111,13 @@ test('only a verified quote counts: an unchecked finding or fact, a board findin
   for (const left of ['Taylor Placeholder', 'Morgan Director', 'Riley Elsewhere', 'Quinn Unchecked']) assert.ok(!names.includes(left), left);
 });
 
-test('a source on a filer number nobody confirmed is only press', () => {
+test('a filing under a filer nobody confirmed is refused, and counted, not classed as press', () => {
   const dir = world({ research: false });
   put(dir, 'sources/edgar/filers.json', {});
-  const d = build(dir).doc;
-  assert.deepEqual(by(d, 'Sam Example').sources.map((s) => s.kind), ['press'], 'no confirmed filer: not a filing');
-  assert.equal(personState(by(d, 'Sam Example'), { today: '2026-12-09', rules: R }).state, 'candidate');
+  const r = build(dir);
+  assert.equal(r.summary.dropped.filerNotConfirmed, 1);
+  assert.ok(!by(r.doc, 'Sam Example'), 'the only page for Sam Example was that filing');
+  assert.deepEqual(r.summary.refusedHosts, [{ host: 'sec.gov', reason: 'filerNotConfirmed', count: 1 }], 'hosts and counts, never a name');
 });
 
 test('the same name at another bank is another key, and a directory never holds another bank\'s people', () => {
@@ -139,16 +147,15 @@ test('a quote is trimmed to the words the rules allow, around the name; a short 
   assert.ok(q.replace(/…/g, '').split(' ').length <= 40, q);
 });
 
-test('a quote or a title with an email address or a phone number is stored without it', () => {
+test('a quote or a title with an email address or a phone number refuses its source whole, not a blanked field', () => {
   const dir = world();
   const r = readJson(join(dir, 'research/acme-bank.json'));
   r.findings[3].quote = 'Pat Example, Vice President, pat@acmebank.test, 303-555-0142';
-  r.findings[3].entities[0].role = 'Vice President (call 303-555-0142)';
   put(dir, 'research/acme-bank.json', r);
-  const p = by(build(dir).doc, 'Pat Example');
-  assert.equal(p.sources[0].quote, '');
-  assert.equal(p.title, '');
-  assert.doesNotMatch(JSON.stringify(p), /@|555-0142/);
+  const out = build(dir);
+  assert.ok(!by(out.doc, 'Pat Example'), 'their only source was refused');
+  assert.equal(out.summary.dropped.personal, 1);
+  assert.doesNotMatch(JSON.stringify(out.doc), /@|555-0142/);
 });
 
 // ---- Placing a person in a seat ------------------------------------------------------------------------------------------------------
@@ -185,13 +192,17 @@ test('state is computed on read and never stored: candidate, sourced, corroborat
   assert.equal(personState(one, { today: '2026-12-09', rules: R }).state, 'candidate', 'two hosts are not enough without an own-site page or a filing');
   const twoSame = { sources: [{ kind: 'own_site', host: 'a.test' }, { kind: 'own_site', host: 'a.test' }], lastSeen: '2026-12-01' };
   assert.equal(personState(twoSame, { today: '2026-12-09', rules: R }).state, 'sourced', 'two pages on one host are one host');
-  assert.equal(personState({ sources: [{ kind: 'regulator', host: 'fdic.gov' }], lastSeen: '2026-12-01' }, { today: '2026-12-09', rules: R }).state, 'candidate');
-  // Stale: more than refreshDays since last seen (Pat Example was last seen 2026-11-20).
-  assert.equal(st('Pat Example', '2027-02-18').stale, false, '90 days after 2026-11-20');
-  const late = st('Pat Example', '2027-02-19');
+  assert.equal(personState({ sources: [{ kind: 'regulator', host: 'fdic.gov' }], lastSeen: '2026-12-01' }, { today: '2026-12-09', rules: R }).state, 'sourced', 'a regulator\'s page makes a person sourced');
+  // Stale: the newest page's own date (else the day it was read) is more than refreshDays old. Pat Example's page is dated 2026-10-01.
+  assert.equal(st('Pat Example', '2026-12-30').stale, false, '90 days after 2026-10-01');
+  const late = st('Pat Example', '2026-12-31');
   assert.equal(late.stale, true);
   assert.equal(late.badge, 'stale');
   assert.deepEqual(late.badges, ['sourced', 'stale']);
+  const undated = { sources: [{ kind: 'own_site', host: 'a.test', pageDate: '', retrievedAt: '2026-11-20' }] };
+  assert.equal(personState(undated, { today: '2027-02-17', rules: R }).stale, false, 'no page date: from the day it was read');
+  assert.equal(personState(undated, { today: '2027-02-19', rules: R }).stale, true);
+  assert.equal(personState({ sources: [{ kind: 'own_site', host: 'a.test', pageDate: '2020-05', retrievedAt: '2026-12-01' }] }, { today: '2026-12-09', rules: R }).stale, true, 'a page dated years ago is stale though read lately');
   assert.doesNotMatch(JSON.stringify(d), /"state"|"stale"|corroborated/, 'nothing computed is stored');
 });
 
@@ -250,7 +261,9 @@ test('a source on LinkedIn, a social site or a data broker is refused, even in a
   ] });
   const r = build(dir);
   assert.doesNotMatch(JSON.stringify(r.doc), /linkedin|zoominfo|x\.com\/sam|lnkd/i);
-  assert.equal(r.summary.dropped.blocked, 5, 'the profile, the broker, the social page, the one in the brief (F5) and the quote that carries a profile address');
+  assert.equal(r.summary.dropped.blockedHost, 4, 'the profile, the broker, the social page and the one in the brief (F5)');
+  assert.equal(r.summary.dropped.blockedText, 1, 'the quote that carries a profile address');
+  assert.deepEqual(r.summary.refusedHosts, [], 'a blocked site is counted, never written into the document');
   assert.ok(!r.doc.people.some((p) => p.name === 'Lee Newcomer'), 'a page whose quote carries a LinkedIn address is refused whole');
   assert.ok(r.doc.people.some((p) => p.name === 'Alex Fine'), '"alex.com" is not "x.com"');
   assert.deepEqual(by(r.doc, 'Sam Example').sources.map((s) => s.host), ['sec.gov', 'news.test']);
@@ -340,7 +353,8 @@ test('the seat table has one row per seat, holders with state and sources, "nobo
   assert.equal(cco.nobody, false);
   assert.equal(t.seats.find((s) => s.id === 'chief_financial_officer').nobody, true);
   assert.deepEqual(t.unplaced.map((u) => u.name), ['Pat Example']);
-  assert.equal(t.seats.find((s) => s.id === 'president_ceo').holders[0].name, 'Robin Lee');
+  assert.equal(t.seats.find((s) => s.id === 'president_ceo').nobody, true, 'a name seen only on an event page is not the holder of the seat');
+  assert.deepEqual(t.candidates.map((c) => [c.name, c.seatLabel, c.linkedInUrl]), [['Robin Lee', 'President or chief executive (small bank)', null]], 'a candidate is shown apart, and gets no LinkedIn link');
   const text = renderPeople(t);
   assert.match(text, /Chief financial officer: nobody found yet/);
   assert.match(text, /Jordan Sample, Chief Credit Officer {2}\[corroborated, on an account\]/);
@@ -348,6 +362,7 @@ test('the seat table has one row per seat, holders with state and sources, "nobo
   assert.doesNotMatch(text, /leads credit administration/, 'no quote without --quotes');
   assert.match(renderPeople(t, { quotes: true }), /"Jordan Sample, Chief Credit Officer, Acme Community Bank, leads credit administration\."/);
   assert.match(text, /Unplaced \(the title matches no seat\)\n {2}Pat Example, Vice President/);
+  assert.match(text, /Candidates \(seen only on pages that do not make them the holder of a seat; not offered a LinkedIn search\)\n {2}Seat by title: President or chief executive \(small bank\)\n {2}Robin Lee, Chief Executive Officer {2}\[candidate\]/);
   // No directory yet: every seat says nobody found yet, and the page says how to build one.
   const none = seatTable({ dir: makeDir(), institutionKey: KEY, rules: R, today: '2026-12-09' });
   assert.equal(none.built, false);
@@ -358,11 +373,13 @@ test('the seat table has one row per seat, holders with state and sources, "nobo
 
 test('holders are ordered by how well they are sourced, then by how lately they were seen', () => {
   const d = build(world()).doc;
-  const base = by(d, 'Robin Lee');
-  const more = (name, lastSeen) => ({ ...structuredClone(base), key: keyOf(name), name, lastSeen, sources: base.sources.map((s) => ({ ...s, name })) });
+  const pat = by(d, 'Pat Example');
+  Object.assign(pat, { seat: 'president_ceo', title: 'President' });
+  pat.sources.forEach((x) => Object.assign(x, { title: 'President', seat: 'president_ceo' }));
+  const more = (name, lastSeen) => ({ ...structuredClone(pat), key: keyOf(name), name, lastSeen, sources: pat.sources.map((x) => ({ ...x, name })) });
   d.people.push(more('Lee Example', '2026-12-05'), more('Kim Example', '2026-12-08'));
   const t = seatTableFrom({ doc: d, rules: R, today: '2026-12-09' });
-  assert.deepEqual(t.seats.find((s) => s.id === 'president_ceo').holders.map((h) => h.name), ['Kim Example', 'Lee Example', 'Robin Lee']);
+  assert.deepEqual(t.seats.find((x) => x.id === 'president_ceo').holders.map((h) => h.name), ['Kim Example', 'Lee Example', 'Pat Example']);
 });
 
 // ---- The LinkedIn link: by hand only -------------------------------------------------------------------------------------------------

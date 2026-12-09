@@ -24,6 +24,7 @@ function Holder({ h }) {
           </>
         ) : null}
       </span>
+      {h.disagreeNote ? <span className="rel-m">{h.disagreeNote}{h.titles.length ? <> {h.titles.join('; ')}.</> : null}</span> : null}
       <span className="rel-m">{h.lastSeen}</span>
       {h.linkedIn ? <span className="rel-m xs"><a href={h.linkedIn.href} target={h.linkedIn.target} rel={h.linkedIn.rel}>{h.linkedIn.label}</a></span> : null}
     </li>
@@ -54,6 +55,14 @@ export function PeopleCard({ table }) {
           </li>
         ) : null}
       </ul>
+      {c.candidates.length ? (
+        <>
+          <h3 className="card-body">Candidates</h3>
+          <p className="card-body xs muted">{c.candidatesNote}</p>
+          <ul className="rel-list">{c.candidates.map((h) => <li key={h.key}><span className="rel-m xs muted">{h.seatLabel ? `Title suggests: ${h.seatLabel}` : 'Title matches no seat'}</span><ul className="rel-list"><Holder h={h} /></ul></li>)}</ul>
+        </>
+      ) : null}
+      {c.refusedLine ? <p className="card-body xs muted">{c.refusedLine}</p> : null}
       <ul className="card-body xs muted">{c.legend.map((l) => <li key={l.id}><b>{l.label}:</b> {l.help}</li>)}</ul>
       {c.built ? <p className="card-body xs muted">{c.builtLine}</p> : null}
     </section>

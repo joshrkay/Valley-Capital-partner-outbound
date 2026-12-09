@@ -8,7 +8,8 @@ export const KEY = 'fdic:99999';
 export const OTHER = 'fdic:11111';
 export const NOW = new Date('2026-12-09T12:00:00Z');
 export const BANK = 'Acme Community Bank';
-export const rules = () => ({ ...loadRules(), people: loadPeopleRules() });
+// The shipped rules, with the press and event hosts a principal would list (they ship empty): the invented hosts the fixtures use.
+export const rules = () => ({ ...loadRules(), people: { ...loadPeopleRules(), pressHosts: ['news.test'], eventHosts: ['events.test'] } });
 
 export const finding = (id, over = {}) => ({
   id, question_id: 'bank.people', kind: 'person', claim: 'A person holds a role.', quote: '', source_url: '', source_title: 'Page', publisher: 'Acme Community Bank', published: '2026-10-01',

@@ -10,12 +10,13 @@ export const LINKEDIN_LABEL = 'Search LinkedIn (opens in your browser; nothing c
 export const NOT_BUILT = 'No directory has been built for this bank yet. Build it from the command line: outbound people build --bank';
 const LINKEDIN_PREFIX = 'https://www.linkedin.com/search/results/people/?keywords=';
 
-const BADGE_WORDS = Object.freeze({ candidate: 'Candidate', sourced: 'Sourced', corroborated: 'Corroborated', 'on an account': 'On an account', stale: 'Stale' });
+const BADGE_WORDS = Object.freeze({ candidate: 'Candidate', sourced: 'Sourced', corroborated: 'Corroborated', 'on an account': 'On an account', disagree: 'Roles disagree', stale: 'Stale' });
 const BADGE_HELP = Object.freeze({
-  candidate: 'Seen only on a press, regulator or event page, not yet on the bank\'s own site or in a filing.',
-  sourced: 'Seen on one page of the bank\'s own site or in one confirmed filing.',
-  corroborated: 'Seen on two different sites, one of them the bank\'s own or a confirmed filing.',
+  candidate: 'Seen only on a press or event page, not yet on the bank\'s own site, in a confirmed filing or on a regulator\'s page. Shown apart, never as the holder of a seat.',
+  sourced: 'Seen on the bank\'s own site, in a confirmed filing or on a regulator\'s page.',
+  corroborated: 'Seen on two different sites that name the same seat, one of them the bank\'s own or a confirmed filing.',
   'on an account': 'An account at this bank has this person.',
+  disagree: 'The pages name different roles. This may be two people with one name.',
   stale: 'Not seen again recently. Check the page before relying on it.',
 });
 const KIND_WORDS = Object.freeze({ own_site: 'the bank\'s own site', filing: 'a filing', regulator: 'a regulator\'s page', press: 'a press article or another page', event: 'an event page' });
@@ -47,6 +48,9 @@ export function holderView(h) {
     titleKnown: !!h.title,
     badges: (h.badges ?? []).map((id) => ({ id, label: BADGE_WORDS[id] ?? id, help: BADGE_HELP[id] ?? '' })),
     state: h.state,
+    seatLabel: h.seatLabel || '',
+    disagreeNote: h.disagreeNote || '',
+    titles: (h.titles ?? []).map((t) => `${t.title} (${t.pageDate ? `page dated ${t.pageDate}` : 'page undated'}, ${t.host})`),
     sourceLine: sourceLine(h),
     sources: (h.sources ?? []).map((s) => ({ href: safeHref(s.url), host: s.host, kind: KIND_WORDS[s.kind] ?? s.kind, kindLabel: s.kindLabel ?? '', date: s.pageDate ? `page dated ${s.pageDate}` : 'page undated' })).filter((s) => s.href),
     lastSeen: h.lastSeen ? `Last seen ${longDate(h.lastSeen) || h.lastSeen}` : 'Last seen on an unknown date',
@@ -59,7 +63,8 @@ export function holderView(h) {
 export function peopleCard(table) {
   if (!table || !Array.isArray(table.seats)) return null;
   const rows = table.seats.map((s) => ({ id: s.id, label: s.label, empty: !s.holders.length, nobody: NOBODY, holders: s.holders.map(holderView) }));
-  const found = rows.reduce((n, r) => n + r.holders.length, 0) + (table.unplaced ?? []).length;
+  const found = rows.reduce((n, r) => n + r.holders.length, 0) + (table.unplaced ?? []).length + (table.candidates ?? []).length;
+  const refused = (table.refusedHosts ?? []).reduce((n, r) => n + (Number(r.count) || 0), 0);
   return {
     title: 'People at this bank',
     built: !!table.built,
@@ -67,6 +72,9 @@ export function peopleCard(table) {
     rows,
     unplaced: (table.unplaced ?? []).map(holderView),
     unplacedNote: 'Seen at this bank, but the title matches none of the seats above.',
+    candidates: (table.candidates ?? []).map(holderView),
+    candidatesNote: 'Seen only on a press or event page, so not shown as the person in a seat. Read the page before relying on the name.',
+    refusedLine: refused ? `${refused} page${refused === 1 ? ' was' : 's were'} refused at the last build because ${refused === 1 ? 'its host is' : 'their hosts are'} not on a list. Run: outbound people show --bank ${table.institutionKey ?? ''}` : '',
     count: found,
     legend: Object.keys(BADGE_WORDS).map((id) => ({ id, label: BADGE_WORDS[id], help: BADGE_HELP[id] })),
     builtLine: table.built ? `Directory built ${longDate(String(table.builtAt ?? '').slice(0, 10)) || 'on an unknown date'}.` : `${NOT_BUILT} ${table.institutionKey ?? 'fdic:12345'}`,

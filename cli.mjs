@@ -47,7 +47,7 @@ import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mj
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
 import { brandRollup, CENSUS_LABELS, needBrands } from './src/brands.mjs';
 import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, closeItem, renderContactBook } from './src/contactbook.mjs';
-import { buildPeople, seatTable, renderPeople, rejectPerson, loadPeopleRules, bankKeysWithAccounts } from './src/people.mjs';
+import { buildPeople, seatTable, renderPeople, rejectPerson, loadPeopleRules, bankKeysWithAccounts, reasonWords } from './src/people.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
 import { runBacktest, readReport, summarize } from './src/backtest/run.mjs';
@@ -587,7 +587,7 @@ async function main() {
   }
   if (cmd === 'account' && sub === 'forget-person') {   // a deletion request (PRD E7-S3); the output names no one
     const r = await forgetInFolder({ dir, id: need(flags, 'account'), by: need(flags, 'by'), reason: need(flags, 'reason'), confirm: opt(flags, 'confirm'), name: opt(flags, 'name'), email: opt(flags, 'email'), rules });
-    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.${r.contactbookReview?.length ? `\nLook at the contact book of ${r.contactbookReview.join(", ")}: it is at another institution and holds entries with a matching name, which may be the same person. Nothing in it was changed. If it is them, run this deletion again from that account (outbound contactbook show --account ID).` : ""}`);
+    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.${r.peopleReview?.length ? `\nLook at the people directory of ${r.peopleReview.join(', ')}: a record there has the same name and may be the same person. Nothing was removed there (\`outbound people reject\` removes one).` : ''}${r.peopleDamaged?.length ? `\nA directory file could not be read and was replaced by an empty one: ${r.peopleDamaged.join(', ')}. Build it again.` : ''}\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.${r.contactbookReview?.length ? `\nLook at the contact book of ${r.contactbookReview.join(", ")}: it is at another institution and holds entries with a matching name, which may be the same person. Nothing in it was changed. If it is them, run this deletion again from that account (outbound contactbook show --account ID).` : ""}`);
   }
 
   if (cmd === 'account' && sub === 'confirm-order') {   // next-five D-E3: once per order in force, before any touch is approved
@@ -1243,7 +1243,12 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
   if (cmd === 'people') {   // docs/people-directory.md: built from what the tool already holds; code only, nothing requested, no model
     const peopleRules = { ...rules, people: loadPeopleRules() };
     if (!['build', 'show', 'reject'].includes(sub)) throw new Error('Use outbound people build|show|reject. See: outbound help');
-    const built = (r) => `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${r.dropped.blocked ? ` ${r.dropped.blocked} source${r.dropped.blocked === 1 ? '' : 's'} on a blocked site left out.` : ''}${r.dropped.suppressed ? ` ${r.dropped.suppressed} left out for a suppressed person.` : ''}${r.dropped.rejected ? ` ${r.dropped.rejected} left out for a rejected person.` : ''}`;
+    const built = (r) => {
+      const refused = Object.entries(r.dropped).filter(([k, n]) => n && k !== 'rejected' && k !== 'suppressed');
+      const extra = [r.dropped.suppressed ? `${r.dropped.suppressed} left out for a suppressed person.` : '', r.dropped.rejected ? `${r.dropped.rejected} left out for a rejected person.` : '',
+        refused.length ? `Refused: ${refused.map(([k, n]) => `${n} ${reasonWords(k)}`).join('; ')}.` : ''].filter(Boolean);
+      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}`;
+    };
     if (sub === 'build' && flags.all) {
       const keys = bankKeysWithAccounts(dir);
       if (!keys.length) return out('No account is linked to a bank yet, so there is no directory to build.');
