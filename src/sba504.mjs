@@ -304,7 +304,13 @@ export function withoutTail(name) {
   }
   return [...out];
 }
-const BANKISH = /\b(?:banks?|bks?|bnks?|bkg|banking|bankers?|bancorp|banc\w*|savings|svgs|s\s?&\s?l|s\s?and\s?l|sl|credit\s+union|fcu|national\s+association|natl|traders|thrift|fsb|ssb)\b|\bN\.A\b/i;
+// Bank words the shared list lacks. ALWAYS: BANK (singular), BNK, BKG, BANKING, BANKERS (plural), BANCORP, BANCORPORATION, BANCSHARES, BANC, BANCO and BANCO-prefixed words,
+// BANCFIRST, BANCOMPANY, FCU, NATL, FSB, SSB, SVGS, S&L / S AND L (never a bare "SL"), CREDIT UNION, NATIONAL ASSOCIATION, N.A. POSITIONAL, because each can be a
+// surname: BK / BKS only when it is not the first word; BANKS only before "of" or after "&" / "and"; TRADERS only beside "&" or "and". Not bank words: singular
+// BANKER, THRIFT, bare SL and other BANC* words (Bancroft is a surname).
+const BANKISH_ALWAYS = /\b(?:bank|bnk|bkg|banking|bankers|bancorp|bancshares|banc|banco\w*|bancfirst|fcu|natl|fsb|ssb|svgs|s\s?&\s?l|s\s?and\s?l|credit\s+union|national\s+association)\b|\bN\.A\b/i;
+const BANKISH_POSITIONAL = [/^\S+\s.*?\bbks?\b/i, /\bbanks\s+of\b/i, /(?:&|\band)\s+banks\b/i, /(?:&|\band)\s+traders\b|\btraders\s*(?:&|and\b)/i];
+const BANKISH = { test: (v) => { const t = String(v ?? ''); return BANKISH_ALWAYS.test(t) || BANKISH_POSITIONAL.some((r) => r.test(t)); } };
 const CUT_OFF = /(?:&|,|\band)\s*$/i;
 const STREET_TRUST = /\b(?:street|avenue|boulevard|plaza|square)\s+trust\b/i;
 export function lenderPolicy({ institutions = {}, aliases = {} } = {}) {
@@ -313,14 +319,14 @@ export function lenderPolicy({ institutions = {}, aliases = {} } = {}) {
   // A person with a trust word or a trailing number ("Pat Example, Trustee", "Pat Example Living Trust", "Pat Example 2") is a person too: the name
   // with that tail removed is tested as above. (Here only: the shared matcher, and the county pipeline's order of checks, are unchanged.) A trust
   // COMPANY is not touched: the tail must end the name.
-  // The tail-stripped test never makes a bank a person: not when the ORIGINAL name or the remainder carries a bank word (BANK, BK, BKG, BANKING,
-  // BANCORP, SAVINGS, S&L, CREDIT UNION, FCU, NATIONAL ASSOCIATION, N.A., TRADERS ...: BANKISH), not when the remainder ends in "&", "and" or a
+  // The tail-stripped test never makes a bank a person: not when the ORIGINAL name or the remainder carries a bank word (BANKISH: the always-words and the
+  // positional ones named above, so a surname such as Banks, Banker, Bancroft, Thrift or Traders, or a first word BK, stays a person), not when the remainder ends in "&", "and" or a
   // comma (a name cut in the middle: "X Banking and" from "X Banking and Trust"), and not for a street word before a bare TRUST ("Elm Street
   // Trust" reads as an institution; "Pat Example Family Trust" does not). The cost: a person whose surname is Bank or Street and whose trust is
   // named that way is not withheld by the tail rule (a name with no tail and no bank word is judged as before).
   const personLike = (name) => {
     const s = String(name ?? '');
-    // An abbreviation the shared list lacks (BK, BNK, NATL, FCU, BANCO ...) marks an institution too, so such a name is never a person.
+    // An abbreviation the shared list lacks (BK, BNK, NATL, FCU, BANCO ...) marks an institution too (only where it cannot be a surname: see BANKISH). The cost: a bank named "Xxx Banks" or "Xxx Traders", with no alias and no exact one-bank match, stays withheld until a principal enters an alias.
     if (BANKISH.test(s) || bankLike(s)) return false;
     if (baseLike(s)) return true;
     if (STREET_TRUST.test(s)) return false;
