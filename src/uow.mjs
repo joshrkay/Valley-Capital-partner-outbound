@@ -104,7 +104,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs); a deletion request never reads the SBA 504 loans
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs); a deletion request never reads the SBA 504 loans
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],
@@ -129,6 +129,13 @@ export const LOADS = Object.freeze({
   // The call desk (web app): what a principal reads aloud on a call. The guard's files, the one account and its drafts, read only. It
   // never holds research/, facts/, paper/, routes/ or regulatory/, so the screen shows only what a person approved, as the drafter does.
   callDesk: [...GUARD, 'accounts/', 'drafts/'],
+  // The contact book (docs/contact-book.md, src/contactbook.mjs): confirmed, sourced, expiring knowledge about a bank seat, recorded by a
+  // principal. contactbook (a change) is narrowed to one account by contactbookLoads(): the account (its person must exist), the suppression
+  // list (a forgotten or opted-out person's book cannot be started) and the account's own book. contactbookShow reads every account and every
+  // book, because the bank roster lists the seats of all the accounts at one bank. No model-facing action (research, draft, approve, call
+  // prep, call notes, the call desk, the sweep) loads contactbook/ (test/contactbook-handoff.test.mjs); a deletion request does.
+  contactbook: ['accounts/', 'suppression.json', 'contactbook/'],
+  contactbookShow: ['accounts/', 'contactbook/'],
 });
 
 // The recording actions' load list, narrowed to the one account they record against.

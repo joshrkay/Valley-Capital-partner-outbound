@@ -8,5 +8,220 @@
     "minCorrectEmailRate": 0.9,
     "maxWrongEmailRate": 0.03,
     "minTitleCurrentRate": 0.8
+  },
+  "seatsNote": "The seats of the contact book (docs/contact-book.md, src/contactbook.mjs): the jobs at a bank that a principal can place an account's person in, and that an item can name as taking part in a decision. [CONFIRM] a principal reviews this list: the labels and the title keywords are PLACEHOLDERS. The list may be used as shipped, because a seat id is a label for a job at a bank, never data about anyone. id: lowercase letters, digits and underscores, never changed once an item uses it. titleKeywords: words that, in a job title, suggest the seat; shown to a principal as a hint when setting a seat, never used to place anyone by themselves.",
+  "seats": [
+    {
+      "id": "special_assets",
+      "label": "Head of special assets",
+      "titleKeywords": [
+        "special assets",
+        "workout",
+        "problem assets"
+      ]
+    },
+    {
+      "id": "chief_credit_officer",
+      "label": "Chief credit officer",
+      "titleKeywords": [
+        "chief credit officer",
+        "cco",
+        "credit administration"
+      ]
+    },
+    {
+      "id": "chief_lending_officer",
+      "label": "Chief lending officer",
+      "titleKeywords": [
+        "chief lending officer",
+        "head of lending",
+        "commercial lending"
+      ]
+    },
+    {
+      "id": "sba_department",
+      "label": "Head of the SBA department",
+      "titleKeywords": [
+        "sba",
+        "government guaranteed"
+      ]
+    },
+    {
+      "id": "president_ceo",
+      "label": "President or chief executive (small bank)",
+      "titleKeywords": [
+        "president",
+        "chief executive",
+        "ceo"
+      ]
+    },
+    {
+      "id": "chief_financial_officer",
+      "label": "Chief financial officer",
+      "titleKeywords": [
+        "chief financial officer",
+        "cfo",
+        "treasurer"
+      ]
+    }
+  ],
+  "knowledge": {
+    "_note": "What the contact book may hold about a bank seat (docs/contact-book.md). A rule file: NO prospect data lives here, and every value is a PLACEHOLDER for a principal to set, not a researched figure. An item describes the SEAT (the job at the bank), how the bank decides, and the firm's own dealings with the bank. It never describes a person's life (docs/listening-sources.md B.6.5 items 2 and 4). maxTextChars: the longest item text. maxTitleChars: the longest job title an item may carry (a job title, never a name). kinds: a closed set; the code refuses any kind not listed and any kind with enabled false. Each kind: label; enabled; single (a newer confirmed item for the same account replaces the earlier one, which is kept as superseded); sources (interaction: something said in a call, meeting or email with the bank; public: a public page, with its address and a quote); expiresAfterDays (an item stops counting that many days after it was observed), or, for a kind that carries a date, graceDays (it stops counting that many days after byDate). An expired item is not deleted; it is simply no longer known. refuse: the personal-life check. It is a FLOOR, not a guarantee: a short list of whole words and phrases per category, matched case-insensitively, and a principal still reads every item. Words that are ordinary business language are left out on purpose (bare 'home', 'health', 'family', 'church', 'campaign'), so 'home office', 'health of the portfolio', 'family office' and 'church loans' pass; a phrase that is about a person ('his health', 'lives on', 'her husband') does not. An email address, a phone number and a street address are refused whatever the lists say. All lists are PLACEHOLDERS.",
+    "maxTextChars": 400,
+    "maxTitleChars": 80,
+    "kinds": {
+      "role": {
+        "label": "What the seat is responsible for",
+        "enabled": true,
+        "single": true,
+        "sources": [
+          "interaction",
+          "public"
+        ],
+        "expiresAfterDays": 365
+      },
+      "decision_process": {
+        "label": "How the bank decides on selling a loan (who signs off, committee, timing)",
+        "enabled": true,
+        "single": true,
+        "sources": [
+          "interaction"
+        ],
+        "expiresAfterDays": 365
+      },
+      "other_decider_seat": {
+        "label": "Another seat that takes part in the decision (a seat from the list, or a short job title; never a name)",
+        "enabled": true,
+        "single": false,
+        "sources": [
+          "interaction"
+        ],
+        "expiresAfterDays": 365
+      },
+      "constraint": {
+        "label": "Something the bank said it cannot or will not do",
+        "enabled": true,
+        "single": false,
+        "sources": [
+          "interaction"
+        ],
+        "expiresAfterDays": 365
+      },
+      "channel_or_timing": {
+        "label": "How and when this seat asked to be approached (business channels only)",
+        "enabled": true,
+        "single": true,
+        "sources": [
+          "interaction"
+        ],
+        "expiresAfterDays": 180
+      },
+      "commitment": {
+        "label": "Something either side said it would do (who: us or them; by date)",
+        "enabled": true,
+        "single": false,
+        "sources": [
+          "interaction"
+        ],
+        "graceDays": 30
+      },
+      "next_step": {
+        "label": "The agreed next step (by date)",
+        "enabled": true,
+        "single": true,
+        "sources": [
+          "interaction"
+        ],
+        "graceDays": 14
+      },
+      "tenure": {
+        "_note": "[CONFIRM] OFF. This describes a named person and comes from public sources. Rule B.6.5 item 2, as worded, keeps only a name, a sourced role and a business address, so it stays off until a principal and counsel decide (decision D13, docs/listening-sources.md open question 25).",
+        "label": "How long the person has held the seat",
+        "enabled": false,
+        "single": true,
+        "sources": [
+          "public"
+        ],
+        "expiresAfterDays": 365
+      },
+      "public_statement": {
+        "_note": "[CONFIRM] OFF. This describes a named person and comes from public sources. Rule B.6.5 item 2, as worded, keeps only a name, a sourced role and a business address, so it stays off until a principal and counsel decide (decision D13, docs/listening-sources.md open question 25).",
+        "label": "Something the person said in public about loan sales",
+        "enabled": false,
+        "single": false,
+        "sources": [
+          "public"
+        ],
+        "expiresAfterDays": 365
+      }
+    },
+    "refuse": {
+      "family": [
+        "wife",
+        "husband",
+        "spouse",
+        "married",
+        "divorce",
+        "divorced",
+        "pregnant",
+        "newborn",
+        "children",
+        "kids",
+        "daughter",
+        "grandchildren",
+        "his family",
+        "her family",
+        "family emergency",
+        "family leave"
+      ],
+      "health": [
+        "sick",
+        "illness",
+        "cancer",
+        "surgery",
+        "hospital",
+        "hospitalized",
+        "diagnosis",
+        "diagnosed",
+        "chemotherapy",
+        "disability",
+        "medical leave",
+        "medical condition",
+        "his health",
+        "her health",
+        "health issues",
+        "health problems"
+      ],
+      "home": [
+        "home address",
+        "lives on",
+        "lives in",
+        "lives near",
+        "his home",
+        "her home",
+        "hometown",
+        "where he lives",
+        "where she lives"
+      ],
+      "religion": [
+        "religion",
+        "religious beliefs",
+        "his faith",
+        "her faith",
+        "attends church",
+        "attends services",
+        "prays"
+      ],
+      "politics": [
+        "republican",
+        "democrat",
+        "political party",
+        "political views",
+        "his politics",
+        "her politics",
+        "voted for",
+        "votes for"
+      ]
+    }
   }
 }

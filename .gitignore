@@ -9,6 +9,7 @@ data/
 /intermediaries/
 /market/
 /loans/
+/contactbook/
 KILL
 .DS_Store
 

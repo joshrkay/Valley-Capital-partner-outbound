@@ -20,6 +20,8 @@
 //                   or a bank the account's names match), a person fact naming them, and any fact whose statement, quote or source link
 //                   mentions them, are removed; other facts are redacted; the verdicts and counts are recomputed from what is left. In another
 //                   institution's sweep only their address and phone are looked for.
+//   contactbook/    the book of every account whose person this is is emptied (the seat and the items came from dealings with them);
+//                   in any other book, a mention of them is redacted as in the calls (src/contactbook.mjs).
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -323,6 +325,25 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     if (!same(doc, next)) { writeJson(p, next); sweepsChanged++; }
   }
   if (sweepsChanged) counts.sweeps = sweepsChanged;
+
+  // The contact book (src/contactbook.mjs): the seat and the items of an account came from dealings with its person, so the book of every
+  // account whose person this is becomes an empty record (a document cannot be deleted in a unit of work, as with a draft). In every other
+  // book, a mention of them is redacted as in the calls and the drafts. A book that is already empty is left alone.
+  let booksChanged = 0;
+  for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
+    const aid = f.replace(/\.json$/, '');
+    const p = join(dir, 'contactbook', f);
+    const doc = readJson(p, null);
+    if (!doc || typeof doc !== 'object') continue;
+    const owner = byId.get(aid);
+    if (owner && isPersonOf(owner)) {
+      if (!(doc.forgotten && !doc.seat && !(doc.items ?? []).length)) { writeJson(p, { accountId: aid, seat: null, items: [], forgotten: { at } }); booksChanged++; }
+      continue;
+    }
+    const next = scrub(doc, m, level(aid, true));
+    if (!same(doc, next)) { writeJson(p, next); booksChanged++; }
+  }
+  if (booksChanged) counts.contactbook = booksChanged;
 
   // The logs. A line of their own account: weak; their institution: strong; elsewhere: contact details only.
   const lineLevel = (l) => (l?.accountId === id ? 'weak' : byId.has(l?.accountId) ? level(l.accountId) : l && instSet.has(norm(l.institution)) ? 'strong' : 'contact');

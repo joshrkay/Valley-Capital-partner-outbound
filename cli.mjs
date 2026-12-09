@@ -46,6 +46,7 @@ import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
 import { brandRollup, CENSUS_LABELS } from './src/brands.mjs';
+import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, renderContactBook } from './src/contactbook.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
 import { runBacktest, readReport, summarize } from './src/backtest/run.mjs';
@@ -365,6 +366,18 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound routes show --account ID [--json]     print the routes: the direct route's status, each warm route's bridge and evidence
   outbound routes choose --account ID --route RID --by NAME     record the choice and print its checklist: who to ask, what to
                                                   cite. A route relaxes no guard rule; it is refused after an opt-out or a suppression
+
+  The contact book (docs/contact-book.md): what the firm has learned about a bank's seat, recorded by a principal. The seat and the firm's
+  own dealings with the bank, never a person's life. Code only, no model reads it. Nothing is drafted or sent.
+  outbound contactbook seat --account ID --set SEAT --by NAME     place the account's person in a seat (the list is in contacts.json)
+  outbound contactbook seat --account ID --clear --by NAME
+  outbound contactbook show --account ID         the seat, the items by kind with source, date and state, what is still unknown, the bank's seats
+  outbound contactbook know --account ID --kind KIND --text "..." --on YYYY-MM-DD --channel call|meeting|email --by NAME
+                         [--by-date D] [--who us|them] [--seat-ref SEAT | --title "job title"]
+                                                  record an item, confirmed by you. A commitment needs --who and --by-date, a next step --by-date,
+                                                  another seat in the decision --seat-ref or --title. For a role from a public page:
+                                                  --kind role --url https://... --quote "..." (instead of --on and --channel)
+  outbound contactbook confirm|reject|withdraw --account ID --item I --by NAME   a proposed item is confirmed or rejected; a confirmed one withdrawn
 
   Platform (PRD E12): needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the worker's key; never put it in the web app).
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
@@ -1184,6 +1197,28 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const { route } = chooseRoute({ dir, id, routeId: need(flags, 'route'), by: need(flags, 'by'), rules });
       const md = readRoutes({ dir, id }).markdown;
       return out(`Chosen: ${route.type} route ${route.id}. Nothing is drafted or sent; the checklist is below and in routes/${id}.md.\n\n${md.slice(md.indexOf('## Chosen route'))}`);
+    }
+  }
+
+  if (cmd === 'contactbook') {   // docs/contact-book.md: a principal's record; code only, no model
+    const id = need(flags, 'account');
+    if (sub === 'show') return out(renderContactBook({ dir, id, rules }));
+    if (sub === 'seat') {
+      if (flags.clear) { clearSeat({ dir, id, by: need(flags, 'by') }); return out(`Seat cleared for ${id}. Its items stay, each with the seat it was recorded under.`); }
+      const b = setSeat({ dir, id, seat: need(flags, 'set'), by: need(flags, 'by'), rules });
+      return out(`Seat set for ${id}: ${b.seat.id}.`);
+    }
+    if (sub === 'know') {
+      const url = opt(flags, 'url');
+      const source = url ? { type: 'public', url, quote: opt(flags, 'quote'), retrievedAt: today() }
+        : { type: 'interaction', on: need(flags, 'on'), channel: need(flags, 'channel'), ...(opt(flags, 'quote') ? { quote: opt(flags, 'quote') } : {}) };
+      const { item } = addItem({ dir, id, kind: need(flags, 'kind'), text: need(flags, 'text'), source, by: need(flags, 'by'), byDate: opt(flags, 'by-date'), who: opt(flags, 'who'), seatRef: opt(flags, 'seat-ref'), title: opt(flags, 'title'), rules });
+      return out(`Recorded ${item.id} (${item.kind}), confirmed by ${item.confirmedBy}. It counts until ${item.expiresOn}.`);
+    }
+    if (['confirm', 'reject', 'withdraw'].includes(sub)) {
+      const args = { dir, id, item: need(flags, 'item'), by: need(flags, 'by') };
+      const { item } = sub === 'confirm' ? confirmItem({ ...args, rules }) : sub === 'reject' ? rejectItem(args) : withdrawItem(args);
+      return out(`${item.id} is now ${item.status}.`);
     }
   }
 
