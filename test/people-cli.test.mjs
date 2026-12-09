@@ -62,7 +62,7 @@ test('reject removes the person and no later build proposes them; by is required
   assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--person', key), /--by is required\./);
   assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--by', 'Pat Example'), /--person is required\./);
   assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--person', 'Pat Example', '--by', 'Robin Example'), /Error: That is not a person key\./);
-  assert.match(cli(dir, 'people', 'reject', '--bank', KEY, '--person', key, '--by', 'Robin Example'), /Rejected\. The directory for fdic:99999 will not propose that person again \(1 rejected in all\)\./);
+  assert.match(cli(dir, 'people', 'reject', '--bank', KEY, '--person', key, '--by', 'Robin Example'), /Rejected\. The directory for fdic:99999 will not propose that person again\./);
   assert.doesNotMatch(cli(dir, 'people', 'show', '--bank', KEY), /Pat Example/);
   assert.match(cli(dir, 'people', 'build', '--bank', KEY), /1 left out for a rejected person\./);
   assert.doesNotMatch(readFileSync(join(dir, 'people/fdic-99999.json'), 'utf8'), /Pat Example/);

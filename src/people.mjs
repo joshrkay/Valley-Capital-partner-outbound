@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
 import { REPO } from './paths.mjs';
-import { norm, nameTokens, normName, nameWords, personHashes, personHashesStored, suppressedEmail, suppressedPerson } from './guard.mjs';
+import { norm, nameTokens, nameWords, personHashes, personHashesStored, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { hostBlocked, canonUrl } from './model.mjs';
 import { ciksInUrl, canonBank, mentionsSuppressed, bankHost, sweepRel } from './sweep.mjs';
 import { personalCheck, titleProblem } from './contactcheck.mjs';
@@ -53,21 +53,23 @@ export const FLOOR_BLOCKED = Object.freeze([
 // Every key a name may have at a bank in the guard's own forms (the guard may give more than one where an old and a newer form differ). These are
 // the GENEROUS keys: used to check suppression, rejection and deletion, where a wrong match removes a person rather than keeping one.
 export const personKeys = (name, institutionKey) => (nameTokens(name).length ? [...new Set(personHashes(str(name), [institutionKey]))] : []);
-// The guard's newest-form key for a name: what a rejected entry is stored as.
-export const looseKey = (name, institutionKey) => (nameTokens(name).length ? personHashesStored(str(name), [institutionKey])[0] ?? null : null);
-// The STRICT form of a name, for the record key: the guard's folded name in its canonical order ("Last, First" read as "First Last", honorifics
-// and trailing credentials dropped), with an apostrophe between letters kept inside the word (O'Sample is osample, D'Sample is dsample) and a
-// generational suffix kept (jr, sr, ii, iii, iv). Built from the guard's own helpers: its fold table is not copied.
+// The STRICT form of a name, for the record key: the guard's folded words (nameWords), the honorifics dropped, a generational suffix kept (jr, sr,
+// ii, iii, iv), an apostrophe between letters kept inside the word (O'Sample is osample), and the remaining words SORTED, so "Sample, Jordan" and
+// "Jordan Sample" are one record whatever the guard does with a comma or with word order. A trailing credential is NOT dropped here: "Jordan Sample
+// MBA" is its own strict name. Built from the guard's exported helper: its fold table is not copied.
+const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'esq', 'phd', 'cpa', 'cfa']);
 const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
 export function strictForm(name) {
-  const s = str(name).replace(/(?<=\p{L})['’`](?=\p{L})/gu, '');
-  const base = normName(s);
-  if (!base) return '';
-  const suffix = nameWords(s).filter((t) => SUFFIXES.has(t)).at(-1);
-  return suffix ? `${base} gen${suffix}` : base;
+  const words = nameWords(str(name).replace(/(?<=\p{L})['’`](?=\p{L})/gu, ''));
+  const base = words.filter((t) => !HONORIFICS.has(t) && !SUFFIXES.has(t)).sort();
+  if (!base.length) return '';
+  const suffix = words.filter((t) => SUFFIXES.has(t)).at(-1);
+  return `${base.join(' ')}${suffix ? ` gen${suffix}` : ''}`;
 }
-// The key a record is stored under: the guard's hash scheme over the strict form.
+// The key a record is stored under: the guard's hash scheme over the strict form (the canonical hash, the first the guard gives).
 export const personKey = (name, institutionKey) => { const f = strictForm(name); return f ? personHashesStored(f, [institutionKey])[0] ?? null : null; };
+// Every hash the guard stores for a name (the canonical one first; there may be more than one): what a rejected entry is stored as.
+export const storedKeys = (name, institutionKey) => (nameTokens(name).length ? [...new Set(personHashesStored(str(name), [institutionKey]))] : []);
 // Are these the same person? Any shared key says so.
 export const sameKeys = (a, b) => { const set = new Set(b); return a.some((k) => set.has(k)); };
 // A name that mixes scripts inside one word (a Latin name with one Cyrillic letter) is a look-alike, not a name.
@@ -589,11 +591,13 @@ export function rejectPerson({ dir, institutionKey, key, by }) {
   const rejected = Array.isArray(doc.rejected) ? doc.rejected : [];
   const rec = doc.people.find((x) => x?.key === k);
   if (!rec) throw new Error(rejected.includes(k) ? 'That person is already rejected.' : `No person with that key is in the directory for ${institutionKey}.`);
-  const loose = looseKey(rec.name, institutionKey) ?? k;
-  const gone = (x) => x?.key === k || (typeof x?.name === 'string' && looseKey(x.name, institutionKey) === loose);
-  writeJson(peoplePath(dir, institutionKey), { ...doc, people: doc.people.filter((x) => !gone(x)), rejected: [...new Set([...rejected, loose])].sort() });
+  const mine = personKeys(rec.name, institutionKey);   // the generous keys: every written form the guard reads as this name
+  const gone = (x) => x?.key === k || (typeof x?.name === 'string' && sameKeys(personKeys(x.name, institutionKey), mine));
+  const stored = storedKeys(rec.name, institutionKey);
+  const next = [...new Set([...rejected, k, ...stored])].sort();   // the record's own key, so a second rejection says so, and the guard's keys for the name
+  writeJson(peoplePath(dir, institutionKey), { ...doc, people: doc.people.filter((x) => !gone(x)), rejected: next });
   audit(dir, { type: 'people_rejected', institutionKey, by: who });
-  return { institutionKey, rejected: new Set([...rejected, loose]).size };
+  return { institutionKey, rejected: next.length };
 }
 
 // ---- The seat table ----------------------------------------------------------------------------------------------------------------

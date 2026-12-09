@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { makeDir, put, REPO } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
-import { personHashes } from '../src/guard.mjs';
+import { personHashes, personHashesStored } from '../src/guard.mjs';
 import { withUnitOfWork, snapshotFromDir } from '../src/uow.mjs';
 import {
   validatePeopleRules, loadPeopleRules, buildPeople, rejectPerson, readPeople, personState, placeSeat, seatTable, seatTableFrom, linkedInSearchUrl, renderPeople,
-  personKey, peopleRel, bankKeysWithAccounts, cleanDoc, peopleLoads, accountsAt,
+  personKey, storedKeys, strictForm, peopleRel, bankKeysWithAccounts, cleanDoc, peopleLoads, accountsAt,
 } from '../src/people.mjs';
 import { KEY, OTHER, NOW, BANK, rules, world, finding, person } from './people-kit.mjs';
 
@@ -18,7 +18,7 @@ const R = rules();
 const build = (dir, over = {}) => buildPeople({ dir, institutionKey: KEY, rules: R, now: NOW, ...over });
 const doc = (dir) => readJson(join(dir, 'people', 'fdic-99999.json'));
 const by = (d, name) => d.people.find((p) => p.name === name);
-const keyOf = (name, k = KEY) => personHashes(name, [k])[0];
+const keyOf = (name, k = KEY) => personKey(name, k);   // the record key (strict form), and the rejected list holds the guard's own keys: storedKeys
 
 // ---- The rule file -------------------------------------------------------------------------------------------------------------------
 test('people.json ships valid, with placeholder values and a note that says so', () => {
@@ -78,7 +78,7 @@ test('the directory holds a name, a title, a seat and its sources, with the guar
   assert.deepEqual(readJson(join(dir, peopleRel(KEY))), d, 'written as returned');
   for (const p of d.people) {
     assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'seats', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
-    assert.equal(p.key, keyOf(p.name), 'the guard\'s person-at hash, never the lookup input');
+    assert.equal(p.key, personHashesStored(strictForm(p.name), [KEY])[0], 'the guard\'s hash scheme over the strict name, never the lookup input');
     assert.match(p.key, /^sha256:[0-9a-f]{64}$/);
     for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seat', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
   }
@@ -192,12 +192,12 @@ test('a rejected person is removed, kept as a hash, and not proposed again; by i
   rejectPerson({ dir, institutionKey: KEY, key: k, by: 'Pat Example' });
   const after = doc(dir);
   assert.ok(!after.people.some((p) => p.key === k));
-  assert.deepEqual(after.rejected, [k]);
+  assert.deepEqual(after.rejected, [...new Set([k, ...storedKeys('Robin Lee', KEY)])].sort(), 'the rejected list holds the record key and the guard\'s keys for the name');
   assert.doesNotMatch(JSON.stringify(after), /Robin Lee/);
   assert.throws(() => rejectPerson({ dir, institutionKey: KEY, key: k, by: 'Pat Example' }), /already rejected/);
   const again = build(dir);
   assert.ok(!again.doc.people.some((p) => p.key === k), 'a later build does not propose them');
-  assert.deepEqual(again.doc.rejected, [k], 'the rejected list survives a rebuild');
+  assert.deepEqual(again.doc.rejected, [...new Set([k, ...storedKeys('Robin Lee', KEY)])].sort(), 'the rejected list survives a rebuild');
   assert.equal(again.summary.dropped.rejected, 1);
   const log = readFileSync(join(dir, 'audit.jsonl'), 'utf8');
   assert.match(log, /"type":"people_rejected"/);
@@ -275,7 +275,7 @@ test('rebuilding is idempotent, keeps firstSeen and the rejected list, and never
   rmSync(join(dir, 'sweeps', 'fdic-99999.json'));
   const after = build(dir, { now: new Date('2027-03-20T12:00:00Z') }).doc;
   for (const n of ['Jordan Sample', 'Sam Example']) assert.deepEqual(by(after, n), by(first, n), `${n} is kept as it was`);
-  assert.deepEqual(after.rejected, [by(first, 'Robin Lee').key]);
+  assert.ok(storedKeys('Robin Lee', KEY).every((h) => after.rejected.includes(h)));
   assert.equal(by(after, 'Pat Example').lastSeen, '2027-02-01', 'a person the new brief still names is seen again');
   assert.equal(by(after, 'Pat Example').firstSeen, '2026-11-20', 'and keeps the date they were first seen');
   const t = seatTable({ dir, institutionKey: KEY, rules: R, today: '2027-03-20' });
@@ -394,10 +394,12 @@ test('no code path requests a page: the module has no network call, and building
   assert.equal(calls, 0);
 });
 
-test('personKey is the guard\'s own hash and differs by bank', () => {
-  assert.equal(personKey('Jordan Sample', KEY), personHashes('Jordan Sample', [KEY])[0]);
-  assert.equal(personKey('Dr. Jordan A. Sample, MBA', KEY), personKey('jordan sample', KEY), 'honorifics, initials and trailing credentials do not make another person');
-  assert.notEqual(personKey('Jordan Sample Jr.', KEY), personKey('Jordan Sample', KEY), 'a generational suffix does');
+test('personKey is the guard\'s hash scheme over the strict form, and differs by bank', () => {
+  assert.equal(personKey('Jordan Sample', KEY), personHashesStored('jordan sample', [KEY])[0]);
+  assert.equal(personKey('Sample, Jordan', KEY), personKey('Jordan Sample', KEY), 'the strict form sorts its words, so a comma form is the same record');
+  assert.equal(personKey('Dr. Jordan A. Sample', KEY), personKey('jordan sample', KEY), 'honorifics and initials do not make another person');
+  assert.notEqual(personKey('Jordan Sample MBA', KEY), personKey('Jordan Sample', KEY), 'a trailing credential is not dropped here: it is its own strict name');
+  assert.notEqual(personKey('Jordan Sample Jr.', KEY), personKey('Jordan Sample', KEY), 'a generational suffix is kept');
   assert.notEqual(personKey('Jordan Sample', KEY), personKey('Jordan Sample', OTHER));
   assert.equal(personKey('', KEY), null);
 });

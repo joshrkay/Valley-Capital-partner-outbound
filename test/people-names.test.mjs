@@ -22,15 +22,14 @@ const names = (d) => d.people.map((p) => p.name);
 
 test('the stored key is the newest-form hash; the check keys hold every form', () => {
   for (const n of ['Jordan Sample', 'José Sample', 'Sample, Jordan', 'Zoë Example', '李 伟', 'Ηλίας Παράδειγμα']) {
-    assert.equal(personKey(n, KEY), personHashesStored(n, [KEY])[0], n);
-    assert.ok(personKeys(n, KEY).includes(personKey(n, KEY)), 'the stored key is among the check keys');
+    assert.equal(personKey(n, KEY), personHashesStored(strictForm(n), [KEY])[0], n);
     assert.deepEqual(personKeys(n, KEY), [...new Set(personHashes(n, [KEY]))]);
   }
   assert.equal(personKey('X', KEY), null);
 });
 
 test('one person: accents, case, initials, honorifics and "Last, First" merge into one record; different people stay different', () => {
-  const same = ['Jordán Sámple', 'Sample, Jordan', 'JORDAN SAMPLE', 'Jordan A. Sample', 'Dr. Jordan A. Sample, MBA'];
+  const same = ['Jordán Sámple', 'Sample, Jordan', 'JORDAN SAMPLE', 'Jordan A. Sample', 'Dr. Jordan A. Sample'];
   const d = build(worldOf(...same)).doc;
   assert.equal(d.people.length, 1, names(d).join());
   assert.equal(d.people[0].sources.length, 5);
@@ -127,11 +126,13 @@ test('an apostrophe surname and a generational suffix make another record, each 
     assert.deepEqual(d.people.map((p) => p.title).sort(), ['Chief Credit Officer', 'Chief Lending Officer'], 'both titles kept');
     assert.ok(d.people.every((p) => !p.disagree));
   }
-  assert.equal(build(withTitles([['Mr. Jordan Sample', 'Chief Credit Officer'], ['Jordan Sample, MBA', 'Chief Credit Officer'], ['Sample, Jordan', 'Chief Credit Officer']])).doc.people.length, 1);
+  assert.equal(build(withTitles([['Mr. Jordan Sample', 'Chief Credit Officer'], ['Sample, Jordan', 'Chief Credit Officer']])).doc.people.length, 1);
   assert.equal(personKey("Jordan O'Sample", KEY), personKey('Jordan O\u2019Sample', KEY), 'a curly apostrophe is the same name');
   assert.equal(strictForm("Jordan O'Sample"), 'jordan osample');
   assert.equal(strictForm('Jordan Sample Jr.'), 'jordan sample genjr');
   assert.equal(strictForm('Sample, Jordan'), 'jordan sample');
+  assert.equal(strictForm('Zo\u00eb Example'), 'example zoe', 'the words are sorted');
+  assert.equal(build(withTitles([['Jordan Sample MBA', 'Chief Credit Officer'], ['Jordan Sample', 'Chief Lending Officer']])).doc.people.length, 2, 'a credential is part of the strict name');
 });
 
 test('rejecting or forgetting a name removes every written form the guard treats as that name, on purpose: "Jordan Sample II" takes "Jordan Sample Jr." with it', () => {
@@ -142,7 +143,7 @@ test('rejecting or forgetting a name removes every written form the guard treats
   rejectPerson({ dir, institutionKey: KEY, key: two.key, by: 'Robin Example' });
   const after = readJson(join(dir, 'people/fdic-99999.json'));
   assert.deepEqual(after.people.map((p) => p.name).sort(), ['Kim Example'], 'the guard reads II, Jr. and O\'Sample as the same name, so all three go');
-  assert.deepEqual(after.rejected, [personHashesStored('Jordan Sample', [KEY])[0]]);
+  assert.ok(personHashesStored('Jordan Sample', [KEY]).every((h) => after.rejected.includes(h)), 'the guard\'s keys for the name are on the list');
   assert.deepEqual(build(dir).doc.people.map((p) => p.name), ['Kim Example'], 'and none comes back');
   const dir2 = withTitles([['Jordan Sample II', 'Chief Credit Officer'], ['Jordan Sample Jr.', 'Chief Lending Officer'], ['Kim Example', 'President']]);
   build(dir2);

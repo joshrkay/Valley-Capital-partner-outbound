@@ -50,7 +50,7 @@ import { removePerson, stampKind, carriesCurrent } from './contactbook.mjs';
 import { redactPersonInBook } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
-import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, looseKey } from './people.mjs';
+import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -419,8 +419,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       }
       if (doc.damaged && !doc.people.length) continue;
       const lv = own ? 'strong' : 'contact';
-      const theirs = ik ? looseKey(target.name, ik) : null;   // the guard's key for their name: every written form of it
-      const isThem = (x) => !!theirs && (String(x.key) === theirs || (typeof x.name === 'string' && looseKey(x.name, ik) === theirs) || (!x.name && mine.includes(String(x.key))));
+      const isThem = (x) => (typeof x.name === 'string' && x.name ? sameKeys(personKeys(x.name, ik), mine) : mine.includes(String(x.key)));   // the guard's generous keys, compared as sets
       if (!own && doc.people.some((x) => x && isThem(x))) peopleReview.push(ik);
       const hit = (v) => m.mentions(String(v ?? ''), lv);
       const people = [];

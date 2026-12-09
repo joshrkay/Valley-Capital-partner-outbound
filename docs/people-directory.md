@@ -37,15 +37,17 @@ sent anywhere.
 
 ## How a person is identified
 
-A record is stored under a **strict key**: the guard's hash scheme (`src/guard.mjs`) over the guard's folded name, with "Last, First" read
-as "First Last", honorifics and trailing credentials dropped, an apostrophe between letters kept inside the word (O'Sample is `osample`) and a
-generational suffix kept (Jr., II, ...). Two written names are one record only when their strict keys are equal, so "Jordán Sámple",
-"JORDAN SAMPLE", "Sample, Jordan" and "Dr. Jordan A. Sample, MBA" are one person, and "Jordan O'Sample", "Jordan D'Sample", "Jordan Sample II"
-and "Jordan Sample Jr." are four. Names in any script get a key; a name that mixes scripts inside one word is refused.
+A record is stored under a **strict key**: the guard's hash scheme (`src/guard.mjs`) over a strict form built in `src/people.mjs` from the guard's
+folded words. Honorifics (Mr, Dr, ...) and initials are dropped, an apostrophe between letters is kept inside the word (O'Sample is `osample`), a
+generational suffix is kept (Jr., II, ...), and the remaining words are **sorted**, so "Sample, Jordan" and "Jordan Sample" are one record whatever
+the guard does with a comma or with word order. Two written names are one record only when their strict keys are equal: "Jordán Sámple",
+"JORDAN SAMPLE", "Sample, Jordan" and "Dr. Jordan A. Sample" are one person; "Jordan O'Sample", "Jordan D'Sample", "Jordan Sample II",
+"Jordan Sample Jr." and "Jordan Sample MBA" are five. A trailing credential is **not** dropped by the directory. Names in any script get a key; a
+name that mixes scripts inside one word is refused.
 
 **Suppression, rejection and deletion use the guard's generous forms and fail towards removing.** Rejecting or forgetting "Jordan Sample II" also
 removes "Jordan Sample Jr." (and "Jordan O'Sample") at that bank, **on purpose**: a wrong removal costs a rebuild, a wrong keeping costs a
-person's privacy. The rejected list stores the guard's key for the name. A key written in an older form is still recognised when an earlier
+person's privacy. The rejected list stores the record's key and every key the guard gives for the name (there may be more than one). A key written in an older form is still recognised when an earlier
 record or a rejection is looked up.
 
 ## Where the people come from
@@ -176,6 +178,9 @@ outbound people reject --bank KEY --person KEY --by NAME     the record goes; la
   it holds. The directory cannot tell a leadership page from a customer's post on the same host.
 - A title the contact book's list does not know, and a seat form `people.json` does not list, are decisions for a principal (below).
 - The generational-suffix and apostrophe rule keeps two such names apart, which can also keep one person apart if a page drops the suffix.
+- "Jordan Sample MBA" is its own strict name: the directory does not drop trailing credentials, so a page that writes one makes a second record
+  for the same person. Suppression, rejection and deletion (the guard's generous check) still reach it if the guard reads it as the same name.
+- Sorting the words means "Jordan Sample" and "Sample Jordan" are one record, even if they were two people.
 - Dates: a page without a date on a press host is as old as the first sighting, so a still-current press page can show as stale.
 
 ## What later phases add (not built)

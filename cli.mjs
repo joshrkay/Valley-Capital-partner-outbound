@@ -1266,7 +1266,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (!key) throw new Error('--bank KEY (a bank key such as fdic:12345) is required.');
     if (sub === 'show') return out(renderPeople(seatTable({ dir, institutionKey: key, rules: peopleRules, today: today() })));
     const r = rejectPerson({ dir, institutionKey: key, key: need(flags, 'person'), by: need(flags, 'by') });
-    return out(`Rejected. The directory for ${r.institutionKey} will not propose that person again (${r.rejected} rejected in all).`);
+    return out(`Rejected. The directory for ${r.institutionKey} will not propose that person again.`);
   }
 
   if (cmd === 'backtest') {   // PRD E17: run from the command line against the data folder; never writes scoring.json
