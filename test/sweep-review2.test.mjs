@@ -12,6 +12,7 @@ import { readJson } from '../src/store.mjs';
 import { platformClient } from '../src/platform/client.mjs';
 import { fakePostgrest } from './postgrest-fake.mjs';
 
+const TIE = { cert: '101', names: ['Zephyr Test Bank'], ciks: ['1'] };   // the SEC filer in these fixtures (CIK 1) is confirmed for the bank
 const NOW = new Date('2026-12-09T12:00:00Z');
 const buybox = loadJson('buybox.json');
 const M = () => models();
@@ -33,6 +34,7 @@ function world(items, suppression = []) {
   const d = makeDir();
   put(d, 'candidates/latest.json', { latestRepdte: '20260930', provisional: false, items }); put(d, 'candidates/decisions.json', {}); put(d, 'suppression.json', { entries: suppression });
   put(d, 'sources/fdic/institutions.json', { 101: { WEBADDR: 'www.zephyr101.test' } });
+  put(d, 'sources/edgar/filers.json', Object.fromEntries([101, 102, 103, 104, 105].map((c) => [`fdic:${c}`, { bank: `fdic:${c}`, ciks: { '0000000001': { status: 'confirmed', filer: 'Zephyr Holdings' } } }])));
   return d;
 }
 const rules = () => ({ routes: loadJson('routes.json'), models: M(), buybox });
@@ -137,12 +139,12 @@ test('forget uses the strong check for the person\'s own bank when the sweep nam
 
 // ---- D: verdicts read the quote ---------------------------------------------------------------------------------------------------------------
 const verdicts = (facts, now = NOW) => computeVerdicts({ facts, buybox, cfg, now }).verdicts;
-const loan = (over = {}) => ({ id: 'F1', topic: 'problem_loan', scope: 'loan', propertyType: 'hospitality', amountUsd: 6200000, quoteCheck: 'verified', primary: true, sourceDate: '2026-08-01', dateStatus: 'ok', quote: 'The hotel loan of $6.2 million was placed on nonaccrual', ...over });
+const loan = (over = {}) => ({ id: 'F1', topic: 'problem_loan', scope: 'loan', propertyType: 'hospitality', amountUsd: 6200000, quoteCheck: 'verified', primary: true, sourceMatch: 'filer', sourceDate: '2026-08-01', dateStatus: 'ok', quote: 'The hotel loan of $6.2 million was placed on nonaccrual', ...over });
 
 test('a category total labelled as a loan is "possible", never "yes"; yes needs a verified quote with the amount and a single-loan cue', () => {
-  const NEWSPAGE = 'Nonaccrual loans in the commercial real estate portfolio increased during the quarter.';
+  const NEWSPAGE = 'Zephyr Test Bank said nonaccrual loans in the commercial real estate portfolio increased during the quarter.';
   const raw = [{ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan of $6.2m went nonaccrual.', sourceUrl: NEWS, sourceDate: '2026-08-01', quote: 'Nonaccrual loans in the commercial real estate portfolio increased', amountUsd: 6200000, propertyType: 'hospitality' }];
-  const { kept } = checkFacts({ facts: raw, results: [{ url: NEWS, snippet: NEWSPAGE }], cfg, now: NOW });
+  const { kept } = checkFacts({ tie: TIE, facts: raw, results: [{ url: NEWS, snippet: NEWSPAGE }], cfg, now: NOW });
   assert.deepEqual([kept[0].quoteCheck, verdicts(kept).inBox], ['verified', 'possible']);
   const c = computeVerdicts({ facts: kept, buybox, cfg, now: NOW });
   assert.deepEqual(c.basis.inBoxRules.F1.sort(), ['amount_not_in_quote', 'no_single_loan_cue', 'reads_as_category_total']);

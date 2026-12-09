@@ -56,8 +56,8 @@ export const LOADS = Object.freeze({
   // bank's own website host) and its own folder. Internal, for principals only: no model-facing action (research, draft, approve, call prep,
   // call notes, the call desk) loads sweeps/, and neither does scoring (test/sweep-handoff.test.mjs).
   // sweepSelect is the read-only choice of banks (no sweeps/); a bank's document is written in a unit of work over its own path alone.
-  sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sweeps/'],
-  sweepSelect: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json'],
+  sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'sweeps/'],
+  sweepSelect: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json'],
   sales: ['sources/', 'sales/', 'intermediaries/'],   // next-five E19-S1: the intermediary registry is rebuilt with the ledger
   // Intermediaries (next-five E19): the registry, a principal's records and registrations; the ledger and CMBS loans it is built from;
   // the suppression list (an NDA under an advisor's agreement goes there). No model-facing action loads intermediaries/.
