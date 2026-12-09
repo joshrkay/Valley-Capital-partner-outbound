@@ -67,7 +67,7 @@ test('every configured model has a price, so cost is always reported', () => {
 // the network. backtest/ (PRD E17) holds the point-in-time panel, the labels and the reports, which name banks: src/backtest/ is code.
 const dataFormat = (f) => /(\.(json|jsonl|md|txt)|\/[^/.]+)$/.test(f);
 const isDataFile = (f) => /(^|\/)(suppression\.json|touches\.jsonl|audit\.jsonl|senders\.json|runs\.jsonl|changes\.jsonl|KILL|\.env)$/.test(f)
-  || (dataFormat(f) && /(^|\/)(accounts|research|briefs|drafts|facts|data|candidates|pilot|paper|triage|sales|contacts|network|routes|backtest|intermediaries|market|loans|contactbook)\//.test(f))
+  || (dataFormat(f) && /(^|\/)(accounts|research|briefs|drafts|facts|data|candidates|pilot|paper|triage|sales|contacts|network|routes|backtest|intermediaries|market|loans|contactbook|people)\//.test(f))
   || /^sources\//.test(f);
 
 test('DATA RULE: the data-folder names cover the firm\'s network and the routes, and leave code and rule files alone', () => {
@@ -97,6 +97,12 @@ test('DATA RULE: the rule knows every data folder, contacts/ included, and leave
     assert.equal(isDataFile(f), true, f);
   for (const f of ['contacts.json', 'web/app/accounts/[id]/contact.jsx', 'web/app/accounts/page.jsx', 'src/sources/fdic.mjs', 'src/forget.mjs', 'test/forget.test.mjs'])
     assert.equal(isDataFile(f), false, f);
+});
+
+test('DATA RULE: the people directory (people/) names people at banks, so it is a data folder and never tracked; people.json and the code are not', () => {
+  for (const f of ['people/fdic-99999.json', 'data/people/fdic-1.json']) assert.equal(isDataFile(f), true, `${f} is a data file`);
+  for (const f of ['people.json', 'src/people.mjs', 'test/people.test.mjs', 'docs/people-directory.md', 'web/lib/people-view.mjs', 'web/app/candidates/[key]/people.jsx']) assert.equal(isDataFile(f), false, `${f} is code or a rule file`);
+  assert.match(readFileSync(join(REPO, '.gitignore'), 'utf8'), /^\/people\/$/m, '.gitignore backstops a people/ folder at the root');
 });
 
 test('DATA RULE: no prospect data file is tracked in git in this repository', () => {

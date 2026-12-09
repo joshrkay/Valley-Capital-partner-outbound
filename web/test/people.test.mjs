@@ -1,0 +1,176 @@
+// The "People at this bank" card (docs/people-directory.md): web/lib/people-view.mjs, the op in web/lib/ops.mjs and the card's source, against the
+// repository's fake Supabase REST API and the engine's own functions. Invented names only; no network, no browser.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fakePostgrest } from '../../test/postgrest-fake.mjs';
+import { platformClient } from '../../src/platform/client.mjs';
+import { snapshotFromDir } from '../../src/uow.mjs';
+import { buildPeople, seatTableFrom, linkedInSearchUrl } from '../../src/people.mjs';
+import { world, rules, KEY, NOW, BANK } from '../../test/people-kit.mjs';
+import * as ops from '../lib/ops.mjs';
+import { peopleCard, holderView, sourceLine, safeHref, linkedInLink, LINKEDIN_LABEL, NOBODY, PEOPLE_CONTEXT, NOT_BUILT } from '../lib/people-view.mjs';
+
+const URL_ = 'https://example-project.supabase.test';
+const PAT = 'user:pat@example.test';
+const R = rules();
+const TODAY = '2026-12-09';
+const builtTable = () => { const dir = world(); const { doc } = buildPeople({ dir, institutionKey: KEY, rules: R, now: NOW }); return { dir, doc, table: seatTableFrom({ doc, rules: R, today: TODAY, institutionKey: KEY }) }; };
+const rowOf = (card, id) => card.rows.find((r) => r.id === id);
+
+// ---- The view: pure ------------------------------------------------------------------------------------------------------------------
+test('one row per seat with the holder\'s name, title as written, state badges, sources with links and when last seen; an empty seat says nobody found yet', () => {
+  const { table } = builtTable();
+  const c = peopleCard(table);
+  assert.equal(c.title, 'People at this bank');
+  assert.equal(c.built, true);
+  assert.deepEqual(c.rows.map((r) => r.id), R.contacts.seats.map((s) => s.id), 'every seat of contacts.json, in its order');
+  const cco = rowOf(c, 'chief_credit_officer');
+  assert.equal(cco.empty, false);
+  const j = cco.holders[0];
+  assert.deepEqual([j.name, j.title], ['Jordan Sample', 'Chief Credit Officer']);
+  assert.deepEqual(j.badges.map((b) => b.label), ['Corroborated', 'On an account']);
+  assert.ok(j.badges.every((b) => b.help.length > 10), 'each badge says what it means');
+  assert.equal(j.sourceLine, '3 sources: the bank\'s own site and a press article or another page');
+  assert.deepEqual(j.sources.map((s) => [s.href, s.host, s.date]), [
+    ['https://acmebank.test/leadership', 'acmebank.test', 'page dated 2026-10-01'],
+    ['https://www.acmebank.test/team/jordan', 'acmebank.test', 'page dated 2026-09'],
+    ['https://news.test/acme-names-credit-chief', 'news.test', 'page dated 2026-11-02']]);
+  assert.equal(j.lastSeen, 'Last seen December 1, 2026');
+  const cfo = rowOf(c, 'chief_financial_officer');
+  assert.equal(cfo.empty, true);
+  assert.equal(cfo.nobody, NOBODY);
+  assert.equal(NOBODY, 'Nobody found yet');
+  assert.deepEqual(c.unplaced.map((h) => h.name), ['Pat Example'], 'then the unplaced people');
+  assert.equal(c.unplaced[0].title, 'Vice President', 'the title as the source writes it');
+  assert.match(c.context, /for the firm's principals only/);
+  assert.equal(c.context, PEOPLE_CONTEXT);
+  assert.match(c.builtLine, /^Directory built December 9, 2026\.$/);
+  assert.equal(c.count, 4);
+  assert.deepEqual(c.legend.map((l) => l.label), ['Candidate', 'Sourced', 'Corroborated', 'On an account', 'Stale'], 'the badges are explained on the card, not on hover');
+});
+
+test('a person with no title is said to have none, a stale person says so, and a candidate is not shown as sourced', () => {
+  const { doc } = builtTable();
+  const robin = doc.people.find((p) => p.name === 'Robin Lee');
+  robin.title = '';
+  const t = seatTableFrom({ doc, rules: R, today: '2027-06-01', institutionKey: KEY });
+  const h = holderView([...t.seats.flatMap((s) => s.holders), ...t.unplaced].find((x) => x.name === 'Robin Lee'));
+  assert.equal(h.title, 'No title given');
+  assert.equal(h.titleKnown, false);
+  assert.deepEqual(h.badges.map((b) => b.id), ['candidate', 'stale']);
+  assert.match(h.badges[1].help, /Not seen again recently/);
+  assert.equal(sourceLine({ sourceCount: 1, kinds: ['event'] }), '1 source: an event page');
+  assert.equal(sourceLine({ sourceCount: 2, kinds: ['own_site', 'filing'] }), '2 sources: the bank\'s own site and a filing');
+  assert.equal(sourceLine({ sourceCount: 3, kinds: ['own_site', 'filing', 'press'] }), '3 sources: the bank\'s own site, a filing and a press article or another page');
+});
+
+test('the LinkedIn link is the engine\'s own search address, only for a person with a source, and opens in a new tab with no referrer', () => {
+  const { table } = builtTable();
+  const c = peopleCard(table);
+  const all = [...c.rows.flatMap((r) => r.holders), ...c.unplaced];
+  assert.ok(all.length === 4 && all.every((h) => h.linkedIn));
+  for (const h of all) {
+    assert.equal(h.linkedIn.label, 'Search LinkedIn (opens in your browser; nothing comes back to this tool)');
+    assert.equal(h.linkedIn.label, LINKEDIN_LABEL);
+    assert.equal(h.linkedIn.target, '_blank');
+    assert.equal(h.linkedIn.rel, 'noreferrer noopener');
+    assert.ok(h.linkedIn.href.startsWith('https://www.linkedin.com/search/results/people/?keywords='));
+  }
+  assert.equal(all.find((h) => h.name === 'Jordan Sample').linkedIn.href, linkedInSearchUrl({ name: 'Jordan Sample', sources: [{ url: 'https://acmebank.test/x' }] }, BANK));
+  // No source, no link; and a value that is not the engine's address is never a link.
+  assert.equal(holderView({ key: 'k', name: 'No Source', badges: [], sourceCount: 0, sources: [], linkedInUrl: 'https://www.linkedin.com/search/results/people/?keywords=No%20Source%20Bank' }).linkedIn, null);
+  assert.equal(linkedInLink('https://www.linkedin.com/in/someone'), null);
+  assert.equal(linkedInLink('javascript:alert(1)'), null);
+  assert.equal(linkedInLink('https://evil.test/https://www.linkedin.com/search/results/people/?keywords=x'), null);
+  assert.equal(linkedInLink(null), null);
+});
+
+test('a stored address is a link only when it is plain http or https with no credentials', () => {
+  assert.equal(safeHref('https://acmebank.test/leadership'), 'https://acmebank.test/leadership');
+  for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'https://user:pw@acmebank.test/', 'not a url', '', null]) assert.equal(safeHref(bad), null, String(bad));
+  const h = holderView({ key: 'k', name: 'Pat Example', badges: ['sourced'], sourceCount: 2, kinds: ['own_site'], sources: [{ url: 'javascript:alert(1)', host: 'x', kind: 'own_site' }, { url: 'https://acmebank.test/a', host: 'acmebank.test', kind: 'own_site', pageDate: '' }] });
+  assert.deepEqual(h.sources.map((s) => [s.href, s.date]), [['https://acmebank.test/a', 'page undated']]);
+});
+
+test('with no directory built, every seat says nobody found yet and the card says how it is built, in plain words; with no table, no card', () => {
+  const t = seatTableFrom({ doc: null, rules: R, today: TODAY, institutionKey: KEY });
+  const c = peopleCard(t);
+  assert.equal(c.built, false);
+  assert.ok(c.rows.every((r) => r.empty && r.nobody === 'Nobody found yet'));
+  assert.deepEqual(c.unplaced, []);
+  assert.equal(c.builtLine, `${NOT_BUILT} fdic:99999`);
+  assert.equal(peopleCard(null), null);
+  assert.equal(peopleCard({}), null);
+});
+
+// ---- The page's data path ------------------------------------------------------------------------------------------------------------------
+async function pageWorld({ build = true } = {}) {
+  const dir = world();
+  if (build) buildPeople({ dir, institutionKey: KEY, rules: R, now: NOW });
+  const snap = snapshotFromDir(dir, ['people/']);
+  const fake = fakePostgrest({ principals: ['pat@example.test'] });
+  for (const [path, body] of Object.entries(snap.docs)) fake.docs.set(path, { path, kind: 'json', body, text: null, version: 1 });
+  fake.docs.set('candidates/latest.json', { path: 'candidates/latest.json', kind: 'json', body: { runId: 'score-1', items: [] }, text: null, version: 1 });
+  fake.candidates.set(KEY, { key: KEY, cert: '99999', name: BANK, tier: 'A', score: 50, metros: [], item: { key: KEY, name: BANK, tier: 'A', score: 50, signals: [], metros: [] } });
+  fake.candidates.set('fdic:11111', { key: 'fdic:11111', cert: '11111', name: 'Sample Bank', tier: 'A', score: 40, metros: [], item: { key: 'fdic:11111', name: 'Sample Bank', tier: 'A', score: 40, signals: [], metros: [] } });
+  const principals = [{ email: 'pat@example.test', name: 'Pat', active: true }];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const token = String(init.headers?.Authorization ?? '').replace(/^Bearer /, '');
+    if (init.method === 'GET' && u.pathname.endsWith('/principals')) return new Response(JSON.stringify(token === PAT ? principals : []), { status: 200 });
+    return fake.fetchImpl(url, init);
+  };
+  const client = platformClient({ url: URL_, key: 'anon-key', accessToken: PAT, fetchImpl });
+  return { client, fake, dir };
+}
+
+test('the bank page reads that bank\'s directory as the signed-in principal, and only that one document', async () => {
+  const { client } = await pageWorld();
+  const d = await ops.candidateDetail(client, KEY);
+  assert.ok(d, 'the page loads');
+  assert.equal(d.people.built, true);
+  assert.equal(d.people.bankName, BANK);
+  assert.equal(peopleCard(d.people).count, 4);
+  const asked = [];
+  const spy = { ...client, load: async (paths, ...rest) => { asked.push(paths); return client.load(paths, ...rest); } };
+  const t = await ops.peopleDetail(spy, KEY);
+  assert.deepEqual(asked, [['people/fdic-99999.json']], 'one document, not the folder');
+  assert.equal(t.built, true);
+});
+
+test('a bank with no directory gets a table of empty seats; a key that is not a bank, or a failed read, hides the card and nothing else', async () => {
+  const { client } = await pageWorld();
+  const other = await ops.candidateDetail(client, 'fdic:11111');
+  assert.equal(other.people.built, false);
+  assert.ok(peopleCard(other.people).rows.every((r) => r.empty));
+  assert.equal(await ops.peopleDetail(client, 'not-a-bank'), null);
+  const broken = { ...client, load: async () => { throw new Error('the database is down'); } };
+  assert.equal(await ops.peopleDetail(broken, KEY), null);
+});
+
+// ---- The card's source ---------------------------------------------------------------------------------------------------------------------
+const WEB = fileURLToPath(new URL('..', import.meta.url));
+const src = (f) => readFileSync(join(WEB, f), 'utf8');
+
+test('the card is read-only and plain: no form, no button, no action, no script, no request of its own; its links open safely', () => {
+  const card = src('app/candidates/[key]/people.jsx');
+  assert.doesNotMatch(card, /title=|<form|<button|<input|<select|<textarea|action=|onClick|onSubmit|'use server'|use client|dangerouslySetInnerHTML|<script|fetch\(|useEffect/);
+  assert.match(card, /if \(!c\) return null;/);
+  assert.match(card, /target=\{h\.linkedIn\.target\} rel=\{h\.linkedIn\.rel\}/);
+  assert.match(card, /target="_blank" rel="noreferrer noopener nofollow"/);
+  assert.match(card, /<h2 id="h-people">/);
+  assert.match(card, /aria-labelledby="h-people"/);
+  const view = src('lib/people-view.mjs');
+  assert.doesNotMatch(view, /fetch\(|\bimport\(|XMLHttpRequest|localStorage|document\./);
+  assert.match(view, /target: '_blank', rel: 'noreferrer noopener'/);
+  const record = src('app/candidates/[key]/bank-record.jsx');
+  assert.match(record, /<PeopleCard table=\{people\} \/>/);
+  assert.match(src('app/candidates/[key]/page.jsx'), /people=\{d\.people\}/);
+  assert.match(src('app/candidates/[key]/page.jsx'), /await requirePrincipal\(\)[\s\S]*ctx\.denied\) return <NotAuthorized/, 'the page still checks the principal first');
+  const ops_ = src('lib/ops.mjs');
+  assert.match(ops_, /pe\.peopleLoads\('show', key\)/, 'the card reads exactly the one-document show list');
+  assert.doesNotMatch(ops_.slice(ops_.indexOf('export async function peopleDetail'), ops_.indexOf('// The county rows')), /unitOfWork|writeJson|\.put\(|\.post\(/, 'and writes nothing');
+});

@@ -23,6 +23,10 @@
 //   contactbook/    the seat and every item stamped with their key (a hash of the name at the institution) are dropped from EVERY book at
 //                   their bank, whether or not they are still the account's person; a book whose account holds them also loses what has
 //                   no stamp; what remains is redacted as in the calls. A book keeps its id counter and the dates of removals (src/contactbook.mjs).
+//   people/         the people directory (src/people.mjs): in every bank's directory, the record whose key is their hash at that bank, and the hash
+//                   itself on that bank's rejected list; a source whose page address names them goes; their name in a quote or title in other
+//                   records is redacted (strongly at their own bank, contact details only elsewhere). Suppression (below) stops a later build
+//                   from writing them again, so no list a build could use to bring them back is left.
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -43,6 +47,7 @@ import { networkPath } from './network.mjs';
 import { instOf, personKey, currentKey, removePerson } from './contactbook.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
+import { loadPeopleRules, refreshPerson } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -347,6 +352,25 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     if (!same(doc, next)) { writeJson(p, next); booksChanged++; }
   }
   if (booksChanged) counts.contactbook = booksChanged;
+
+  // The people directory (src/people.mjs), one document per bank. At every bank the record whose key is their hash at that bank goes, and
+  // so does the hash on its rejected list (suppression, below, is what stops a later build from writing them again). A source whose page
+  // address names them goes, and a person left with no source with it; every other string is redacted: their full name at their own bank
+  // (strong), only an address or number elsewhere (contact). A person whose best source went is derived again from the sources left.
+  let peopleChanged = 0;
+  if (target.name) {
+    const peopleRules = loadPeopleRules();
+    const docs = listFiles(join(dir, 'people'), '.json').map((f) => ({ p: join(dir, 'people', f), doc: readJson(join(dir, 'people', f), null) })).filter((x) => x.doc && typeof x.doc === 'object' && Array.isArray(x.doc.people));
+    const theirs = new Set(docs.flatMap((x) => (typeof x.doc.institutionKey === 'string' ? personHashes(target.name, [x.doc.institutionKey]) : [])));   // their hash at every bank that has a directory
+    for (const { p, doc } of docs) {
+      const lv = typeof doc.institutionKey === 'string' && (doc.institutionKey === acct.institutionKey || instSet.has(norm(doc.institutionKey))) ? 'strong' : 'contact';
+      const rest = doc.people.filter((x) => x && typeof x === 'object' && !theirs.has(x.key)).map((x) => ({ ...x, sources: (Array.isArray(x.sources) ? x.sources : []).filter((s) => !m.mentions(String(s?.url ?? ''), lv)) })).filter((x) => x.sources.length);
+      const people = scrub(rest, m, lv).map((x) => refreshPerson(x, { rules: { ...routeRules(), people: peopleRules } }));
+      const next = { ...doc, people, rejected: (Array.isArray(doc.rejected) ? doc.rejected : []).filter((h) => !theirs.has(h)) };
+      if (!same(doc, next)) { writeJson(p, next); peopleChanged++; }
+    }
+  }
+  if (peopleChanged) counts.people = peopleChanged;
 
   // The logs. A line of their own account: weak; their institution: strong; elsewhere: contact details only.
   const lineLevel = (l) => (l?.accountId === id ? 'weak' : byId.has(l?.accountId) ? level(l.accountId) : l && instSet.has(norm(l.institution)) ? 'strong' : 'contact');

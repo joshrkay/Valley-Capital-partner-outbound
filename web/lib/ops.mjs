@@ -94,7 +94,20 @@ export async function candidateDetail(client, key) {
   const snap = await client.load(['suppression.json', 'candidates/decisions.json', 'candidates/aliases.json', ...(rel ? [rel, loanRel, loansMod.LOAN_STATE_REL, sbaRel] : [])]);
   const suppressed = !!candidates.suppressedBy(item, snap.docs['suppression.json']?.entries ?? [], snap.docs['candidates/aliases.json'] ?? {});
   const watched = counties.watchedCounties({ config: rules.config.counties, state: snap.docs[loansMod.LOAN_STATE_REL] ?? {} });
-  return { item, decision: (snap.docs['candidates/decisions.json'] ?? {})[key] ?? null, suppressed, paper: rel ? snap.docs[rel] ?? null : null, loans: loanRel ? snap.docs[loanRel] ?? null : null, sba504: sbaRel ? snap.docs[sbaRel] ?? null : null, watched };
+  const people = await peopleDetail(client, key);
+  return { item, decision: (snap.docs['candidates/decisions.json'] ?? {})[key] ?? null, suppressed, paper: rel ? snap.docs[rel] ?? null : null, loans: loanRel ? snap.docs[loanRel] ?? null : null, sba504: sbaRel ? snap.docs[sbaRel] ?? null : null, watched, people };
+}
+
+// The people directory's seat table for a bank's page (docs/people-directory.md): the bank's one document (people/fdic-<CERT>.json), read with the
+// principal's own token like every other document, and turned into the table by the engine's own function (src/people.mjs seatTableFrom). Its own
+// load, so a failure (or a key that is not a bank) hides only the card, never the page. Nothing is written, and nothing is requested from anyone.
+export async function peopleDetail(client, key) {
+  try {
+    const [pe, rules] = await Promise.all([engine('src/people.mjs'), loadRules()]);
+    const loads = pe.peopleLoads('show', key);
+    const snap = await client.load(loads);
+    return pe.seatTableFrom({ doc: snap.docs[loads[0]] ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10) });
+  } catch { return null; }
 }
 
 // The county rows for System status (docs/county-loans.md): each watched county's last run, documents read, new this week and matched to

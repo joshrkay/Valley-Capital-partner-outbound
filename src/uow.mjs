@@ -104,7 +104,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs). It cannot be narrowed to the bank files of the accounts whose routes are rebuilt: a unit of work loads its list once, before the action reads any account, so the keys are not known yet (a routes action knows its one account, which is why routesLoads can). It loads the bank files only: never the SBA 504 loans, the base, a saved search or the review list, and it never writes any sba504/ document (test/brands2.test.mjs)
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/', 'people/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs). It cannot be narrowed to the bank files of the accounts whose routes are rebuilt: a unit of work loads its list once, before the action reads any account, so the keys are not known yet (a routes action knows its one account, which is why routesLoads can). It loads the bank files only: never the SBA 504 loans, the base, a saved search or the review list, and it never writes any sba504/ document (test/brands2.test.mjs)
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],
@@ -136,6 +136,17 @@ export const LOADS = Object.freeze({
   // prep, call notes, the call desk, the sweep) loads contactbook/ (test/contactbook-handoff.test.mjs); a deletion request does.
   contactbook: ['accounts/', 'suppression.json', 'contactbook/'],
   contactbookShow: ['accounts/', 'contactbook/'],
+  // The people directory (docs/people-directory.md, src/people.mjs): who the tool has already seen in each seat at a bank, built from the person
+  // findings in the briefs and the person facts in the sweep. peopleBuild is what no other store's own hand-off test reserves: the accounts,
+  // the suppression list, the bank list and the confirmed filers (hosts: the bank's own site, a filing under a confirmed filer), the aliases
+  // and the directory. It names neither research/ nor sweeps/: peopleLoads() in src/people.mjs adds the one bank's sweep and the briefs of the
+  // accounts at that bank (one document each once accountsAt has found them; research/ whole without that). It narrows to one bank
+  // everywhere except the three single bank-list documents (sources/fdic/institutions.json, sources/edgar/filers.json, candidates/aliases.json)
+  // and accounts/ (which accounts are at a bank is known only from the accounts). peopleShow is people/ alone: peopleLoads('show') is the one
+  // bank's document. No model-facing action (research, draft, approve, call prep, call notes, the call desk, the sweep, the triage, scoring)
+  // loads people/ (test/people-handoff.test.mjs); a deletion request does.
+  peopleBuild: ['accounts/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'candidates/aliases.json', 'people/'],
+  peopleShow: ['people/'],
 });
 
 // The recording actions' load list, narrowed to the one account they record against.

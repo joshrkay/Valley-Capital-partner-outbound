@@ -1,0 +1,81 @@
+// The people directory's commands (`outbound people build|show|reject`), run as a person runs them, on a data folder that holds only invented
+// people. Nothing here uses a network or a model.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { REPO, put } from './kit.mjs';
+import { readJson } from '../src/store.mjs';
+import { world, KEY, OTHER } from './people-kit.mjs';
+
+const cli = (dir, ...args) => execFileSync(process.execPath, [join(REPO, 'cli.mjs'), ...args], { env: { ...process.env, OUTBOUND_DATA_DIR: dir }, encoding: 'utf8', stdio: 'pipe' });
+const fails = (dir, ...args) => { try { cli(dir, ...args); } catch (e) { return `${e.stdout}${e.stderr}`; } throw new Error(`expected ${args.join(' ')} to fail`); };
+
+test('build makes the directory of one bank and says in one line what it holds', () => {
+  const dir = world();
+  const out = cli(dir, 'people', 'build', '--bank', KEY);
+  assert.match(out, /^Acme Community Bank \(fdic:99999\): 4 people in the directory, 4 new, 1 on an account\./);
+  assert.doesNotMatch(out, /linkedin/i);
+  assert.equal(readJson(join(dir, 'people/fdic-99999.json')).people.length, 4);
+  assert.match(cli(dir, 'people', 'build', '--bank', KEY), /4 people in the directory, 0 new/, 'a second run finds nothing new');
+  assert.match(out, /1 source on a blocked site left out\./, 'the LinkedIn page in the brief is counted, not named');
+});
+
+test('build --all builds every bank that has an account, and a bank with none is not made up', () => {
+  const dir = world();
+  const out = cli(dir, 'people', 'build', '--all');
+  assert.match(out, /^Sample Bank \(fdic:11111\): 1 person in the directory/m);
+  assert.match(out, /^Acme Community Bank \(fdic:99999\): 4 people/m);
+  assert.deepEqual(readJson(join(dir, 'people/fdic-11111.json')).people.map((p) => p.name), ['Jordan Sample']);
+  const none = world();
+  put(none, 'accounts/acme-bank.json', { id: 'acme-bank', name: 'Acme', person: {} });
+  put(none, 'accounts/other-bank.json', { id: 'other-bank', name: 'Sample', person: {} });
+  assert.match(cli(none, 'people', 'build', '--all'), /No account is linked to a bank yet/);
+});
+
+test('show prints the seats, each person with state, and each source\'s host and date, and the quotes only with --quotes', () => {
+  const dir = world();
+  cli(dir, 'people', 'build', '--bank', KEY);
+  const out = cli(dir, 'people', 'show', '--bank', KEY);
+  assert.match(out, /^People at Acme Community Bank \(fdic:99999\), built /);
+  assert.match(out, /Head of special assets\n {2}Sam Example, Head of Special Assets {2}\[corroborated(, stale)?\]/);
+  assert.match(out, /Chief credit officer\n {2}Jordan Sample, Chief Credit Officer {2}\[corroborated, on an account(, stale)?\]/);
+  assert.match(out, /The bank's own site: acmebank.test, page dated 2026-10-01, read 2026-11-20/);
+  assert.match(out, /A filing under a confirmed filer: sec.gov, page dated 2026-04-01, read 2026-12-01/);
+  assert.match(out, /Chief financial officer: nobody found yet/);
+  assert.match(out, /Unplaced \(the title matches no seat\)\n {2}Pat Example, Vice President/);
+  assert.match(out, /key sha256:[0-9a-f]{64}/);
+  assert.doesNotMatch(out, /leads credit administration|linkedin/i);
+  assert.match(cli(dir, 'people', 'show', '--bank', KEY, '--quotes'), /"Jordan Sample, Chief Credit Officer, Acme Community Bank, leads credit administration\."/);
+  assert.match(cli(world(), 'people', 'show', '--bank', KEY), /No directory yet\. Build it: outbound people build --bank fdic:99999/);
+});
+
+test('reject removes the person and no later build proposes them; by is required', () => {
+  const dir = world();
+  cli(dir, 'people', 'build', '--bank', KEY);
+  const key = readJson(join(dir, 'people/fdic-99999.json')).people.find((p) => p.name === 'Robin Lee').key;
+  assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--person', key), /--by is required\./);
+  assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--by', 'Pat Example'), /--person is required\./);
+  assert.match(fails(dir, 'people', 'reject', '--bank', KEY, '--person', 'Robin Lee', '--by', 'Pat Example'), /Error: That is not a person key\./);
+  assert.match(cli(dir, 'people', 'reject', '--bank', KEY, '--person', key, '--by', 'Pat Example'), /Rejected\. The directory for fdic:99999 will not propose that person again \(1 rejected in all\)\./);
+  assert.doesNotMatch(cli(dir, 'people', 'show', '--bank', KEY), /Robin Lee/);
+  assert.match(cli(dir, 'people', 'build', '--bank', KEY), /1 left out for a rejected person\./);
+  assert.doesNotMatch(readFileSync(join(dir, 'people/fdic-99999.json'), 'utf8'), /Robin Lee/);
+});
+
+test('errors are plain sentences, and the command is in the help once', () => {
+  const dir = world();
+  assert.match(fails(dir, 'people', 'build'), /Error: --bank KEY \(a bank key such as fdic:12345\) or --all is required\./);
+  assert.match(fails(dir, 'people', 'show'), /Error: --bank KEY .* is required\./);
+  assert.match(fails(dir, 'people', 'build', '--bank', 'acme'), /Error: "acme" is not a bank key\. Keys look like fdic:<CERT>\./);
+  assert.match(fails(dir, 'people', 'build', '--bank', 'fdic:12345'), /Error: Nothing to build fdic:12345 from/);
+  assert.match(fails(dir, 'people', 'frobnicate'), /Error: Use outbound people build\|show\|reject\./);
+  const help = cli(dir, 'help');
+  assert.equal((help.match(/outbound people build/g) ?? []).length, 1);
+  assert.match(help, /outbound people show --bank KEY \[--quotes\]/);
+  assert.match(help, /outbound people reject --bank KEY --person KEY --by NAME/);
+  const src = readFileSync(join(REPO, 'cli.mjs'), 'utf8');
+  assert.equal((src.match(/cmd === 'people'/g) ?? []).length, 1, 'no other command answers to "people"');
+  assert.ok(OTHER);
+});
