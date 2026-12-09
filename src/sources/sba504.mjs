@@ -30,7 +30,7 @@ import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
   buildSba504Index, bankFilesLackBrands, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase, lenderPolicy, scrubSearches, readSearch,
-  missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure, rowDrops, rowDropFailure,
+  missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure, rowDrops, rowNoBaseline, rowDropFailure,
 } from '../sba504.mjs';
 import { safeId } from '../store.mjs';
 
@@ -245,7 +245,12 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformedFiles, cfg));
     // A file whose row count fell against the last read is more likely damaged or cut short than changed (one unclosed quote can drop many rows
     // without a count of malformed rows): refused unless forced, before anything is written.
-    if (!force) { const drops = rowDrops(state.catalogue?.files, fileInfo, cfg); if (drops.length) return fail(rowDropFailure(drops)); }
+    if (!force) {
+      const drops = rowDrops(state.catalogue?.files, fileInfo, cfg);
+      if (drops.length) return fail(rowDropFailure(drops));
+      const none = rowNoBaseline(state.catalogue?.files, fileInfo, cfg);
+      if (none.length) notes.push(`No row count from the last read for ${none.map((x) => `"${x}"`).join(' and ')}: nothing to compare it with (no baseline), so the row-count guard let it pass.`);
+    }
     if (!counts.rows) return fail('The 504 files held no rows; nothing was written.');
     const { loans: records, counts: sc } = search.finish();
     // The base (docs/sba-504.md, "The base"): built from the same rows. A metro over the cap fails this step loudly; the standing view is

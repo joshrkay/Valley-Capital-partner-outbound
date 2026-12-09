@@ -114,3 +114,16 @@ test('removing a network entry from the page removes it from every routes file, 
   assert.equal(doc.chosen, null);
   assert.deepEqual((await ro.networkOverview(client, { by: BY })).uses, {});
 });
+
+test('the build survives the account\'s bank changing between reading its key and the unit of work: it tries again once with the fresh key, and a second change is an error', async () => {
+  const { fake, client } = await seeded({ network: false });
+  await client.flush({ docs: [{ path: 'sba504/banks/fdic-99999.json', kind: 'json', baseVersion: 0, body: { key: 'fdic:99999', asOf: '2026-09-30', brands: { byFranchise: [{ name: 'Example Inns', projects: 1, firstMortgageDollars: 900000 }], noFranchise: { projects: 0, firstMortgageDollars: 0 } } } }] });
+  // A client whose first read of the account gives a key the stored account no longer has (it changed after that read).
+  let stale = 1;
+  const lagging = { ...client, load: async (paths) => { const r = await client.load(paths); if (stale > 0 && paths.includes(`accounts/${ID}.json`)) { stale--; const d = structuredClone(r.docs[`accounts/${ID}.json`]); d.institutionKey = 'fdic:11111'; return { ...r, docs: { ...r.docs, [`accounts/${ID}.json`]: d } }; } return r; } };
+  const summary = await ro.buildAccountRoutes(lagging, { id: ID });
+  assert.equal(summary.byType.brand, 1, 'the retry loaded the right bank file');
+  stale = 2;
+  await assert.rejects(ro.buildAccountRoutes(lagging, { id: ID }), /changed while the routes were being built, twice/);
+  assert.equal(fake.jobs.length, 0);
+});

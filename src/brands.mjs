@@ -27,16 +27,31 @@ import { urlProblem } from './events.mjs';
 export const FAMILY_FIELDS = new Set(['_note', 'id', 'name', 'parent', 'franchiseNames', 'sourceUrl', 'checkedOn', 'note']);
 const MAX_FAMILIES = 60, MAX_NAMES = 500, MAX_NAME_LENGTH = 400;
 
-// The same normal form the SBA 504 search's brand filter uses (src/sba504.mjs nameKey): letters and digits only, in capitals.
-export const franchiseKey = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-// What a franchise name may hold: letters, digits and ordinary punctuation; the SBA's strings can be long.
-const NAME_CHARS = /^[A-Za-z0-9][A-Za-z0-9 .,&'()/:+*!#%-]*$/;
+// The same normal form the SBA 504 search's brand filter uses (src/sba504.mjs nameKey is this function): letters and numerals only, in capitals,
+// with an accented letter folded to its base letter (so "Café Example Inn" and "CAFE EXAMPLE INN" are one name) and not dropped. Both sides of a
+// match (the family's names, the SBA's strings) go through it.
+export const franchiseKey = (v) => String(v ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// What a franchise name may hold: printable text, as the SBA's strings can be long and carry a curly apostrophe, an en dash, a registered-trademark
+// sign, an accented letter or an "@" ("Hotel @ The Lake"). Refused: control and invisible characters, angle brackets, a URL, an email address, a phone number.
+const NAME_CHARS = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\p{P}\p{S} ]*$/u;
+const NAME_URL = /:\/\/|\bwww\.|\b(?:https?|ftp):/i;
+const nameProblem = (n) => (/[<>]/.test(n) ? 'angle brackets' : NAME_URL.test(n) ? 'a web address' : EMAIL_OR_PHONE.test(n) ? 'an email address or a phone number' : !NAME_CHARS.test(n) ? 'characters a name does not hold' : null);
 const COMPANY = /^[A-Za-z0-9][A-Za-z0-9 .,&'()/:+-]{0,119}$/;
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 const EMAIL_OR_PHONE = /[^\s@]+@[^\s@]+\.[a-z]{2,}|(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\b\d{3})[\s.-]\d{3}[\s.-]\d{4}\b/i;
 
-// A placeholder waits for a principal: [CONFIRM] anywhere in the entry, its note included.
-export const isPlaceholder = (f) => /\[CONFIRM/i.test(JSON.stringify(f ?? {}));
+// A family counts as CONFIRMED only when ALL hold: no "confirm" marker in its text in any bracket or TODO form ("[CONFIRM]", "(confirm ...)", "{confirm}",
+// "TODO", "TBD", "to be confirmed", "unconfirmed", "not yet confirmed"); a sourceUrl that passes the URL check (events.json's); a checkedOn that is a real
+// date and not in the future; and at least one franchise name. Anything else is a PLACEHOLDER: checked on load, never used, and not an error.
+const MARKER = /[\[({<][^\])}>]*confirm[^\])}>]*[\])}>]|\b(?:TODO|TBD|FIXME)\b|\bto\s+be\s+confirmed\b|\bunconfirmed\b|\bnot\s+(?:yet\s+)?confirmed\b|\bneeds?\s+confirm/i;
+const today = (now) => (now instanceof Date ? now : new Date(now ?? Date.now())).toISOString().slice(0, 10);
+export function isPlaceholder(f, now = new Date()) {
+  if (!f || typeof f !== 'object') return true;
+  if ([f.note, f._note, f.name, f.parent].some((t) => typeof t === 'string' && MARKER.test(t))) return true;
+  if (typeof f.sourceUrl !== 'string' || urlProblem(f.sourceUrl)) return true;
+  if (!isDate(f.checkedOn) || f.checkedOn > today(now)) return true;
+  return !Array.isArray(f.franchiseNames) || !f.franchiseNames.some((n) => typeof n === 'string' && franchiseKey(n));
+}
 
 // Every problem with the file, as plain sentences.
 export function validateBrands(raw) {
@@ -59,12 +74,11 @@ export function validateBrands(raw) {
     if (typeof f.parent !== 'string' || !COMPANY.test(f.parent.trim())) errors.push(`${at}: parent is the parent company to approach (up to 120 characters of letters, digits and ordinary punctuation)`);
     if (typeof f.note !== 'string' || !f.note.trim() || f.note.length > 1500) errors.push(`${at}: a note (up to 1500 characters)`);
     for (const k of ['name', 'parent', 'note', '_note']) if (typeof f[k] === 'string' && EMAIL_OR_PHONE.test(f[k])) errors.push(`${at}: ${k} holds an email address or a phone number: the file names companies, never a way to reach a person`);
-    const live = !isPlaceholder(f);
-    if (!Array.isArray(f.franchiseNames) || (live && !f.franchiseNames.length)) errors.push(`${at}: franchiseNames lists the exact franchise names the family covers, each as the SBA's file gives it${live ? ' (a confirmed family needs at least one)' : ''}`);
+    if (!Array.isArray(f.franchiseNames)) errors.push(`${at}: franchiseNames lists the exact franchise names the family covers, each as the SBA's file gives it (an empty list leaves the family a placeholder)`);
     else {
       if (f.franchiseNames.length > MAX_NAMES) errors.push(`${at}: at most ${MAX_NAMES} franchise names`);
       for (const n of f.franchiseNames) {
-        if (typeof n !== 'string' || !n.trim() || n.length > MAX_NAME_LENGTH || !NAME_CHARS.test(n.trim())) { errors.push(`${at}: franchise name "${String(n).slice(0, 60)}" is not a name (up to ${MAX_NAME_LENGTH} characters of letters, digits and ordinary punctuation)`); continue; }
+        if (typeof n !== 'string' || !n.trim() || n.length > MAX_NAME_LENGTH || nameProblem(n.trim())) { errors.push(`${at}: franchise name "${String(n).slice(0, 60)}" is not a name (up to ${MAX_NAME_LENGTH} characters of printable text; not ${typeof n === 'string' && n.trim() ? nameProblem(n.trim()) ?? 'one that long' : 'an empty one'})`); continue; }
         const key = franchiseKey(n);
         if (!key) { errors.push(`${at}: franchise name "${n.slice(0, 60)}" has no letters or digits`); continue; }
         if (names.has(key) && names.get(key) !== at) errors.push(`${at}: franchise name "${n.slice(0, 60)}" is also listed under ${names.get(key)}: a name belongs to one family`);
@@ -72,21 +86,33 @@ export function validateBrands(raw) {
         names.set(key, at);
       }
     }
-    if (f.sourceUrl === null || f.sourceUrl === undefined) { if (live) errors.push(`${at}: a confirmed family needs the public page where a principal confirmed the parent (sourceUrl)`); }
-    else { const why = urlProblem(f.sourceUrl); if (why) errors.push(`${at}: sourceUrl "${String(f.sourceUrl).slice(0, 120)}" ${why}`); }
-    if (f.checkedOn === null || f.checkedOn === undefined) { if (live) errors.push(`${at}: a confirmed family needs checkedOn, the day a principal checked the parent`); }
-    else if (!isDate(f.checkedOn)) errors.push(`${at}: checkedOn is the day a principal confirmed the parent, YYYY-MM-DD, or null`);
+    // A missing page or day (null) leaves the family a placeholder; one that is given must be sound, so a typo is seen and not silently ignored.
+    if (f.sourceUrl !== null && f.sourceUrl !== undefined) { const why = urlProblem(f.sourceUrl); if (why) errors.push(`${at}: sourceUrl "${String(f.sourceUrl).slice(0, 120)}" ${why}`); }
+    if (f.checkedOn !== null && f.checkedOn !== undefined && !isDate(f.checkedOn)) errors.push(`${at}: checkedOn is the day a principal confirmed the parent, YYYY-MM-DD, or null`);
   });
   return errors;
 }
 
 // The file, checked. { families: [{ ...entry, confirmed }] }, every family kept (a placeholder is marked, not dropped). Throws on any problem.
-export function parseBrands(raw) {
+export function parseBrands(raw, { now = new Date() } = {}) {
   const errors = validateBrands(raw);
   if (errors.length) throw new Error(`brands.json: ${errors.join('; ')}`);
-  return { families: raw.families.map((f) => ({ ...structuredClone(f), name: f.name.trim(), parent: f.parent.trim(), franchiseNames: f.franchiseNames.map((n) => n.trim()), confirmed: !isPlaceholder(f) })) };
+  return { families: raw.families.map((f) => ({ ...structuredClone(f), name: f.name.trim(), parent: f.parent.trim(), franchiseNames: f.franchiseNames.map((n) => n.trim()), confirmed: !isPlaceholder(f, now) })) };
 }
 export function loadBrands(root = REPO) { return parseBrands(JSON.parse(readFileSync(join(root, 'brands.json'), 'utf8'))); }
+// The pattern of the other rule files that are checked where they are used (events.json: loadEvents, routes.json: validateRoutesRules in buildRoutes),
+// not when every rule file is loaded: loadRules (src/rules.mjs) holds brands as { families: [], error } when brands.json is missing or has a mistake, so a
+// typo does not break an unrelated command or page. A command that uses the brands (routes build, sba504 brands) calls needBrands first, which throws the
+// error as a plain sentence; the standing SBA 504 page leaves its brand table out and says why.
+export function loadBrandsSafe(root = REPO) {
+  try { return { ...loadBrands(root), error: null }; }
+  catch (e) { return { families: [], error: brandsFileError(e) }; }
+}
+export const brandsFileError = (e) => `brands.json cannot be used, so brands are left out until it is fixed (restore it from the repository, or correct the entry named below): ${String(e?.message ?? e).replace(/^brands\.json:\s*/, '').slice(0, 600)}`;
+export function needBrands(brands) {
+  if (brands?.error) throw new Error(brands.error);
+  return brands;
+}
 
 // franchiseKey -> the CONFIRMED family that lists it. Placeholders are never in it.
 export function familyIndex(brands) {

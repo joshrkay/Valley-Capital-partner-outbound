@@ -518,8 +518,9 @@ export async function sba504Page(client, { filters = {}, saved = null } = {}, { 
     const r = S.standingView({ loans: more.docs['sba504/loans.json'] ?? {}, state, rules: R, institutions, aliases });
     const shaped = shape(r);
     // The hotel brands on the standing list: from the same stored loans, grouped by franchise name (counts and dollars only). Placeholders cover nothing.
-    const brands = (await engine('src/brands.mjs')).brandRollup(shaped.loans, rules.brands);
-    return { ...out, kind: 'standing', result: shaped, brands, changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
+    // A mistake in brands.json leaves the brand table out, with the reason, and breaks nothing else on the page (src/brands.mjs loadBrandsSafe).
+    const brands = rules.brands?.error ? null : (await engine('src/brands.mjs')).brandRollup(shaped.loans, rules.brands);
+    return { ...out, kind: 'standing', result: shaped, brands, ...(rules.brands?.error ? { brandsError: rules.brands.error } : {}), changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
   }
   let resolved;
   try { resolved = S.resolveFilters(filters, R, { lenders: policy }); } catch (e) { return { ...out, kind: 'refused', message: e.message }; }

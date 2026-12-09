@@ -47,7 +47,7 @@ import { CONTEXT_ONLY_VALUE, sourceBlock } from './sources/runlog.mjs';
 import { matchLender, reviewKey, bankLike, cleanLenderName, SET_ASIDE, PERSON_WITHHELD } from './lenders.mjs';
 import { resolveParty } from './sources/enforcement.mjs';
 import { CONTEXT_NOTE, validYmd } from './loans.mjs';
-import { brandCounts, CENSUS_LABELS } from './brands.mjs';
+import { brandCounts, CENSUS_LABELS, franchiseKey } from './brands.mjs';
 
 export { CONTEXT_NOTE };
 
@@ -210,14 +210,27 @@ export const malformedFailure = (files, config) => {
   return `${list.map((f) => `${f.name}: ${f.n} row${f.n === 1 ? '' : 's'}`).join('; ')} (${total} in all) ${total === 1 ? 'has' : 'have'} a number of cells that differs from the header's, more than config.json sba504.maxMalformedRows allows (${max}). The file may be damaged (one unclosed quote can swallow every row after it into a single row) or its format changed; nothing was written. To read it anyway, raise sba504.maxMalformedRows in config.json: a row that is skipped is not in the stored data, and the ids of rows that share a key can then move.`;
 };
 // N2(b): a file whose row count has fallen against the last read by more than config.json sba504.maxRowDropPercent. `last`: the stored
-// catalogue's files ([{ name, rows }]); `now`: this read's ([{ name, rows }]). Matched by the file's name stem, as requiredFiles are.
+// catalogue's files ([{ name, rows }]); `now`: this read's ([{ name, rows }]). Matched by the file's name stem, as requiredFiles are. A file
+// renamed, split or merged has no stem in common with the last read, so the TOTAL of the rows of all files is compared too, against the last
+// read's total, with the same percentage: a drop in the total is reported as one more entry (`total: true`).
 export function rowDrops(last = [], now = [], config) {
   const pct = config?.maxRowDropPercent ?? 1;
   const before = new Map((last ?? []).map((f) => [fileStem(f.name), f.rows]));
-  return (now ?? []).filter((f) => Number.isFinite(before.get(fileStem(f.name))) && before.get(fileStem(f.name)) > 0 && f.rows < before.get(fileStem(f.name)) * (1 - pct / 100))
+  const drops = (now ?? []).filter((f) => Number.isFinite(before.get(fileStem(f.name))) && before.get(fileStem(f.name)) > 0 && f.rows < before.get(fileStem(f.name)) * (1 - pct / 100))
     .map((f) => ({ name: f.name, before: before.get(fileStem(f.name)), now: f.rows, pct }));
+  const sum = (list) => (list ?? []).reduce((n, f) => n + (Number.isFinite(f.rows) ? f.rows : 0), 0);
+  const was = sum(last), is = sum(now);
+  if (!drops.length && was > 0 && is < was * (1 - pct / 100)) drops.push({ name: 'The files together', before: was, now: is, pct, total: true });
+  return drops;
 }
-export const rowDropFailure = (drops) => `${drops.map((d) => `${d.name} has ${d.now} rows, down from ${d.before} at the last read (more than ${d.pct}%)`).join('; ')}. A file that shrinks is more likely damaged or cut short than changed, and reading it would mark stored loans as no longer listed, so nothing was written. If the SBA really removed rows, force the pull (--force; on the Status page, the force box), or raise sba504.maxRowDropPercent in config.json.`;
+// The required stems (config.json sba504.requiredFiles) that this read has and the last read has no count for: no baseline to fall against. Allowed,
+// and said in the run's notes, so a guard that passes for want of a baseline is never silent.
+export function rowNoBaseline(last = [], now = [], config) {
+  const had = new Set((last ?? []).filter((f) => Number.isFinite(f.rows)).map((f) => fileStem(f.name)));
+  const has = new Set((now ?? []).map((f) => fileStem(f.name)));
+  return (config?.requiredFiles ?? []).map((x) => String(x).toLowerCase()).filter((x) => has.has(x) && !had.has(x));
+}
+export const rowDropFailure = (drops) => `${drops.map((d) => `${d.name} ${d.total ? 'have' : 'has'} ${d.now} rows, down from ${d.before} at the last read (more than ${d.pct}%)`).join('; ')}. A file that shrinks is more likely damaged or cut short than changed, and reading it would mark stored loans as no longer listed, so nothing was written. If the SBA really removed rows, force the pull (--force; on the Status page, the force box), or raise sba504.maxRowDropPercent in config.json.`;
 
 const money = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]/g, '')); return String(v ?? '').trim() !== '' && Number.isFinite(n) ? n : null; };
 const wholeNumber = (v) => { const n = money(v); return n === null ? null : Math.round(n); };
@@ -272,8 +285,11 @@ export const rowObject = (cells, at) => Object.fromEntries(Object.entries(at).ma
 // normalised name, narrowed by the lender's state and then city). An alias wins first. A person-looking name that equals a bank's name but is
 // ambiguous, or fails the state and city narrowing, stays withheld. `lenderPolicy` holds the institutions and aliases the decision needs.
 const TAILS = [
-  /[\s,]+(?:as\s+)?(?:(?:successor|substitute|co)[\s-]+)?trustees?\b.*$/i,
-  /[\s,]+(?:the\s+)?(?:(?:family|living|revocable|irrevocable|joint|marital|bypass|survivors?|declaration\s+of)\s+)*trust(?:\s+(?:dated|dtd|u\/a|udt)\b.*|\s+\d{1,3})?$/i,
+  // A leading "Estate of ..." or "Trustee of the ... Trust" (the person's name follows).
+  /^(?:the\s+)?(?:estate\s+of|(?:(?:successor|substitute|co)[\s-]+)?(?:trustees?|ttees?)\s+of)\s+(?:the\s+)?/i,
+  /[\s,]+(?:as\s+)?(?:(?:successor|substitute|co)[\s-]+)?(?:trustees?|ttees?)\b.*$/i,
+  // A year or number of four figures inside a trust's name ("Pat Example 1998 Trust") is part of a person's trust.
+  /[\s,]+(?:the\s+)?(?:\d{4}\s+)?(?:(?:family|living|revocable|irrevocable|joint|marital|bypass|survivors?|declaration\s+of)\s+)*trust(?:\s+(?:dated|dtd|u\/a|udt)\b.*|\s+\d{1,4})?$/i,
   /[\s,]+(?:the\s+)?estate(?:\s+of\b.*)?$/i,
   /[\s,#-]+\d{1,3}$/,
 ];
@@ -288,13 +304,28 @@ export function withoutTail(name) {
   }
   return [...out];
 }
+const BANKISH = /\b(?:banks?|bks?|bnks?|bkg|banking|bankers?|bancorp|banc\w*|savings|svgs|s\s?&\s?l|s\s?and\s?l|sl|credit\s+union|fcu|national\s+association|natl|traders|thrift|fsb|ssb)\b|\bN\.A\b/i;
+const CUT_OFF = /(?:&|,|\band)\s*$/i;
+const STREET_TRUST = /\b(?:street|avenue|boulevard|plaza|square)\s+trust\b/i;
 export function lenderPolicy({ institutions = {}, aliases = {} } = {}) {
   const memo = new Map();
   const baseLike = (name) => { const m = matchLender({ role: 'lender', name: String(name ?? '') }, {}); return m.status === 'set-aside' && m.class === 'person'; };
   // A person with a trust word or a trailing number ("Pat Example, Trustee", "Pat Example Living Trust", "Pat Example 2") is a person too: the name
   // with that tail removed is tested as above. (Here only: the shared matcher, and the county pipeline's order of checks, are unchanged.) A trust
   // COMPANY is not touched: the tail must end the name.
-  const personLike = (name) => baseLike(name) || withoutTail(String(name ?? '')).some(baseLike);
+  // The tail-stripped test never makes a bank a person: not when the ORIGINAL name or the remainder carries a bank word (BANK, BK, BKG, BANKING,
+  // BANCORP, SAVINGS, S&L, CREDIT UNION, FCU, NATIONAL ASSOCIATION, N.A., TRADERS ...: BANKISH), not when the remainder ends in "&", "and" or a
+  // comma (a name cut in the middle: "X Banking and" from "X Banking and Trust"), and not for a street word before a bare TRUST ("Elm Street
+  // Trust" reads as an institution; "Pat Example Family Trust" does not). The cost: a person whose surname is Bank or Street and whose trust is
+  // named that way is not withheld by the tail rule (a name with no tail and no bank word is judged as before).
+  const personLike = (name) => {
+    const s = String(name ?? '');
+    // An abbreviation the shared list lacks (BK, BNK, NATL, FCU, BANCO ...) marks an institution too, so such a name is never a person.
+    if (BANKISH.test(s) || bankLike(s)) return false;
+    if (baseLike(s)) return true;
+    if (STREET_TRUST.test(s)) return false;
+    return withoutTail(s).some((r) => !CUT_OFF.test(r) && !BANKISH.test(r) && !bankLike(r) && baseLike(r));
+  };
   // The match that takes a person-looking name out of the person class: an alias, else exactly one institution. null when there is none.
   const recovered = (name, city = null, state = null) => {
     const raw = String(name ?? '').replace(/\s+/g, ' ').trim(), clean = cleanLenderName(raw);
@@ -434,7 +465,7 @@ export function parseFilters(input = {}) {
 
 const yearStart = (s) => (s.length === 4 ? `${s}-01-01` : s);
 const yearEnd = (s) => (s.length === 4 ? `${s}-12-31` : s);
-export const nameKey = (v) => alnum(v);
+export const nameKey = (v) => franchiseKey(v);   // the one normal form of a franchise name (src/brands.mjs): accents folded, then letters and digits only
 
 // The filters checked against the rule files and resolved into what the search applies. `parsed` is parseFilters' result (or the raw
 // input; it is parsed again). Throws a plain error for an unknown sector, metro or status, a combination that makes no sense, or a range

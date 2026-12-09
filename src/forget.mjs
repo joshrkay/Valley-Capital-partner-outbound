@@ -400,7 +400,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const rebuildable = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(aid) && byId.has(aid) && readJson(join(dir, 'accounts', `${aid}.json`), null)?.id === aid;
     if (!rebuildable) { const next = scrub(rec, m, lv); writeJson(p, next); writeText(mdPath, renderRoutes(next)); continue; }
     const named = new Set([...(rec.routes ?? []), ...(rec.held ?? [])].filter((r) => r?.type !== 'direct' && mentionsDeep(r, m, lv)).map((r) => r.id));
-    const built = buildRoutes({ dir, id: aid, rules: routeRules(), now, auditLine: false });
+    const built = buildRoutes({ dir, id: aid, rules: routeRules(), now, auditLine: false, brandsStrict: false });
     const live = new Set([...built.routes, ...built.held].map((r) => r.id));
     if (built.chosen && !live.has(built.chosen.routeId) && named.has(built.chosen.routeId)) {
       built.chosen = null;

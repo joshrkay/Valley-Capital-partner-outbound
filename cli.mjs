@@ -45,7 +45,7 @@ import { runCallPrep, saveNotes, runCallExtract, buildExtractPrompt, confirmInFo
 import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
-import { brandRollup, CENSUS_LABELS } from './src/brands.mjs';
+import { brandRollup, CENSUS_LABELS, needBrands } from './src/brands.mjs';
 import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, renderContactBook } from './src/contactbook.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
@@ -834,6 +834,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       return out(`${CONTEXT_NOTE_504} Principals only: the borrower's address is the hotel's, or the owner's mailing address.\n${rows.length} active project(s), file as of ${readSba504State(dir).asOf}${flags.key ? ` for ${flags.key}` : ''}${flags.metro ? ` in ${flags.metro}` : ''}:\n\n${rows.map(loanLine).join('\n\n')}\n${labels()}`);
     }
     if (sub === 'brands') {   // the hotel brands on the standing list, from the stored loans: no network (docs/sba-504.md)
+      needBrands(rules.brands);   // a mistake in brands.json stops this command with a sentence, and no other
       const match = lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
       const asOf = readSba504State(dir).asOf;
       if (!asOf) return out('No SBA 504 file has been read yet. Pull it: outbound sources run sba504');

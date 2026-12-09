@@ -43,9 +43,10 @@ test('the loader refuses what is not about a company, a login or tracking URL, a
   bad(fam({ parent: 'Call 555-010-0199' }), /parent/);
   for (const url of ['https://holdings.example.org/members/brands', 'https://holdings.example.org/login', 'https://portal.holdings.example.org/brands', 'https://holdings.example.org/brands?utm_source=x', 'http://holdings.example.org/brands', 'https://user:pw@holdings.example.org/brands'])
     bad(fam({ sourceUrl: url }), /sourceUrl/);
-  bad(fam({ sourceUrl: null }), /confirmed family needs the public page/);
+  assert.deepEqual(validateBrands(file(fam({ sourceUrl: null }))), [], 'no public page yet: a placeholder, not an error');
+  assert.equal(parseBrands(file(fam({ sourceUrl: null }))).families[0].confirmed, false);
   bad(fam({ checkedOn: '2026-02-30' }), /checkedOn/);
-  bad(fam({ franchiseNames: [] }), /confirmed family needs at least one/);
+  assert.equal(parseBrands(file(fam({ franchiseNames: [] }))).families[0].confirmed, false, 'a family with no name is a placeholder');
   bad(fam({ franchiseNames: ['Example Inns', 'EXAMPLE  inns'] }), /listed twice/);
   assert.match(validateBrands(file(fam(), fam({ id: 'other-family', name: 'Other', franchiseNames: ['example-inns!'] }))).join(' | '), /is also listed under example-family: a name belongs to one family/);
   assert.match(validateBrands(file(fam(), fam({ id: 'other-family', name: 'Other', note: 'PLACEHOLDER [CONFIRM]', franchiseNames: ['EXAMPLE INNS'], sourceUrl: null, checkedOn: null }))).join(' | '), /also listed under example-family/, 'a placeholder cannot reuse a name either');

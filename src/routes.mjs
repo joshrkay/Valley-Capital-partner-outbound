@@ -28,7 +28,7 @@ import { LOADS } from './uow.mjs';
 import { loadContext, checkTouch, touchFromAccount, norm, emailCheck } from './guard.mjs';
 import { eventsOf, actingSeller, resolveParty, isMers } from './sales.mjs';
 import { readNetwork, networkPath, entryOf, personKey, firmKey, normName } from './network.mjs';
-import { readBankBrands, bankFileRel, franchiseKey, brandUnits, clip, CENSUS_LABELS } from './brands.mjs';
+import { readBankBrands, bankFileRel, franchiseKey, brandUnits, clip, needBrands, CENSUS_LABELS } from './brands.mjs';
 
 export const ROUTE_TYPES = Object.freeze(['direct', 'counsel', 'advisor', 'board', 'brand', 'forum']);
 export const TIERS = Object.freeze(['reported', 'observed', 'inferred']);   // strongest first
@@ -73,6 +73,7 @@ export function validateRoutesRules(r) {
   if (!Array.isArray(order) || order.length !== ROUTE_TYPES.length || [...order].sort().join() !== [...ROUTE_TYPES].sort().join()) e.push(`order.types must list each of ${ROUTE_TYPES.join(', ')} once`);
   for (const s of ['government', 'regulator', 'company', 'press', 'other']) if (!TIERS.includes(r.tiers?.finding?.[s])) e.push(`tiers.finding.${s} must be one of ${TIERS.join(', ')}`);
   for (const k of ['supportNotYes', 'nameOnly', 'colleague', 'brand']) if (!TIERS.includes(r.tiers?.[k])) e.push(`tiers.${k} must be one of ${TIERS.join(', ')}`);
+  if (!(Number.isInteger(r.brandCensus?.fewHotelsBelow) && r.brandCensus.fewHotelsBelow >= 1)) e.push('brandCensus.fewHotelsBelow must be a whole number of 1 or more');
   for (const k of ['personNameOnly', 'colleagues']) if (typeof r.matching?.[k] !== 'boolean') e.push(`matching.${k} must be true or false`);
   if (typeof r.consent?.required !== 'boolean') e.push('consent.required must be true or false');
   for (const t of ROUTE_TYPES) if (!(Number.isInteger(r.currency?.maxAgeDays?.[t]) && r.currency.maxAgeDays[t] >= 1)) e.push(`currency.maxAgeDays.${t} must be a whole number of 1 or more`);
@@ -215,7 +216,7 @@ function matchRoutes({ account, mentions, net, R }) {
   const memberships = index(net.memberships, (m) => [m.association, ...(m.aliases ?? [])].map(firmKey));
   const bankKeys = new Set([account.name, ...(account.aliases ?? [])].map(firmKey).filter(Boolean));
   const found = new Map();
-  const declined = new Set(), nameOnly = new Set(), multiAssociation = new Set(), peopleElsewhere = new Set();
+  const declined = new Set(), brandDeclined = new Set(), nameOnly = new Set(), multiAssociation = new Set(), peopleElsewhere = new Set();
   const add = ({ type, target, bridge, m, match, cap = null, extra = {} }) => {
     const id = routeId(type, targetKey(target), bridge?.id);
     const tier = weakest(m.ev.tier, m.cap, cap);
@@ -265,7 +266,7 @@ function matchRoutes({ account, mentions, net, R }) {
       // parent), by the normalised name, equality only. The consent and hold rules apply as for any bridge.
       for (const k of m.keys) {
         for (const f of firms.get(k) ?? []) add({ type: 'brand', target: m.target, bridge: bridgeOf('firm', f), m, match: 'firm-name' });
-        for (const p of peopleAt.get(k) ?? []) { if (consentOk(p)) add({ type: 'brand', target: m.target, bridge: bridgeOf('person', p), m, match: 'works-at-the-firm' }); }
+        for (const p of peopleAt.get(k) ?? []) { if (consentOk(p)) add({ type: 'brand', target: m.target, bridge: bridgeOf('person', p), m, match: 'works-at-the-firm' }); else brandDeclined.add(targetKey(m.target)); }
       }
     } else if (m.type === 'association' && m.topic === 'membership') {
       // One association per finding. With two or more ("the bank belongs to A; its officer spoke at B"), nothing in a flat list of
@@ -279,7 +280,7 @@ function matchRoutes({ account, mentions, net, R }) {
       for (const ms of memberships.get(firmKey(m.name)) ?? []) for (const t of targets) add({ type: 'forum', target: t, bridge: bridgeOf('membership', ms), m, match: 'association', extra: { association: m.name } });
     }
   }
-  return { found: [...found.values()], declined: declined.size, nameOnly: nameOnly.size, multiAssociation: multiAssociation.size, peopleElsewhere: peopleElsewhere.size };
+  return { found: [...found.values()], brandDeclined, declined: declined.size, nameOnly: nameOnly.size, multiAssociation: multiAssociation.size, peopleElsewhere: peopleElsewhere.size };
 }
 
 // ---- The brand side: the hotel brands on the bank's SBA 504 hotel first mortgages ------------------------------------------------
@@ -293,7 +294,9 @@ function brandSide({ bankBrands, brands, bankKey, R }) {
   const asOf = ISO.test(String(bankBrands.asOf ?? '')) ? bankBrands.asOf : null;
   for (const u of brandUnits(bankBrands.brands.byFranchise, brands)) {
     const target = { kind: 'brand', name: u.name, parent: u.parent, family: u.family, franchiseNames: u.franchiseNames };
-    const ev = { kind: 'census', id: `census:${String(bankKey).replace(':', '-')}:${createHash('sha256').update(u.key).digest('hex').slice(0, 10)}`, asOf, date: asOf, hotels: u.hotels, firstMortgageDollars: u.firstMortgageDollars,
+    // A unit of fewer hotels than the rule's threshold describes one loan (or very few): loan-level detail, flagged on the evidence.
+    const few = u.hotels < R.brandCensus.fewHotelsBelow;
+    const ev = { kind: 'census', ...(few ? { fewHotels: true } : {}), id: `census:${String(bankKey).replace(':', '-')}:${createHash('sha256').update(u.key).digest('hex').slice(0, 10)}`, asOf, date: asOf, hotels: u.hotels, firstMortgageDollars: u.firstMortgageDollars,
       franchiseNames: u.franchiseNames, labels: [CENSUS_LABELS.asApproved, CENSUS_LABELS.lenderAtApproval, CENSUS_LABELS.franchise], tier: 'reported', assetSpecific: false };
     const keys = uniq([u.name, u.parent, ...(u.family ? u.franchiseNames : [])].filter(Boolean).map(firmKey).filter(Boolean));
     mentions.push({ type: 'brand', name: u.name, affiliation: '', role: '', topic: 'brand', ev, cap: R.tiers.brand, people: [], target, keys });
@@ -311,6 +314,9 @@ const bridgeWords = (b) => (b.kind === 'person' ? `${b.name}${b.organization ? `
   : b.kind === 'firm' ? `${b.name} (${b.id}), known to ${listWords(b.knownBy)}` : `${b.association} (${b.id}), where ${b.principal} is a ${b.role}`);
 const ROLE_AT = { officer: 'is an officer of', board: 'is a director or senior officer of' };
 const HOW = { 'works-at-the-firm': 'works there', 'name-and-organization': 'is the person the record names, at the same organization', 'name-only': 'has the same name as the person the record names: same name only: confirm it is the same person' };
+// What a count of very few hotels is: one loan's detail. For principals only; it must never reach the brand or anyone outside the firm.
+const fewWords = (e) => `This count describes ${e.hotels === 1 ? 'a single loan' : `only ${e.hotels} loans`}: it is loan-level detail, for principals only, and must never be mentioned to the brand or to anyone outside the firm.`;
+const DECLINED_BRAND = 'Someone the firm knows at this brand has declined to make introductions: do not ask them again.';
 function reasoning(r, account, R) {
   const first = r.evidence.findings[0] ?? r.evidence.ledger[0] ?? r.evidence.county[0] ?? r.evidence.census?.[0];
   const ev = evWords(first), B = r.bridge ? bridgeWords(r.bridge) : '', T = r.target.name, bank = account.name;
@@ -323,8 +329,9 @@ function reasoning(r, account, R) {
   }
   if (r.type === 'brand') {
     const lead = `${T}${r.target.parent ? ` (parent: ${r.target.parent})` : ''} is a hotel brand on ${plural(first.hotels, 'hotel')} that ${bank} holds first mortgages on (${ev})`;
-    if (!r.bridge) return `${lead}. No one in the firm's network is at this brand yet.`;
-    return r.bridge.kind === 'firm' ? `${lead}. The firm is in the network: ${B}.` : `${lead}. In the network: ${B}, who ${HOW[r.match] ?? 'connects'}.`;
+    const few = first.fewHotels ? ` ${fewWords(first)}` : '';
+    if (!r.bridge) return `${lead}.${few} ${r.bridgeDeclined ? DECLINED_BRAND : 'No one in the firm\'s network is at this brand yet.'}`;
+    return `${lead}.${few} ${r.bridge.kind === 'firm' ? `The firm is in the network: ${B}.` : `In the network: ${B}, who ${HOW[r.match] ?? 'connects'}.`}`;
   }
   const via = r.bridge.kind === 'firm' ? `The firm is in the network: ${B}.` : `In the network: ${B}, who ${HOW[r.match] ?? 'connects'}.`;
   if (r.type === 'counsel') return `${T} represents ${bank} as lender (${ev}). ${via}`;
@@ -381,7 +388,7 @@ function finish(r, R, now) {
 
 // A suppressed person or institution (suppression.json) is never a route's bridge or target: a route relaxes no guard rule.
 function suppressedParty(r, suppression) {
-  const names = [r.target?.name, r.bridge?.name, r.bridge?.association].filter(Boolean);
+  const names = [r.target?.name, r.target?.parent, r.bridge?.name, r.bridge?.association].filter(Boolean);
   for (const e of suppression) {
     if (!['person', 'institution'].includes(e?.type)) continue;
     const keyOf = e.type === 'person' ? personKey : firmKey;
@@ -397,9 +404,11 @@ const evidenceOf = (e) => [...(e?.findings ?? []), ...(e?.ledger ?? []), ...(e?.
 const rulesHash = (r) => createHash('sha256').update(JSON.stringify(r)).digest('hex').slice(0, 16);
 const loadAccount = (dir, id) => { const a = readJson(join(dir, 'accounts', `${safeId(id)}.json`), null); if (!a) throw new Error(`No account "${id}".`); return a; };
 
-// `auditLine: false` is for a deletion request (src/forget.mjs), which rebuilds routes inside its own unit of work and logs one line.
-export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, now = new Date(), env = process.env, auditLine = true }) {
+// `auditLine: false` and `brandsStrict: false` are for a deletion request (src/forget.mjs), which rebuilds routes inside its own unit of work and logs one line.
+export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, now = new Date(), env = process.env, auditLine = true, brandsStrict = true }) {
   const R = rules.routes;
+  // A broken brands.json stops a routes build with a plain sentence. A deletion request (brandsStrict: false) never waits on it: it rebuilds with no family confirmed.
+  if (brandsStrict) needBrands(rules.brands);
   const errs = validateRoutesRules(R);
   if (errs.length) throw new Error(`routes.json has errors:\n  ${errs.join('\n  ')}`);
   const account = loadAccount(dir, id);
@@ -419,13 +428,13 @@ export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, 
   const guard = guardView({ account, ctx, now });
   const { mentions, leftOut } = lenderSide({ account, research, ledger: ledgerDoc ?? { events: {} }, county, R });
   const bankBrands = readBankBrands({ dir, key: account.institutionKey });
-  const brandMentions = brandSide({ bankBrands, brands: rules.brands, bankKey: account.institutionKey, R });
+  const brandMentions = brandSide({ bankBrands, brands: rules.brands?.error ? { families: [] } : rules.brands, bankKey: account.institutionKey, R });
   const matched = matchRoutes({ account, mentions: [...mentions, ...brandMentions], net, R });
   // A brand nobody in the network is at is still listed (a route with no bridge), and says so.
   const bridgedBrands = new Set(matched.found.filter((r) => r.type === 'brand').map((r) => targetKey(r.target)));
   for (const m of brandMentions) {
     if (bridgedBrands.has(targetKey(m.target))) continue;
-    matched.found.push({ id: routeId('brand', targetKey(m.target), null), type: 'brand', target: m.target, bridge: null, match: null, tier: weakest(m.ev.tier, m.cap), contributions: [{ ev: m.ev, network: null, mention: { name: m.name, affiliation: '' } }] });
+    matched.found.push({ id: routeId('brand', targetKey(m.target), null), type: 'brand', target: m.target, bridge: null, match: null, ...(matched.brandDeclined.has(targetKey(m.target)) ? { bridgeDeclined: true } : {}), tier: weakest(m.ev.tier, m.cap), contributions: [{ ev: m.ev, network: null, mention: { name: m.name, affiliation: '' } }] });
   }
   const all = matched.found.map((r) => {
     const evidence = { findings: [], ledger: [], county: [], census: [], network: [] };
@@ -535,7 +544,8 @@ export function buildChecklist({ record, route: r, guard }) {
     ask.push(`Check that the hotels still carry the flag: the SBA's file records the franchise as of ${asOf}, and a hotel may have changed flag since.`);
     ask.push(`Approach the franchise lender-relations or development team of ${brand}, as a prospective note buyer and future owner of its hotels, about the firm's interest in that brand's hotels in the firm's metros in general.`);
     ask.push('Ask how the brand handles a lender\'s assignee: what it needs to see, and from whom, for a hotel to keep the flag when its loan is assigned.');
-    if (!b) ask.push('No one in the firm\'s network is at this brand yet. Ask the principals whether anyone knows its franchise lender-relations or development team; if so, enter them on the Network page and build the routes again. Nothing here looks anyone up.');
+    if (!b && r.bridgeDeclined) ask.push(`${DECLINED_BRAND} Ask the principals whether anyone else knows its franchise lender-relations or development team; if so, enter them on the Network page and build the routes again. Nothing here looks anyone up.`);
+    else if (!b) ask.push('No one in the firm\'s network is at this brand yet. Ask the principals whether anyone knows its franchise lender-relations or development team; if so, enter them on the Network page and build the routes again. Nothing here looks anyone up.');
     else if (b.kind === 'person') {
       ask.push(`Ask ${b.name}${b.organization ? ` of ${b.organization}` : ''}${b.relationship ? ` (${b.relationship})` : ''}, known to ${listWords(b.knownBy)}, whether they would introduce you to the brand's franchise lender-relations or development team.`);
       ask.push(b.introConsent === 'yes' ? `${b.name} has agreed to be asked for introductions.` : `${b.name} has not said whether they agree to be asked for introductions: ask whether they are willing first.`);
@@ -543,6 +553,7 @@ export function buildChecklist({ record, route: r, guard }) {
     never.push('Never name a hotel, a borrower, a bank or a loan to the brand.');
     never.push('A brand route goes to the brand, never to a hotel\'s owner or operator.');
     never.push('Do not give the brand the counts below: they are for your own context.');
+    if (r.evidence.census?.some((c) => c.fewHotels)) never.push(`${fewWords(r.evidence.census.find((c) => c.fewHotels))} Never say the count to the brand.`);
     after.push('This route leads to the brand, not to the bank: nothing is entered on the account from it. A message you write yourself to anyone at the bank is still a touch for the guard: record it (outbound guard record), and any reply or meeting (outbound guard event).');
   } else {
     const b = r.bridge;
@@ -563,7 +574,7 @@ export function buildChecklist({ record, route: r, guard }) {
     after.push(`If they introduce you: name the person, with the introduction as the source (outbound account set-person --account ${record.account} --name NAME --source correspondence --by NAME), confirm the role after reading the sources (outbound account confirm-role --account ${record.account} --by NAME), then set the address with where it was seen and verify it (outbound account set-email, then verify-email). The drafter and the guard then work as for any account.`);
     after.push('A message you write yourself to anyone at the bank is still a touch for the guard: record it (outbound guard record), and record any reply or meeting (outbound guard event), so the caps and the stop rules count it.');
   }
-  for (const e of evidenceOf(r.evidence)) cite.push(e.kind === 'census' ? `${evCite(e)}. For your own context only: never name a hotel, a borrower, a bank or a loan to the brand.` : e.assetSpecific ? `${evCite(e)}. For your own context only: never mention its property, loan or borrower.` : evCite(e));
+  for (const e of evidenceOf(r.evidence)) cite.push(e.kind === 'census' ? `${evCite(e)}. For your own context only: never name a hotel, a borrower, a bank or a loan to the brand.${e.fewHotels ? ` ${fewWords(e)}` : ''}` : e.assetSpecific ? `${evCite(e)}. For your own context only: never mention its property, loan or borrower.` : evCite(e));
   return { routeId: r.id, type: r.type, stops, inConversation: guard.inConversation, ask, cite, never, after, drafted: false, note: NOTHING_SENT };
 }
 
@@ -662,6 +673,8 @@ function routeLines(r, prefix) {
   if (r.type === 'brand') {
     L.push(`   - Franchise name${r.target.franchiseNames.length === 1 ? '' : 's'} as the SBA's file gives ${r.target.franchiseNames.length === 1 ? 'it' : 'them'}: ${r.target.franchiseNames.map((n) => `"${n}"`).join('; ')}`);
     L.push(`   - ${r.evidence.census?.[0]?.labels?.join(' ') ?? ''}`);
+    if (r.evidence.census?.[0]?.fewHotels) L.push(`   - **Single-loan detail:** ${fewWords(r.evidence.census[0])}`);
+    if (r.bridgeDeclined) L.push(`   - ${DECLINED_BRAND}`);
   }
   if (r.assetSpecific) L.push('   - Its evidence names a particular property or borrower: for your own context only, never to mention.');
   if (r.heldBecause) L.push(`   - Held: ${r.heldBecause}. ${r.heldWhy}`);

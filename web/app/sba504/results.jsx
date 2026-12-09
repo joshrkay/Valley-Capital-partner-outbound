@@ -119,6 +119,7 @@ export function Results({ d, values, page, extra = {} }) {
       </section>
 
       {r.standing && d.brands ? <Brands d={d} /> : null}
+      {r.standing && d.brandsError ? <p className="small muted" role="status">{d.brandsError}</p> : null}
 
       <section className="sec" id="lenders-to-review" aria-labelledby="h-sba-review">
         <h2 id="h-sba-review">Lenders to review ({review.length})</h2>

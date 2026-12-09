@@ -260,3 +260,46 @@ test('the job reports a failed read as failed, with the reason and no data', asy
   assert.equal(out.summary.outcome, 'failed');
   assert.match(out.summary.error, /503/);
 });
+
+// ---- Third review: the row-drop guard is not sidestepped by a rename, and a missing baseline is said --------------------------------------------
+test('the suspect fixture run UNFORCED stops at the row-count guard (it shrinks the file by more than the rule file allows) and writes nothing', async () => {
+  const dir = world(), site = fakeSba({ quarters: [Q1(), Q2()] });
+  await run(dir, site);
+  const q = Q2(); q.old = q.old.slice(0, 1); q.now = [];
+  const bad = fakeSba({ quarters: [Q1(), q] });
+  bad.state.q = 1;
+  const before = readFileSync(sba504Paths(dir).loans, 'utf8');
+  const r = await run(dir, bad);
+  assert.equal(r.outcome, 'failed');
+  assert.match(r.errors[0], /rows, down from \d+ at the last read \(more than 1%\)/);
+  assert.equal(readFileSync(sba504Paths(dir).loans, 'utf8'), before);
+  assert.equal(readSba504State(dir).asOf, '2026-09-30');
+});
+
+test('the row-count guard also compares the total of all files, so a renamed or split file cannot get past it; a required stem with no previous count is "no baseline": allowed and said', async () => {
+  const S = await import('../src/sba504.mjs');
+  const last = [{ name: 'FOIA_504_FY1991_FY2009_asof_260930.csv', rows: 600 }, { name: 'FOIA_504_FY2010_Present_asof_260930.csv', rows: 400 }];
+  // Every file renamed (no stem in common): nothing per file, but the total fell.
+  const renamed = [{ name: 'part_one_asof_261231.csv', rows: 300 }, { name: 'part_two_asof_261231.csv', rows: 300 }];
+  const d = S.rowDrops(last, renamed, { maxRowDropPercent: 1 });
+  assert.deepEqual(d.map((x) => [x.name, x.before, x.now, !!x.total]), [['The files together', 1000, 600, true]]);
+  assert.match(S.rowDropFailure(d), /The files together have 600 rows, down from 1000 at the last read \(more than 1%\)/);
+  assert.deepEqual(S.rowDrops(last, [{ name: 'a_asof_261231.csv', rows: 1000 }], { maxRowDropPercent: 1 }), [], 'the same total in one file is fine');
+  assert.deepEqual(S.rowDrops(last, [{ name: 'a_asof_261231.csv', rows: 990 }], { maxRowDropPercent: 1 }), [], 'exactly 1% is allowed');
+  assert.equal(S.rowDrops(last, [{ name: 'a_asof_261231.csv', rows: 989 }], { maxRowDropPercent: 1 }).length, 1);
+  assert.deepEqual(S.rowDrops([], renamed, { maxRowDropPercent: 1 }), [], 'the first read has no total to fall against');
+  const required = { requiredFiles: ['foia_504_fy1991_fy2009', 'foia_504_fy2010_present'] };
+  assert.deepEqual(S.rowNoBaseline(last, last, required), []);
+  assert.deepEqual(S.rowNoBaseline([last[0]], last, required), ['foia_504_fy2010_present']);
+  assert.deepEqual(S.rowNoBaseline([], last, required), required.requiredFiles);
+  // In a run: the stored catalogue lacks the count for one required stem, so the guard has no baseline for it: the pull goes through and says so.
+  const dir = world(), site = fakeSba({ quarters: [Q1(), Q2()] });
+  await run(dir, site);
+  const st = readSba504State(dir);
+  st.catalogue.files = st.catalogue.files.filter((f) => !/FY2010/.test(f.name));
+  put(dir, 'sba504/state.json', st);
+  site.state.q = 1;
+  const r = await run(dir, site);
+  assert.equal(r.outcome, 'ok', JSON.stringify(r.errors));
+  assert.match((r.notes ?? []).join(' | '), /No row count from the last read for "foia_504_fy2010_present".*no baseline/);
+});

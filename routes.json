@@ -21,6 +21,10 @@
     "brand": "observed",
     "brandNote": "The brand route is built from the SBA 504 file, which is the government's record, but it names the lender as at approval (the bank may since have sold the loan, or the borrower refinanced it away) and the franchise as the file records it (a hotel may have changed flag since). So the route is capped at observed, never reported. A PLACEHOLDER."
   },
+  "brandCensus": {
+    "_note": "A brand unit (a brand, or a family of franchise names) with fewer hotels than this on one bank's SBA 504 file describes a single loan, or very few: the route's evidence carries a flag, and the reasoning, the checklist and the written routes say plainly that the count is loan-level detail for principals only and must never be mentioned to the brand or to anyone outside the firm. The route is still listed (principals may see loan detail). A whole number of 1 or more. A PLACEHOLDER.",
+    "fewHotelsBelow": 3
+  },
   "matching": {
     "_note": "personNameOnly: list a person matched on name alone, as inferred and labelled 'same name only', or drop them (D-R5). colleagues: also list a network person who works at a lender-side person's firm, and a network firm that is a lender-side person's firm. PLACEHOLDERS.",
     "personNameOnly": true,
