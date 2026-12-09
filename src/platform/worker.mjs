@@ -15,6 +15,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
+import { runSweepOn, sweepSummary } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -27,7 +28,7 @@ import { buildCmbsLinks } from '../cmbslinks.mjs';
 import { lookupParcels } from '../parcels.mjs';
 import { realSleep } from '../sources/http.mjs';
 
-export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
+export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CHANNELS = ['email', 'letter', 'call', 'linkedin_note'];
 
@@ -153,6 +154,14 @@ export async function runJob({ client, job, rules, deps = {} }) {
       const { result } = await client.unitOfWork(triageLoads(ymd(now)), (dir) => runTriage({ dir, rules: rules.triage, metros: rules.metros, scoring: rules.scoring, buybox: rules.buybox, since: p.since, now }));
       return { ok: true, summary: triageSummary(result) };
     }
+    case 'sweep.run': {   // the disclosure sweep: internal, for the principals; its result holds counts, verdict counts and cost, never names
+      const env = deps.env ?? process.env;
+      if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
+      // Not one big unit of work: the banks are chosen in a read-only one, each paid call is made outside any, and each bank is written in its
+      // own unit of work over its one document (src/sweep.mjs runSweepOn), so a crash or a conflict never loses a result already paid for.
+      const result = await runSweepOn({ client, models: rules.models, buybox: rules.buybox, params: p, env, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+      return { ok: !!result.ok, summary: sweepSummary(result) };
+    }
     case 'research.run': {
       const model = deps.makeModelClient ? await deps.makeModelClient({ timeout: rules.models.research.timeoutMs }) : null;
       if (!model) throw new Error('No model client: research needs ANTHROPIC_API_KEY on the worker.');
@@ -161,9 +170,9 @@ export async function runJob({ client, job, rules, deps = {} }) {
         const a = account(dir, p.account);
         const g = researchGate({ dir, account: a, config: rules.config });
         if (!g.allowed) return { ok: false, reason: 'pilot_gate', detail: g.reason };
-        return runBriefer({ client: model, dir, account: a, models: rules.models, playbooks: rules.playbooks, events, now: deps.now?.() ?? new Date() });
+        return runBriefer({ client: model, dir, account: a, models: rules.models, playbooks: rules.playbooks, events, now: deps.now?.() ?? new Date(), retrieval: p.retrieval, ...(deps.search ? { search: deps.search } : {}), ...(deps.env ? { env: deps.env } : {}) });
       }, { retries: 0 });
-      return { ok: !!result.ok, summary: { mode: result.mode, findings: result.findings, draftReady: result.draftReady, dropped: result.dropped, risk: result.risk, person: result.person, costUsd: result.costUsd, reason: result.reason } };
+      return { ok: !!result.ok, summary: { mode: result.mode, findings: result.findings, draftReady: result.draftReady, dropped: result.dropped, risk: result.risk, person: result.person, costUsd: result.costUsd, reason: result.reason, ...(result.retrieval ? { retrieval: result.retrieval, searchRequests: result.searchRequests ?? 0, searchFailures: result.searchFailures ?? 0, blockedResults: result.blockedResults ?? 0 } : {}) } };
     }
     case 'draft.run': {
       if (!CHANNELS.includes(p.channel)) throw new Error(`The job needs a channel: ${CHANNELS.join(', ')}.`);

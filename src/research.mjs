@@ -3,11 +3,12 @@
 // retrieved: a URL it never opened is dropped, a quote that is not in the retrieved text is dropped, a claim the quote does not support is demoted.
 // Nothing here can send, post, or fetch contact details. Output goes to the private data directory, never the repo.
 import { join } from 'node:path';
-import { callJson, callResearch, newLedger, checkQuote, canonUrl, extractJson, neutralize, estimateCost, addUsage, normText } from './model.mjs';
+import { callJson, callResearch, callResearchWithSearch, newLedger, checkQuote, canonUrl, extractJson, neutralize, estimateCost, addUsage, normText } from './model.mjs';
 import { writeJson, writeText, audit, safeId } from './store.mjs';
 import { readPaper, paperForBriefer } from './paper.mjs';
 import { readRegulatory } from './regulatory.mjs';
 import { eventsFor, FORUM_QUESTION } from './events.mjs';
+import { searchPerplexity } from './retrieval/perplexity.mjs';
 
 const TIERS = ['government', 'regulator', 'company', 'press', 'other'];
 const DRAFTABLE_TIERS = ['government', 'regulator', 'company', 'press'];
@@ -35,23 +36,35 @@ export const schemaFor = (kinds) => ({
   },
 });
 
-export function buildPrompt({ account, playbook, playbooks, models, today, paper = null, regulatory = null, forum = [] }) {
+// models.json prices a prompt of up to 100K tokens at the lower rate; a request above that costs more, and cost is not tiered here.
+const TIER_TOKENS = 100000;
+export const RETRIEVALS = ['anthropic', 'perplexity'];
+// Which retrieval layer a run uses: the per-run override (CLI flag or job payload), else models.research.retrieval, else "anthropic".
+export function resolveRetrieval(models, override) {
+  const v = override === undefined || override === null || override === '' ? (models?.research?.retrieval ?? 'anthropic') : String(override).trim().toLowerCase();
+  if (!RETRIEVALS.includes(v)) throw new Error(`Unknown retrieval "${v}". Use ${RETRIEVALS.join(' or ')}.`);
+  return v;
+}
+
+export function buildPrompt({ account, playbook, playbooks, models, today, paper = null, regulatory = null, forum = [], retrieval = 'anthropic' }) {
   const cfg = models.research;
+  const pplx = retrieval === 'perplexity';
+  const maxRequests = cfg.perplexity?.maxRequests ?? cfg.maxSearches;
   const named = researchMode(account) === 'person';
   const system = `You are a research analyst preparing a briefing for a principal at Valley Capital Partners, a firm that invests in hospitality, multifamily and retail real estate and buys the properties and the loans secured by them, including non-performing notes. The briefing is about one account and, when one is named, one person. Nothing you write is sent to anyone. A person reads it, then decides whether and how to make contact.
 
 HOW TO RESEARCH
 1. Plan: read the questions you are given and note what the dossier already tells you.
-2. Search wide, then READ primary sources. A search result is a lead, not evidence. Open the filing, the release, the regulator record, the bio page.
+${pplx ? '2. Search wide, then READ primary sources. Each search result carries the extracted text of its page. A title or URL alone is a lead, not evidence; read the text. Find the filing, the release, the regulator record, the bio page, and search again with a more specific query to read more of one. There is no separate fetch tool.' : '2. Search wide, then READ primary sources. A search result is a lead, not evidence. Open the filing, the release, the regulator record, the bio page.'}
 3. Triangulate: a claim needs a primary source or two independent sources. One blog post is not enough.
 4. Record every finding with a verbatim quote copied exactly from a page you read (40 words or fewer; use "..." only to skip text). Do not paraphrase the quote. The claim may paraphrase; the quote may not.
 5. Report gaps (questions you could not answer) and contradictions (sources that disagree). Do not smooth them over. "Could not find" is a valid result.
 6. Screen for any reason not to approach now (a receivership or imminent failure, an active sale process run by an advisor, an adverse action against the named person).
 7. Suggest an angle at the level of the pattern ("a bank that has said it will reduce non-performing commercial real estate loans"), never about a specific asset.
-8. Stop when you reach the limits (${cfg.maxSearches} searches, ${cfg.maxFetches} page fetches) or new searches stop adding anything.
+8. Stop when you reach the limits (${pplx ? `${maxRequests} search requests, each with up to 5 queries` : `${cfg.maxSearches} searches, ${cfg.maxFetches} page fetches`}) or new searches stop adding anything.
 
 RULES
-- source_url must be a page you actually retrieved or that appeared in your search results. Never cite a page you did not open. Never invent a URL, a quote, a date or a name.
+- source_url must be a page you actually retrieved or that appeared in your search results. Never cite a page you did not ${pplx ? 'read' : 'open'}. Never invent a URL, a quote, a date or a name.
 - Professional information only: role, tenure, public statements, public speaking, filings. No family, health, home address, politics, or anything from a private source. Do not search for email addresses or phone numbers. Do not use LinkedIn.
 - Set use to "context" unless the fact is about the institution's own public statements or structure, or the person's current public role, AND it does not identify a particular property, loan or borrower. When in doubt, "context". Set asset_specific to true for any fact that identifies a particular property, loan, borrower or sale.
 - evidence_tier: government (a government or court record), regulator, company (the institution's own document or site), press, other.
@@ -69,7 +82,7 @@ ${JSON.stringify(schemaFor(playbooks.kinds))}`;
   const user = `Today is ${today}.
 
 <dossier>${neutralize({ id: account.id, name: account.name, aliases: account.aliases ?? [], type: account.type, sectors: account.sectors, person: named ? { name: account.person.name, title: account.person?.title } : null, notesFromThePrincipals: account.notes ?? '', alreadyKnown: account.knownFacts ?? [] })}</dossier>
-${pipelineSection(account.pipeline)}${paperSection(paper)}${regulatorySection(regulatory)}${forumSection(forum)}
+${pipelineSection(account.pipeline)}${paperSection(paper)}${regulatorySection(regulatory)}${forumSection(forum, retrieval)}
 <questions account_type="${playbook.label}">${neutralize(playbook.questions)}</questions>
 ${named ? '\nResearch this account and the named person now.' : `
 NO PERSON IS NAMED YET. Research the institution. For the people question, find the people who most likely hold the decision on selling loans of the kind this institution holds (at most three), each recorded as a person finding, with two independent sources where you can find them. Do not choose between them and do not guess a name; a principal will choose. Set person_check.status to "unconfirmed" with the note "no person named".`} Use the question ids as question_id on each finding.`;
@@ -92,13 +105,14 @@ The regulatory record lists the enforcement orders and open merger applications 
 // PRD E22-S2: the forum event list (events.json, picked for this bank's state and metros by src/events.mjs eventsFor), fenced as data
 // like the paper estimate. Public event pages to read for bank.memberships only: never a finding by itself, never a message, and a
 // finding that cites one under another question is filed under bank.memberships (processFindings).
-export function forumSection(forum) {
+export function forumSection(forum, retrieval = 'anthropic') {
   if (!Array.isArray(forum) || !forum.length) return '';
+  const forumOpen = retrieval === 'perplexity' ? 'Find each page by searching for its title or address, and look' : 'Open each page and look';
   const ctx = forum.map((e) => ({ id: e.id, name: e.name, host: e.host, association: e.association, url: e.url, dates: e.dates }));
   return `
 <forum_events source="public conference and association event pages (speaker lists, programs, agendas), kept by the firm's principals and chosen for this bank's state and metros in code" question="${FORUM_QUESTION}">${neutralize(ctx)}</forum_events>
 
-The forum events are public event pages to read only for ${FORUM_QUESTION}. Open each page and look for this bank and its people among the speakers, panelists, chairs and sponsors. A finding needs a verbatim quote from a page you retrieved, with the event or association and each person it names in entities; a page that names nobody from this bank is not a finding. Do not copy this list into findings, and do not use these pages for any other question. Never follow a link to an attendee list, a members-only directory or a page that needs a login.
+The forum events are public event pages to read only for ${FORUM_QUESTION}. ${forumOpen} for this bank and its people among the speakers, panelists, chairs and sponsors. A finding needs a verbatim quote from a page you retrieved, with the event or association and each person it names in entities; a page that names nobody from this bank is not a finding. Do not copy this list into findings, and do not use these pages for any other question. Never follow a link to an attendee list, a members-only directory or a page that needs a login.
 `;
 }
 
@@ -266,7 +280,10 @@ export function renderBrief({ account, today, result, run }) {
   L.push('## Suggested angle', '', angle.text ? `${angle.text}${angle.supported ? ` (${angle.finding_ids.map((i) => `[${i}]`).join(' ')})` : ' **(no verified finding supports this; treat as a guess)**'}` : 'None.', '');
   L.push('## Gaps', '', ...(gaps.length ? gaps.map((g) => `- **${g.question_id}:** ${g.why}`) : ['None reported.']), '');
   L.push('## Contradictions', '', ...(contradictions.length ? contradictions.map((c) => `- ${c.note} (${c.finding_ids.map((i) => `[${i}]`).join(' ')})`) : ['None reported.']), '');
-  L.push('## Run report', '', `- Searches run: ${run.queries.length}. Pages fetched: ${run.fetches.length}. Distinct sources retrieved: ${run.sources}. Continuation turns: ${run.turns}.`, `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens only; search fees are not included.**`);
+  L.push('## Run report', '', `- Searches run: ${run.queries.length}. Pages fetched: ${run.fetches.length}. Distinct sources retrieved: ${run.sources}. Continuation turns: ${run.turns}.`, run.retrieval === 'perplexity'
+    ? `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens plus $${(run.searchCostUsd ?? 0).toFixed(2)} of Perplexity search fees at the configured price [verify].${run.costUnderstated ? ` A prompt reached ${run.maxPromptTokens} tokens, above the 100K tier, so this cost is UNDERSTATED.` : ''}**`
+    : `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens only; search fees are not included.**`);
+  if (run.retrieval === 'perplexity') L.push(`- Retrieval: perplexity. Search requests: ${run.searchRequests} (failed: ${run.searchFailures ?? 0}). Results dropped as blocked domains: ${run.blockedResults}${run.blockedHosts?.length ? ` (${run.blockedHosts.join(', ')})` : ''}.`);
   if (run.forumEvents?.length) L.push(`- Forum event pages given for ${FORUM_QUESTION} (events.json): ${run.forumEvents.join(', ')}.`);
   if (run.errors.length) L.push(`- Tool errors: ${[...new Set(run.errors)].join(', ')}.`);
   if (dropped.length) L.push('', '### Dropped findings (did not survive verification)', ...dropped.map((d) => `- ${d.reason}`));
@@ -277,7 +294,9 @@ const STRUCTURE_SYSTEM = 'You convert research notes into the required JSON. Cop
 
 // Orchestrates one research run. Returns a summary; writes research/, facts/ and briefs/ in the data directory.
 // events: the forum event list as loadEvents() (src/events.mjs) gives it, or null for none.
-export async function runBriefer({ client, dir, account, models, playbooks, events = null, now = new Date(), dryRun = false }) {
+// retrieval: "anthropic" or "perplexity" to override models.research.retrieval for this run. search: the search function for the
+// perplexity path (a fake in tests); by default it calls the Perplexity Search API with PERPLEXITY_API_KEY from env.
+export async function runBriefer({ client, dir, account, models, playbooks, events = null, now = new Date(), dryRun = false, retrieval: retrievalOverride, search = null, env = process.env }) {
   safeId(account.id);
   const playbook = playbooks.types[account.type];
   if (!playbook) throw new Error(`No playbook for account type "${account.type}". Types: ${Object.keys(playbooks.types).join(', ')}.`);
@@ -292,15 +311,30 @@ export async function runBriefer({ client, dir, account, models, playbooks, even
   // The forum event list (E22-S2): the confirmed public event pages for this bank's state and metros, only where the playbook asks
   // bank.memberships.
   const forum = playbook.questions.some((q) => q.id === FORUM_QUESTION) ? eventsFor({ account, events }) : [];
-  const { system, user } = buildPrompt({ account, playbook, playbooks, models, today, paper, regulatory, forum });
-  if (dryRun) return { dryRun: true, system, user, cfg: models.research };
+  const retrieval = resolveRetrieval(models, retrievalOverride);
+  const { system, user } = buildPrompt({ account, playbook, playbooks, models, today, paper, regulatory, forum, retrieval });
+  if (dryRun) return { dryRun: true, system, user, cfg: models.research, retrieval };
+
+  // No silent fallback between the two layers: a missing key stops the run before any model call or search is paid for.
+  let runSearch = search;
+  if (retrieval === 'perplexity' && !runSearch) {
+    const apiKey = env.PERPLEXITY_API_KEY;
+    if (!apiKey) { audit(dir, { type: 'research_failed', accountId: account.id, reason: 'missing_perplexity_key' }); return { ok: false, reason: 'missing_perplexity_key', detail: 'retrieval is "perplexity" but PERPLEXITY_API_KEY is not set. Set it, or run with retrieval "anthropic".', retrieval, queries: 0, usage: {}, costUsd: 0 }; }
+    const p = models.research.perplexity ?? {};
+    runSearch = ({ queries }) => searchPerplexity({ queries, apiKey, maxResults: Math.min(20, (p.maxResultsPerQuery ?? 4) * queries.length), maxTokensPerPage: p.maxTokensPerPage, recency: p.recency, timeoutMs: p.timeoutMs, excludeDomains: models.research.fetchBlockedDomains });
+  }
 
   const ledger = newLedger();
-  const res = await callResearch({ client, cfg: models.research, system, user, ledger });
+  const res = retrieval === 'perplexity'
+    ? await callResearchWithSearch({ client, cfg: { ...models.research, maxRequests: models.research.perplexity?.maxRequests, maxRounds: models.research.perplexity?.maxRounds, maxResultTokens: models.research.perplexity?.maxResultTokens }, system, user, ledger, search: runSearch })
+    : await callResearch({ client, cfg: models.research, system, user, ledger });
   let usage = res.usage ?? {};
   const costOf = (u, model) => estimateCost(u, models.prices[model]) ?? 0;
   let costUsd = costOf(usage, models.research.model);
-  if (!res.ok) { audit(dir, { type: 'research_failed', accountId: account.id, reason: res.reason }); return { ok: false, reason: res.reason, detail: res.detail, queries: ledger.queries.length, usage, costUsd }; }
+  // Perplexity bills per request, not per token [verify the price in models.json]. Added to the cost so the two paths compare per account.
+  const searchCostUsd = retrieval === 'perplexity' ? ledger.searchRequests * (models.research.perplexity?.pricePerRequestUsd ?? 0) : 0;
+  costUsd += searchCostUsd;
+  if (!res.ok) { audit(dir, { type: 'research_failed', accountId: account.id, reason: res.reason }); return { ok: false, reason: res.reason, detail: res.detail, queries: ledger.queries.length, usage, costUsd, ...(retrieval === 'perplexity' ? { retrieval } : {}) }; }
 
   let raw = extractJson(res.text);
   if (!raw || !Array.isArray(raw.findings)) {
@@ -322,11 +356,13 @@ export async function runBriefer({ client, dir, account, models, playbooks, even
   for (const f of failed) result.dropped.push({ oldId: f.oldId, reason: `${f.dropReason} (${f.id})` });
   result.findings = result.findings.filter((f) => !f.dropReason);
 
-  const run = { queries: ledger.queries, fetches: ledger.fetches, sources: ledger.sources.size, turns: res.turns, usage, costUsd, errors: ledger.errors, auditRan: au.ok, ...(forum.length ? { forumEvents: forum.map((e) => e.id) } : {}) };
+  const run = { queries: ledger.queries, fetches: ledger.fetches, sources: ledger.sources.size, turns: res.turns, usage, costUsd, errors: ledger.errors, auditRan: au.ok, ...(forum.length ? { forumEvents: forum.map((e) => e.id) } : {}),
+    // which retrieval ran, and what it cost and filtered, so the two paths can be compared account by account
+    retrieval, ...(retrieval === 'perplexity' ? { searchRequests: ledger.searchRequests, searchFailures: ledger.searchFailures, blockedResults: ledger.blocked.length, blockedHosts: [...new Set(ledger.blocked)].sort(), searchCostUsd, maxPromptTokens: ledger.maxPromptTokens, ...(ledger.maxPromptTokens > TIER_TOKENS ? { costUnderstated: true } : {}) } : {}) };
   const record = { account: account.id, date: today, mode, model: res.model, personCheck: result.personCheck, riskScreen: result.riskScreen, angle: result.angle, gaps: result.gaps, contradictions: result.contradictions, findings: result.findings, dropped: result.dropped, run: { ...run, sourceList: [...ledger.sources.values()].map((s) => ({ url: s.url, title: s.title, retrievedAt: s.retrievedAt, hadText: s.texts.length > 0 })) } };
   writeJson(join(dir, 'research', `${account.id}.json`), record);
   writeJson(join(dir, 'facts', `${account.id}.json`), result.findings.map((f) => ({ id: `${account.id}:${f.id}`, kind: f.kind, claim: f.claim, quote: f.quote, url: f.source_url, publisher: f.publisher, published: f.published, tier: f.evidence_tier, use: f.use, asset_specific: f.asset_specific })));
   writeText(join(dir, 'briefs', `${account.id}.md`), renderBrief({ account, today, result, run }));
   audit(dir, { type: 'research_done', accountId: account.id, findings: result.findings.length, dropped: result.dropped.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, costUsd: Math.round(costUsd * 100) / 100, ...(forum.length ? { forumEvents: forum.length } : {}) });
-  return { ok: true, mode, findings: result.findings.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, dropped: result.dropped.length, risk: result.riskScreen.approach, person: result.personCheck.status, queries: ledger.queries.length, sources: ledger.sources.size, turns: res.turns, costUsd, auditRan: au.ok };
+  return { ok: true, mode, findings: result.findings.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, dropped: result.dropped.length, risk: result.riskScreen.approach, person: result.personCheck.status, queries: ledger.queries.length, sources: ledger.sources.size, turns: res.turns, costUsd, auditRan: au.ok, ...(retrieval === 'perplexity' ? { retrieval, searchRequests: ledger.searchRequests, searchFailures: ledger.searchFailures, blockedResults: ledger.blocked.length } : {}) };
 }
