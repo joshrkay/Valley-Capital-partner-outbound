@@ -28,7 +28,7 @@ function seed() {
   addItem({ dir, id: 'acme-bank', ...base, kind: 'constraint', text: 'Will not sell loans that are in workout.' });
   addItem({ dir, id: 'acme-bank-sa', ...base, text: 'Special assets recommends; Jordan Sample signs off.' });
   addItem({ dir, id: 'acme-bank-sa', ...base, kind: 'role', text: 'Runs the workout team.', source: { type: 'public', url: 'https://acmebank.test/team/jordan-sample', quote: 'Robin Lee, Head of Special Assets, reports to Jordan Sample', retrievedAt: '2026-12-01' } });
-  addItem({ dir, id: 'other-bank', ...base, text: 'Jordan Sample is a friend of the president, but the bank decides alone.' }).item;
+  addItem({ dir, id: 'other-bank', ...base, text: 'Jordan Sample, the president, decides alone on any sale.' });
   return dir;
 }
 
@@ -43,8 +43,8 @@ test('forgetting a person empties the book of every account whose person they ar
   const r = forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
   assert.equal(r.counts.contactbook, 2, 'one book emptied, one redacted (the other bank\'s book is left alone)');
   // Their own account: an empty record, no seat, no items, and when it happened.
-  assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')), { accountId: 'acme-bank', seat: null, items: [], forgotten: { at: NOW.toISOString() } });
-  assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09' }), []);
+  assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')), { accountId: 'acme-bank', seat: null, items: [], nextId: 3, forgotten: ['2026-12-09'] });
+  assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09', rules }), []);
   // The special assets account at the same bank is a different person's, so its book stays, with their name removed everywhere.
   const sa = JSON.stringify(readJson(join(dir, 'contactbook', 'acme-bank-sa.json')));
   assert.ok(!/Jordan|Sample/.test(sa), sa);
@@ -53,7 +53,7 @@ test('forgetting a person empties the book of every account whose person they ar
   assert.equal(readBook(dir, 'acme-bank-sa').items.length, 2, 'the items are kept, redacted');
   assert.equal(readBook(dir, 'acme-bank-sa').seat.id, 'special_assets');
   // Another institution: a full name there may be someone else, as in the other stores, so a different bank's book is not rewritten.
-  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /Jordan Sample is a friend/);
+  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /Jordan Sample, the president, decides alone/);
 });
 
 test('the audit log holds counts only, and a second request leaves an emptied book alone', () => {
@@ -61,7 +61,7 @@ test('the audit log holds counts only, and a second request leaves an emptied bo
   forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
   const again = forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'again', confirm: CONFIRM, name: 'Jordan Sample', email: 'jordan@acmebank.test', rules, now: new Date('2026-12-10T12:00:00Z') });
   assert.equal(again.counts.contactbook, undefined, 'nothing left to change');
-  assert.equal(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten.at, NOW.toISOString(), 'the first removal\'s date stands');
+  assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten, ['2026-12-09'], 'the first removal\'s date stands');
 });
 
 test('through a unit of work with the deletion\'s own load list, the same result is written', async () => {
@@ -69,7 +69,7 @@ test('through a unit of work with the deletion\'s own load list, the same result
   const r = await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
   assert.equal(r.counts.contactbook, 2);
   assert.deepEqual(readBook(dir, 'acme-bank').items, []);
-  assert.equal(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten.at, NOW.toISOString());
+  assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten, ['2026-12-09']);
 });
 
 test('a forgotten person\'s book cannot be recreated: the account has no person, and the same person cannot be named again or given a seat', () => {
@@ -86,5 +86,5 @@ test('a forgotten person\'s book cannot be recreated: the account has no person,
   put(dir, 'accounts/acme-bank.json', { ...acct, person: { ...acct.person, name: 'Jordan Sample' } });
   assert.throws(() => addItem(base), /is suppressed \(deletion_request\)/);
   assert.throws(() => setSeat({ dir, id: 'acme-bank', seat: 'special_assets', by: 'Pat Example', rules }), /is suppressed/);
-  assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09' }), []);
+  assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09', rules }), []);
 });

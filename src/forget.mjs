@@ -20,8 +20,9 @@
 //                   or a bank the account's names match), a person fact naming them, and any fact whose statement, quote or source link
 //                   mentions them, are removed; other facts are redacted; the verdicts and counts are recomputed from what is left. In another
 //                   institution's sweep only their address and phone are looked for.
-//   contactbook/    the book of every account whose person this is is emptied (the seat and the items came from dealings with them);
-//                   in any other book, a mention of them is redacted as in the calls (src/contactbook.mjs).
+//   contactbook/    the seat and every item stamped with their key (a hash of the name at the institution) are dropped from EVERY book at
+//                   their bank, whether or not they are still the account's person; a book whose account holds them also loses what has
+//                   no stamp; what remains is redacted as in the calls. A book keeps its id counter and the dates of removals (src/contactbook.mjs).
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -39,6 +40,7 @@ import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
+import { instOf, personKey, currentKey, removePerson } from './contactbook.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
 
@@ -326,9 +328,10 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   }
   if (sweepsChanged) counts.sweeps = sweepsChanged;
 
-  // The contact book (src/contactbook.mjs): the seat and the items of an account came from dealings with its person, so the book of every
-  // account whose person this is becomes an empty record (a document cannot be deleted in a unit of work, as with a draft). In every other
-  // book, a mention of them is redacted as in the calls and the drafts. A book that is already empty is left alone.
+  // The contact book (src/contactbook.mjs): the seat and every item is stamped with a key for the person it came from. The seat and the items
+  // stamped with the target's key are dropped from every book at their bank (the key of their name at each name the bank goes by), whether or
+  // not they are still the account's person, and from the book of an account that holds them now (also what has no stamp, as it cannot be
+  // told apart). The rest is redacted as in the calls and the drafts. The document stays, with its id counter and the date of the removal.
   let booksChanged = 0;
   for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
     const aid = f.replace(/\.json$/, '');
@@ -336,11 +339,11 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const doc = readJson(p, null);
     if (!doc || typeof doc !== 'object') continue;
     const owner = byId.get(aid);
-    if (owner && isPersonOf(owner)) {
-      if (!(doc.forgotten && !doc.seat && !(doc.items ?? []).length)) { writeJson(p, { accountId: aid, seat: null, items: [], forgotten: { at } }); booksChanged++; }
-      continue;
-    }
-    const next = scrub(doc, m, level(aid, true));
+    const keys = new Set();
+    if (owner && target.name && (aid === id || sameInst(owner))) for (const inst of [instOf(owner), instOf(acct), ...instNames]) { const k = personKey(target.name, inst); if (k) keys.add(k); }
+    const them = !!owner && isPersonOf(owner);
+    if (them) { const k = currentKey(owner); if (k) keys.add(k); }
+    const next = scrub(removePerson(doc, keys, { dropUnstamped: them, today: ymd(at) }).doc, m, level(aid, true));
     if (!same(doc, next)) { writeJson(p, next); booksChanged++; }
   }
   if (booksChanged) counts.contactbook = booksChanged;

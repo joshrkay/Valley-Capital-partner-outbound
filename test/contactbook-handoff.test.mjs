@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync, readdirSync } from 'node:fs';
-import { models, put } from './kit.mjs';
+import { models, put, makeDir, account } from './kit.mjs';
 import { rules, ID, setup } from './calls-kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, callDeskLoads, recordLoads, contactLoads, calibrationLoads, covers } from '../src/uow.mjs';   // the engine's own covers: the test must not have a weaker one of its own
@@ -22,7 +22,7 @@ import { runCallPrep, callLoads } from '../src/calls.mjs';
 import { routesLoads } from '../src/routes.mjs';
 import { triageLoads } from '../src/triage.mjs';
 import { sweepLoads } from '../src/sweep.mjs';
-import { contactbookLoads } from '../src/contactbook.mjs';
+import { contactbookLoads, addItem, setSeat, knownFor, currentKey } from '../src/contactbook.mjs';
 
 const NOW = new Date('2026-11-14T15:00:00Z');
 const PATHS = ['contactbook/acme-bank.json', 'contactbook/acme-bank-sa.json', 'contactbook/x.json', 'contactbook/'];
@@ -58,8 +58,8 @@ test('the engine\'s own covers reads a bare "contactbook" (no slash) as the fold
   }
 });
 
-test('each of the book\'s own actions loads only what it uses: one account\'s document for a change, every account and book to show the bank', () => {
-  assert.deepEqual(contactbookLoads('write', ID), [`accounts/${ID}.json`, 'suppression.json', `contactbook/${ID}.json`]);
+test('each of the book\'s own actions loads only what it uses: one account\'s book (and the accounts) for a change, every account and book to show the bank', () => {
+  assert.deepEqual(contactbookLoads('write', ID), ['accounts/', 'suppression.json', `contactbook/${ID}.json`]);   // all the accounts: a job title may not be a name at this bank
   assert.deepEqual(LOADS.contactbookShow, ['accounts/', 'contactbook/']);
   assert.deepEqual(LOADS.contactbook, ['accounts/', 'suppression.json', 'contactbook/']);
   for (const list of [contactbookLoads('write', ID), contactbookLoads('show', ID), LOADS.contactbook, LOADS.contactbookShow]) {
@@ -67,7 +67,6 @@ test('each of the book\'s own actions loads only what it uses: one account\'s do
       assert.ok(!list.some((x) => covers(x, p)), `a contact book action covers ${p}`);
   }
   assert.ok(!contactbookLoads('write', ID).some((x) => covers(x, 'contactbook/acme-bank-sa.json')), 'a change reads no other account\'s book');
-  assert.ok(!contactbookLoads('write', ID).some((x) => covers(x, 'accounts/acme-bank-sa.json')), 'and no other account');
 });
 
 test('every source file that reaches a model, a search or a mailbox names no contact book', () => {
@@ -110,4 +109,23 @@ test('end to end: the briefer, the drafter and call prep, with exactly their loa
   // The same prep on the plain data folder (no unit of work), where only the code decides what it reads: still nothing.
   const plain = await runCallPrep({ client: null, dir, account: a, date: '2026-11-17', rules, now: NOW, dryRun: true });
   for (const leak of LEAKS) assert.ok(!sees(plain).includes(leak), `call prep input leaked "${leak}" on the data folder`);
+});
+
+test('the one reader later phases use (knownFor) hands over a projection: never the source, the quote, a principal\'s name, the person key or a person', () => {
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', account({ institutionKey: 'fdic:99999' }));
+  put(dir, 'suppression.json', { entries: [] });
+  const day = new Date('2026-12-09T12:00:00Z');
+  const base = { dir, id: ID, by: 'Quokka Principal', rules, now: day };
+  setSeat({ ...base, seat: 'special_assets' });
+  addItem({ ...base, kind: 'constraint', text: 'Zebra funds are off the table.', source: { type: 'interaction', on: '2026-12-01', channel: 'meeting', quote: 'we will never sell to zebra funds, said in the Thursday meeting' } });
+  addItem({ ...base, kind: 'commitment', who: 'them', byDate: '2026-12-20', text: 'They send the zebra policy.', source: { type: 'interaction', on: '2026-12-01', channel: 'email', quote: 'we will send the zebra policy' } });
+  addItem({ ...base, kind: 'role', text: 'Runs special assets.', source: { type: 'public', url: 'https://acmebank.test/zebra-team', quote: 'Zebra Head of Special Assets', retrievedAt: '2026-12-01' } });
+  addItem({ ...base, kind: 'other_decider_seat', title: 'Head of loan review', text: 'Loan review reads each file.', source: { type: 'interaction', on: '2026-12-01', channel: 'call', quote: 'loan review reads it' } });
+  const known = knownFor({ dir, id: ID, today: '2026-12-09', rules });
+  assert.equal(known.length, 4);
+  const FIELDS = new Set(['id', 'kind', 'text', 'seatRef', 'title', 'who', 'byDate', 'observedOn', 'expiresOn']);
+  for (const i of known) for (const k of Object.keys(i)) assert.ok(FIELDS.has(k), `the projection holds the field ${k}`);
+  const out = JSON.stringify(known);
+  for (const leak of ['Quokka Principal', 'Thursday meeting', 'never sell', 'acmebank.test', 'zebra-team', 'Zebra Head', 'retrievedAt', 'channel', 'confirmedBy', 'sha256', currentKey(JSON.parse(readFileSync(join(dir, 'accounts', 'acme-bank.json'), 'utf8'))), 'Jordan', 'Sample', 'jordan@']) assert.ok(!out.includes(leak), `knownFor handed over "${leak}"`);
 });

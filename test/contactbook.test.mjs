@@ -29,13 +29,14 @@ const add = (dir, over = {}) => addItem({ dir, id: ID, kind: 'decision_process',
 const clone = () => structuredClone(loadJson('contacts.json'));
 
 // ---- The rule file -------------------------------------------------------------------------------------------------------------------
-test('the shipped contacts.json validates, keeps its old keys, marks the seats and the two person kinds [CONFIRM], and ships placeholder values only', () => {
+test('the shipped contacts.json validates, keeps its old keys, marks the two person kinds [CONFIRM] (the seats, which are in use, are a PLACEHOLDER), and ships placeholder values only', () => {
   const c = loadJson('contacts.json');
   assert.deepEqual(validateContactRules(c), []);
   assert.equal(c.reverifyDays, 180, 'the old keys are untouched');
   assert.ok(c.vendorPass.minSample);
   assert.deepEqual(c.seats.map((s) => s.id), ['special_assets', 'chief_credit_officer', 'chief_lending_officer', 'sba_department', 'president_ceo', 'chief_financial_officer']);
-  assert.match(c.seatsNote, /\[CONFIRM\]/);
+  assert.doesNotMatch(c.seatsNote, /\[CONFIRM/, 'the seats are in use, so they carry no [CONFIRM] marker');
+  assert.match(c.seatsNote, /PLACEHOLDER/);
   assert.match(c.seatsNote, /used as shipped/);
   assert.match(c.knowledge._note, /PLACEHOLDER/);
   assert.equal(c.knowledge.maxTextChars, 400);
@@ -127,7 +128,8 @@ test('setSeat and clearSeat: only with a person, a seat from the list and a prin
   assert.throws(() => setSeat({ dir, id: ID, seat: 'special_assets', by: '', rules, now: NOW }), /--by\) is required/);
   assert.throws(() => setSeat({ dir, id: ID, seat: 'janitor', by: 'Pat Example', rules, now: NOW }), /not a seat in contacts\.json/);
   const doc = setSeat({ dir, id: ID, seat: 'special_assets', by: 'Pat Example', rules, now: NOW });
-  assert.deepEqual(doc.seat, { id: 'special_assets', setBy: 'Pat Example', setAt: NOW.toISOString() });
+  assert.match(doc.seat.person, /^sha256:[0-9a-f]{64}$/, 'the seat carries a key for the person, not the name');
+  assert.deepEqual({ ...doc.seat, person: undefined }, { id: 'special_assets', person: undefined, setBy: 'Pat Example', setAt: NOW.toISOString() });
   assert.deepEqual(readJson(join(dir, 'contactbook', `${ID}.json`)).seat, doc.seat);
   clearSeat({ dir, id: ID, by: 'Pat Example', now: NOW });
   assert.equal(readBook(dir, ID).seat, null);
@@ -142,8 +144,9 @@ test('addItem by hand: confirmed by the principal, with its seat, source, dates 
   const dir = world();
   setSeat({ dir, id: ID, seat: 'chief_credit_officer', by: 'Pat Example', rules, now: NOW });
   const { item } = add(dir);
-  assert.deepEqual(item, {
-    id: 'i1', kind: 'decision_process', text: 'The credit committee meets on the second Tuesday and signs off on any sale.', seat: 'chief_credit_officer',
+  assert.match(item.person, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual({ ...item, person: undefined }, {
+    person: undefined, id: 'i1', kind: 'decision_process', text: 'The credit committee meets on the second Tuesday and signs off on any sale.', seat: 'chief_credit_officer',
     source: { type: 'interaction', on: '2026-12-01', channel: 'call' }, observedOn: '2026-12-01', expiresOn: '2027-12-01', status: 'confirmed', confirmedBy: 'Pat Example', confirmedAt: NOW.toISOString(),
   });
   const ev = readJsonl(join(dir, 'audit.jsonl')).find((l) => l.type === 'contactbook_item_added');
@@ -169,7 +172,8 @@ test('addItem refuses what the rules forbid, each with a plain sentence', () => 
   no({ kind: 'commitment', text: 'Send the list.', byDate: '2026-12-20' }, /Who said it would do it/);
   no({ kind: 'commitment', text: 'Send the list.', who: 'us' }, /date it is due/);
   no({ kind: 'commitment', text: 'Send the list.', who: 'us', byDate: '2026-02-30' }, /date it is due/);
-  no({ kind: 'commitment', text: 'Send the list.', who: 'us', byDate: '2026-10-01' }, /already have stopped counting/);
+  no({ kind: 'commitment', text: 'Send the list.', who: 'us', byDate: '2026-10-01' }, /before the day it was said/);
+  no({ kind: 'commitment', text: 'Send the list.', who: 'us', byDate: '2026-01-15', source: call({ on: '2026-01-02' }) }, /already have stopped counting/);
   no({ kind: 'next_step', text: 'Meet.' }, /date it is due/);
   no({ kind: 'next_step', text: 'Meet.', byDate: '2026-12-20', who: 'us' }, /does not carry who/);
   no({ text: 'x', byDate: '2026-12-20' }, /does not carry byDate/);
@@ -193,6 +197,7 @@ test('a public source: https only, a host not on the blocked list, a quote and a
   assert.throws(() => pub({ url: 'https://user:pw@acmebank.test/team' }), /https address with no login/);
   assert.throws(() => pub({ url: 'not a url' }), /web address/);
   assert.throws(() => pub({ url: 'https://www.linkedin.com/in/someone' }), /linkedin\.com is a site the firm does not read/);
+  assert.throws(() => pub({ url: 'https://example.org/team' }), /not one of Acme Community Bank's confirmed domains/);
   assert.throws(() => pub({ url: 'https://api.zoominfo.com/x' }), /zoominfo\.com/);
   assert.throws(() => pub({ quote: '' }), /needs the words the item rests on/);
   assert.throws(() => pub({ retrievedAt: '' }), /when the page was read/i);
@@ -206,27 +211,27 @@ test('a public source: https only, a host not on the blocked list, a quote and a
 
 test('a proposed item (phase 2 will make them): needs the proposal and the quote, is not known until a principal confirms it, and can be rejected', () => {
   const dir = world();
-  const prop = (over = {}) => addItem({ dir, id: ID, kind: 'constraint', text: 'Will not sell loans in a pending workout.', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p-20261201-ab12', quote: 'we cannot sell anything that is in workout' }), rules, now: NOW, ...over });
+  const prop = (over = {}) => addItem({ dir, id: ID, kind: 'constraint', text: 'Will not sell loans in a pending workout.', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p-20261201-ab12', index: 0, quote: 'we cannot sell anything that is in workout' }), rules, now: NOW, ...over });
   assert.throws(() => prop({ proposedBy: '' }), /Who proposed it/);
   assert.throws(() => prop({ source: call({ quote: 'x' }) }), /needs the proposal it came from/);
-  assert.throws(() => prop({ source: call({ proposalId: 'x y', quote: 'x' }) }), /not an id/);
+  assert.throws(() => prop({ source: call({ proposalId: 'x y', index: 0, quote: 'x' }) }), /not an id/);
   const { item } = prop();
   assert.equal(item.status, 'proposed');
   assert.equal(item.proposedBy, 'call.extract');
   assert.equal(item.confirmedBy, undefined);
-  assert.deepEqual(knownFor({ dir, id: ID, today: TODAY }), [], 'a proposal is not known');
+  assert.deepEqual(knownFor({ dir, id: ID, today: TODAY, rules }), [], 'a proposal is not known');
   assert.deepEqual(unknownKinds({ dir, id: ID, today: TODAY, rules }).map((u) => u.kind).includes('constraint'), true);
   assert.throws(() => confirmItem({ dir, id: ID, item: item.id, by: '', rules, now: NOW }), /who confirmed it/);
   const c = confirmItem({ dir, id: ID, item: item.id, by: 'Sam Example', rules, now: NOW });
   assert.equal(c.item.status, 'confirmed');
   assert.equal(c.item.confirmedBy, 'Sam Example');
   assert.throws(() => confirmItem({ dir, id: ID, item: item.id, by: 'Sam Example', rules, now: NOW }), /only a proposed item can be confirmed/);
-  const p2 = prop({ source: call({ proposalId: 'p-2', quote: 'we do not buy participations' }), text: 'Does not take participations.' });
+  const p2 = prop({ source: call({ proposalId: 'p-2', index: 0, quote: 'we do not buy participations' }), text: 'Does not take participations.' });
   const r = rejectItem({ dir, id: ID, item: p2.item.id, by: 'Sam Example', now: NOW });
   assert.equal(r.item.status, 'rejected');
   assert.equal(r.item.rejectedBy, 'Sam Example');
   assert.throws(() => confirmItem({ dir, id: ID, item: p2.item.id, by: 'Sam Example', rules, now: NOW }), /is rejected/);
-  assert.deepEqual(knownFor({ dir, id: ID, today: TODAY }).map((i) => i.itemId), [item.id]);
+  assert.deepEqual(knownFor({ dir, id: ID, today: TODAY, rules }).map((i) => i.id), [`contact:${item.id}`]);
   assert.throws(() => confirmItem({ dir, id: ID, item: 'i99', by: 'Sam Example', rules, now: NOW }), /No item "i99"/);
 });
 
@@ -245,13 +250,13 @@ test('a single kind: a newer confirmed item supersedes the earlier one, which is
   add(dir, { kind: 'constraint', text: 'No participations.' });
   assert.equal(readBook(dir, ID).items.filter((i) => i.kind === 'constraint' && i.status === 'confirmed').length, 2);
   // Confirming a proposal of a single kind supersedes too.
-  const p = addItem({ dir, id: ID, kind: 'next_step', text: 'Send the tape list.', byDate: '2026-12-20', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p1', quote: 'send the list' }), rules, now: NOW }).item;
+  const p = addItem({ dir, id: ID, kind: 'next_step', text: 'Send the tape list.', byDate: '2026-12-20', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p1', index: 0, quote: 'send the list' }), rules, now: NOW }).item;
   add(dir, { kind: 'next_step', text: 'Meet in January.', byDate: '2027-01-15', source: call({ on: '2026-12-02' }) });
   assert.throws(() => confirmItem({ dir, id: ID, item: p.id, by: 'Pat Example', rules, now: NOW }), /A newer next_step item/, 'the proposal is older than the confirmed next step');
   const w = withdrawItem({ dir, id: ID, item: b.id, by: 'Pat Example', now: NOW });
   assert.equal(w.item.status, 'withdrawn');
   assert.equal(w.item.withdrawnBy, 'Pat Example');
-  assert.equal(readBook(dir, ID).items.find((i) => i.id === a.id).status, 'superseded', 'withdrawing does not bring the earlier one back');
+  assert.equal(readBook(dir, ID).items.find((i) => i.id === a.id).status, 'confirmed', 'withdrawing the newest brings back the earlier one, which is unexpired (test/contactbook-review.test.mjs has the cases where it does not)');
   assert.throws(() => withdrawItem({ dir, id: ID, item: b.id, by: 'Pat Example' }), /only a confirmed item can be withdrawn/);
 });
 
@@ -266,8 +271,8 @@ test('expiry is computed on read: a confirmed item past expiresOn is expired, a 
   assert.deepEqual(items.map((i) => i.expiresOn), ['2027-12-01', '2027-01-19', '2027-01-03', '2027-05-30']);
   assert.equal(itemState(items[2], '2027-01-03'), 'confirmed', 'it still counts on its last day');
   assert.equal(itemState(items[2], '2027-01-04'), 'expired');
-  assert.deepEqual(knownFor({ dir, id: ID, today: '2027-01-10' }).map((i) => i.kind), ['decision_process', 'commitment', 'channel_or_timing']);
-  assert.deepEqual(knownFor({ dir, id: ID, today: '2028-01-01' }), []);
+  assert.deepEqual(knownFor({ dir, id: ID, today: '2027-01-10', rules }).map((i) => i.kind), ['decision_process', 'commitment', 'channel_or_timing']);
+  assert.deepEqual(knownFor({ dir, id: ID, today: '2028-01-01', rules }), []);
   assert.deepEqual(unknownKinds({ dir, id: ID, today: '2028-01-01', rules }).map((u) => u.kind), ['role', 'decision_process', 'other_decider_seat', 'constraint', 'channel_or_timing', 'commitment', 'next_step']);
   assert.equal(readFileSync(join(dir, 'contactbook', `${ID}.json`), 'utf8'), before, 'reading never rewrites the document');
   assert.equal(itemState({ status: 'rejected', expiresOn: '2000-01-01' }, TODAY), 'rejected');
@@ -278,15 +283,15 @@ test('knownFor is plain data with ids like the call inputs\'; unknownKinds lists
   const dir = world();
   add(dir);
   add(dir, { kind: 'commitment', text: 'They send the policy.', who: 'them', byDate: '2026-12-15' });
-  const known = knownFor({ dir, id: ID, today: TODAY });
-  assert.deepEqual(known.map((i) => [i.id, i.itemId, i.kind, i.accountId]), [['contact:i1', 'i1', 'decision_process', ID], ['contact:i2', 'i2', 'commitment', ID]]);
+  const known = knownFor({ dir, id: ID, today: TODAY, rules });
+  assert.deepEqual(known.map((i) => [i.id, i.kind]), [['contact:i1', 'decision_process'], ['contact:i2', 'commitment']]);
   assert.deepEqual(JSON.parse(JSON.stringify(known)), known, 'plain data');
   known[0].text = 'changed';
   assert.notEqual(readBook(dir, ID).items[0].text, 'changed', 'a copy: changing it changes nothing stored');
   const unknown = unknownKinds({ dir, id: ID, today: TODAY, rules }).map((u) => u.kind);
   assert.deepEqual(unknown, ['role', 'other_decider_seat', 'constraint', 'channel_or_timing', 'next_step']);
   assert.ok(!unknown.includes('tenure') && !unknown.includes('public_statement'), 'a switched-off kind is never unknown');
-  assert.deepEqual(knownFor({ dir, id: 'acme-bank-nobook', today: TODAY }), []);
+  assert.deepEqual(knownFor({ dir, id: 'acme-bank-nobook', today: TODAY, rules }), []);
 });
 
 test('the bank roster: each seat with the account that holds it, seats named as taking part with nobody named, and free titles', () => {
@@ -314,7 +319,7 @@ test('the bank roster: each seat with the account that holds it, seats named as 
   assert.match(text, /Chief credit officer: acme-bank \(takes part in the decision\)/);
   assert.match(text, /Other jobs named as taking part: Head of loan review\./);
   assert.match(text, /Seat: Chief credit officer \(set by Pat Example, 2026-12-09\)\./);
-  assert.match(text, /Still unknown: role, decision_process, constraint, channel_or_timing, commitment, next_step\./);
+  assert.match(text, /Still unknown: What the seat is responsible for, How the bank decides.*, Something the bank said it cannot or will not do, .*, The agreed next step \(by date\)\./);
   assert.match(text, /For principals only\. Nothing here is sent, and no model reads it\./);
 });
 
@@ -323,7 +328,7 @@ test('a forgotten or suppressed person: no seat and no item can be recorded', ()
   put(dir, 'suppression.json', { entries: [{ type: 'person', value: 'Jordan Sample', reason: 'deletion_request', added: '2026-12-01' }] });
   assert.throws(() => setSeat({ dir, id: ID, seat: 'special_assets', by: 'Pat Example', rules }), /is suppressed/);
   assert.throws(() => add(dir), /is suppressed \(deletion_request\)/);
-  assert.throws(() => addItem({ dir, id: ID, kind: 'constraint', text: 'x', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p', quote: 'q' }), rules, now: NOW }), /is suppressed/);
+  assert.throws(() => addItem({ dir, id: ID, kind: 'constraint', text: 'x', status: 'proposed', proposedBy: 'call.extract', source: call({ proposalId: 'p', index: 0, quote: 'q' }), rules, now: NOW }), /is suppressed/);
   assert.equal(readJson(join(dir, 'contactbook', `${ID}.json`), null), null);
 });
 
@@ -331,7 +336,7 @@ test('the actions\' load lists: one account\'s own document, and a unit of work 
   const dir = world();
   put(dir, 'accounts/acme-bank-sa.json', account({ id: 'acme-bank-sa', institutionKey: 'fdic:99999' }));
   put(dir, 'contactbook/acme-bank-sa.json', { accountId: 'acme-bank-sa', seat: null, items: [] });
-  assert.deepEqual(contactbookLoads('write', ID), [`accounts/${ID}.json`, 'suppression.json', `contactbook/${ID}.json`]);
+  assert.deepEqual(contactbookLoads('write', ID), ['accounts/', 'suppression.json', `contactbook/${ID}.json`]);
   assert.deepEqual(contactbookLoads('show', ID), ['accounts/', 'contactbook/']);
   assert.throws(() => contactbookLoads('write', '../x'), /Invalid id/);
   assert.throws(() => contactbookLoads('purge', ID), /Unknown contact book action/);
@@ -339,7 +344,7 @@ test('the actions\' load lists: one account\'s own document, and a unit of work 
   await run('write', (root) => { add(root); });
   assert.equal(readBook(dir, ID).items.length, 1, 'the change was written through the unit of work');
   await run('write', (root) => assert.throws(() => readJson(join(root, 'contactbook', 'acme-bank-sa.json')), /was not loaded/));
-  await run('write', (root) => assert.throws(() => readJson(join(root, 'accounts', 'acme-bank-sa.json')), /was not loaded/));
+  await run('write', (root) => assert.equal(readJson(join(root, 'accounts', 'acme-bank-sa.json')).id, 'acme-bank-sa'));   // a change reads the accounts, to see the bank's other people
   const { result } = await run('show', (root) => renderContactBook({ dir: root, id: ID, rules, today: TODAY }));
   assert.match(result, /Contact book: Acme Community Bank/);
 });
@@ -362,7 +367,7 @@ test('outbound contactbook: seat, know, show, confirm, reject, withdraw, as a pe
   assert.match(shown, /from a call on 2026-12-01; observed 2026-12-01; counts until 2027-12-01; confirmed by Pat Example/);
   assert.match(shown, /i2 \[confirmed\] We send the loan list\. \(who us, by 2027-03-01\)/);
   assert.match(shown, /from a public page \(https:\/\/acmebank\.test\/team\), read \d{4}-\d{2}-\d{2}/);
-  assert.match(shown, /Still unknown: constraint, channel_or_timing, next_step\./);
+  assert.match(shown, /Still unknown: Something the bank said it cannot or will not do, How and when this seat asked to be approached \(business channels only\), The agreed next step \(by date\)\./);
   assert.match(shown, /Chief lending officer: takes part; nobody named/);
   assert.match(cli(dir, 'contactbook', 'withdraw', ...A, '--item', 'i2', '--by', 'Pat Example'), /i2 is now withdrawn\./);
   assert.match(fails(dir, 'contactbook', 'reject', ...A, '--item', 'i1', '--by', 'Pat Example'), /Error: Item i1 is confirmed; only a proposed item can be rejected/);

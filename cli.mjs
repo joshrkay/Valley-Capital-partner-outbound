@@ -46,7 +46,7 @@ import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
 import { brandRollup, CENSUS_LABELS, needBrands } from './src/brands.mjs';
-import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, renderContactBook } from './src/contactbook.mjs';
+import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, closeItem, renderContactBook } from './src/contactbook.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
 import { runBacktest, readReport, summarize } from './src/backtest/run.mjs';
@@ -378,6 +378,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
                                                   another seat in the decision --seat-ref or --title. For a role from a public page:
                                                   --kind role --url https://... --quote "..." (instead of --on and --channel)
   outbound contactbook confirm|reject|withdraw --account ID --item I --by NAME   a proposed item is confirmed or rejected; a confirmed one withdrawn
+                         confirm may carry your edits (every check runs again): [--text "..."] [--kind KIND] [--by-date D] [--who us|them] [--seat-ref SEAT | --title "job title"]
+  outbound contactbook done --account ID --item I --by NAME      a commitment or next step that has been done is no longer open
 
   Platform (PRD E12): needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the worker's key; never put it in the web app).
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
@@ -1202,6 +1204,8 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
   }
 
   if (cmd === 'contactbook') {   // docs/contact-book.md: a principal's record; code only, no model
+    const SUBS = ['seat', 'show', 'know', 'confirm', 'reject', 'withdraw', 'done'];
+    if (!SUBS.includes(sub)) throw new Error(`"${sub ?? ''}" is not a contact book command. Use ${SUBS.slice(0, -1).join(', ')} or ${SUBS.at(-1)}.`);
     const id = need(flags, 'account');
     if (sub === 'show') return out(renderContactBook({ dir, id, rules }));
     if (sub === 'seat') {
@@ -1216,9 +1220,11 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const { item } = addItem({ dir, id, kind: need(flags, 'kind'), text: need(flags, 'text'), source, by: need(flags, 'by'), byDate: opt(flags, 'by-date'), who: opt(flags, 'who'), seatRef: opt(flags, 'seat-ref'), title: opt(flags, 'title'), rules });
       return out(`Recorded ${item.id} (${item.kind}), confirmed by ${item.confirmedBy}. It counts until ${item.expiresOn}.`);
     }
-    if (['confirm', 'reject', 'withdraw'].includes(sub)) {
+    if (['confirm', 'reject', 'withdraw', 'done'].includes(sub)) {
       const args = { dir, id, item: need(flags, 'item'), by: need(flags, 'by') };
-      const { item } = sub === 'confirm' ? confirmItem({ ...args, rules }) : sub === 'reject' ? rejectItem(args) : withdrawItem(args);
+      const edits = Object.fromEntries([['text', 'text'], ['kind', 'kind'], ['byDate', 'by-date'], ['who', 'who'], ['seatRef', 'seat-ref'], ['title', 'title']].filter(([, f]) => opt(flags, f) !== undefined).map(([k, f]) => [k, opt(flags, f)]));
+      if (sub !== 'confirm' && Object.keys(edits).length) throw new Error(`Only confirm takes edits (${Object.keys(edits).join(', ')}).`);
+      const { item } = sub === 'confirm' ? confirmItem({ ...args, edits, rules }) : sub === 'reject' ? rejectItem(args) : sub === 'done' ? closeItem(args) : withdrawItem(args);
       return out(`${item.id} is now ${item.status}.`);
     }
   }
