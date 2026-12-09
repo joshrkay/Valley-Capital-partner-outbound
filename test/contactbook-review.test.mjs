@@ -173,7 +173,7 @@ test('personalCheck: every key under knowledge.refuse is used, and the lists cov
   assert.deepEqual(validateContactRules(extra.contacts), [], 'and the validator accepts it');
   assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse.hobbies = []; }).contacts).join('\n'), /refuse\.hobbies must be a list/);
   assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse['Bad Name'] = ['x']; }).contacts).join('\n'), /Bad Name/);
-  for (const [t, cat] of [['his son is at college', 'family'], ['her daughter', 'family'], ['his child', 'family'], ['the children', 'family'], ['their kids', 'family'], ['his mother died', 'family'], ['her father', 'family'], ['her parents', 'family'],
+  for (const [t, cat] of [['his son is at college', 'family'], ['her daughter', 'family'], ['his child', 'family'], ['her children', 'family'], ['their kids', 'family'], ['his mother died', 'family'], ['her father', 'family'], ['her parents', 'family'],
     ['he passed away', 'family'], ['his funeral is Friday', 'family'], ['she is pregnant', 'family'], ['on maternity leave', 'family'], ['paternity leave', 'family'], ['their family', 'family'], ['their health', 'health'],
     ['his diagnosis', 'health'], ['he has diabetes', 'health'], ['recovering from cancer', 'health'], ['he is in rehab', 'health'], ['her medical leave', 'health'],
     ['he is a devout Catholic', 'religion'], ['a Muslim holiday', 'religion'], ['he is Jewish', 'religion'], ['their faith', 'religion'], ['he is gay', 'orientation'], ['sexual orientation', 'orientation'],

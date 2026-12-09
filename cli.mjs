@@ -380,6 +380,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
                                                   --kind role --url https://... --quote "..." (instead of --on and --channel)
   outbound contactbook confirm|reject|withdraw --account ID --item I --by NAME   a proposed item is confirmed or rejected; a confirmed one withdrawn
                          confirm may carry your edits (every check runs again): [--text "..."] [--kind KIND] [--by-date D] [--who us|them] [--seat-ref SEAT | --title "job title"]
+                         [--not-personal]  for know and confirm: say that wording the check flagged as possibly about a person is about the bank's business; it is recorded on the item with your name and the day
   outbound contactbook done --account ID --item I --by NAME      a commitment or next step that has been done is no longer open
 
   The people directory (docs/people-directory.md): who the tool has already seen in each seat at a bank, with the page that says so. Built only
@@ -1228,14 +1229,14 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const url = opt(flags, 'url');
       const source = url ? { type: 'public', url, quote: opt(flags, 'quote'), retrievedAt: today() }
         : { type: 'interaction', on: need(flags, 'on'), channel: need(flags, 'channel'), ...(opt(flags, 'quote') ? { quote: opt(flags, 'quote') } : {}) };
-      const { item } = addItem({ dir, id, kind: need(flags, 'kind'), text: need(flags, 'text'), source, by: need(flags, 'by'), byDate: opt(flags, 'by-date'), who: opt(flags, 'who'), seatRef: opt(flags, 'seat-ref'), title: opt(flags, 'title'), rules });
+      const { item } = addItem({ dir, id, kind: need(flags, 'kind'), text: need(flags, 'text'), source, by: need(flags, 'by'), byDate: opt(flags, 'by-date'), who: opt(flags, 'who'), seatRef: opt(flags, 'seat-ref'), title: opt(flags, 'title'), notPersonal: !!flags['not-personal'], rules });
       return out(`Recorded ${item.id} (${item.kind}), confirmed by ${item.confirmedBy}. It counts until ${item.expiresOn}.`);
     }
     if (['confirm', 'reject', 'withdraw', 'done'].includes(sub)) {
       const args = { dir, id, item: need(flags, 'item'), by: need(flags, 'by') };
       const edits = Object.fromEntries([['text', 'text'], ['kind', 'kind'], ['byDate', 'by-date'], ['who', 'who'], ['seatRef', 'seat-ref'], ['title', 'title']].filter(([, f]) => opt(flags, f) !== undefined).map(([k, f]) => [k, opt(flags, f)]));
       if (sub !== 'confirm' && Object.keys(edits).length) throw new Error(`Only confirm takes edits (${Object.keys(edits).join(', ')}).`);
-      const { item } = sub === 'confirm' ? confirmItem({ ...args, edits, rules }) : sub === 'reject' ? rejectItem(args) : sub === 'done' ? closeItem(args) : withdrawItem(args);
+      const { item } = sub === 'confirm' ? confirmItem({ ...args, edits, notPersonal: !!flags['not-personal'], rules }) : sub === 'reject' ? rejectItem(args) : sub === 'done' ? closeItem(args) : withdrawItem(args);
       return out(`${item.id} is now ${item.status}.`);
     }
   }

@@ -91,46 +91,70 @@ test('nothing is recorded when no key can be made; an entry with no stamp, or a 
 });
 
 // ---- 2. forget: the loose match ---------------------------------------------------------------------------------------------------------
-test('forgetting "Jordan Sample" removes "Jordan A. Sample", "Jordan Alex Sample" and "Sample, Jordan" at the bank; another bank is returned for a look', () => {
+test('forgetting "Jordan Sample" removes "Jordan A. Sample", "Jordan Alex Sample" and "Sample, Jordan" at the bank; another bank is returned for a look; a different current person is not wiped', () => {
   const dir = world('Robin Example');
   const names = ['Jordan Sample', 'Jordan A. Sample', 'Jordan Alex Sample', 'Sample, Jordan', 'Sample Jordan'];
   put(dir, `contactbook/${ID}.json`, { accountId: ID, seat: null, nextId: 7, items: [...names.map((n, i) => raw(ID, n, { id: `i${i + 1}`, text: `Entry ${i + 1}.` })), raw(ID, 'Robin Example', { id: 'i6', text: 'Robin line.' })] });
   put(dir, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: 'Casey Demo', email: '' } }));
   put(dir, 'contactbook/beta-bank.json', { accountId: 'beta-bank', seat: null, nextId: 2, items: [raw('beta-bank', 'Jordan Sample', { text: 'At the other bank.' })] });
-  setAcct(dir, ID, (a) => { a.person.name = 'Jordan Sample'; });
-  const r = forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, rules, now: NOW });
-  setAcct(dir, ID, (a) => { a.person.name = 'Robin Example'; });
+  const r = forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, name: 'Jordan Sample', rules, now: NOW });
   assert.deepEqual(readBook(dir, ID).items.map((i) => i.text), ['Robin line.']);
   assert.equal(readBook(dir, ID).nextId, 7);
   assert.deepEqual(r.contactbookReview, ['beta-bank']);
-  assert.equal(readBook(dir, 'beta-bank').items.length, 1, 'another institution: not dropped, returned for a look');
-  const out = execFileSync(process.execPath, [join(REPO, 'cli.mjs'), 'account', 'forget-person', '--account', 'beta-bank', '--by', 'Pat Example', '--reason', 'request', '--confirm', 'Beta Savings Bank', '--name', 'Jordan Sample'], { env: { ...process.env, OUTBOUND_DATA_DIR: dir }, encoding: 'utf8' });
+  assert.equal(readBook(dir, 'beta-bank').items.length, 1, 'another institution: never deleted, returned for a look');
+  const run = (d, account, extra) => execFileSync(process.execPath, [join(REPO, 'cli.mjs'), 'account', 'forget-person', '--account', account, '--by', 'Pat Example', '--reason', 'request', '--confirm', account === 'beta-bank' ? 'Beta Savings Bank' : CONFIRM, ...extra], { env: { ...process.env, OUTBOUND_DATA_DIR: d }, encoding: 'utf8' });
+  const out = run(dir, 'beta-bank', ['--name', 'Jordan Sample']);
   assert.equal(readBook(dir, 'beta-bank').items.length, 0, 'run from that account, it goes');
   assert.doesNotMatch(out, /Look at the contact book/);
   const dir2 = world('Robin Example');
   put(dir2, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: 'Jordan Sample', email: '' } }));
   put(dir2, 'contactbook/acme-bank.json', { accountId: ID, seat: null, nextId: 2, items: [raw(ID, 'Jordan Sample', { text: 'Old line.' })] });
-  const out2 = execFileSync(process.execPath, [join(REPO, 'cli.mjs'), 'account', 'forget-person', '--account', 'beta-bank', '--by', 'Pat Example', '--reason', 'request', '--confirm', 'Beta Savings Bank'], { env: { ...process.env, OUTBOUND_DATA_DIR: dir2 }, encoding: 'utf8' });
+  const out2 = run(dir2, 'beta-bank', []);
   assert.match(out2, /Look at the contact book of acme-bank: it is at another institution and holds entries with a matching name/);
   assert.equal(readBook(dir2, ID).items.length, 1);
+  // A different person who has the same first and last name and is current on another account at the bank: not deleted, returned for a look.
+  const d3 = world('Robin Example');
+  put(d3, 'accounts/acme-hold.json', account({ id: 'acme-hold', name: 'Acme Holding Co', aliases: [], institutionKey: 'fdic:99999', person: { name: 'Jordan Robin Sample', email: 'jrs@acmebank.test' } }));
+  put(d3, 'contactbook/acme-hold.json', { accountId: 'acme-hold', seat: { id: 'chief_financial_officer', ...(() => { const k = personKeys('acme-hold', 'Jordan Robin Sample'); return { person: k.person, personAlt: k.alt }; })(), setBy: 'Pat Example', setAt: NOW.toISOString() }, nextId: 3, items: [raw('acme-hold', 'Jordan Robin Sample', { id: 'i1', text: 'No sales to funds.' }), raw('acme-hold', 'Jordan Sample', { id: 'i2', text: 'From a former contact.' })] });
+  const r3 = forgetPerson({ dir: d3, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, name: 'Jordan Sample', rules, now: NOW });
+  const hold = readBook(d3, 'acme-hold');
+  assert.deepEqual(hold.items.map((i) => i.text), ['No sales to funds.'], 'the current person\'s entry stays, the former contact\'s goes');
+  assert.ok(hold.seat, 'and so does their seat');
+  assert.deepEqual(r3.contactbookReview, ['acme-hold']);
+  assert.equal(kf(d3, 'acme-hold').length, 1);
 });
 
-test('forgetting by address alone stops, changing nothing, when a book at the bank holds a former contact', () => {
-  const dir = world('Jordan Sample');
-  add(dir, { text: 'Jordan\'s line, in other words.'.replace('Jordan\'s ', 'The ') });
-  setAcct(dir, ID, (a) => { a.person.name = 'Robin Example'; a.person.email = 'robin@acmebank.test'; });
-  const before = JSON.stringify(readJson(join(dir, 'contactbook', `${ID}.json`)));
-  const acctBefore = JSON.stringify(readJson(join(dir, 'accounts', `${ID}.json`)));
-  assert.throws(() => forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, email: 'jordan@acmebank.test', rules, now: NOW }), /Give their name as well \(--name\).*Nothing was changed/);
-  assert.equal(JSON.stringify(readJson(join(dir, 'contactbook', `${ID}.json`))), before);
-  assert.equal(JSON.stringify(readJson(join(dir, 'accounts', `${ID}.json`))), acctBefore);
-  assert.equal(readJson(join(dir, 'suppression.json')).entries.length, 0);
-  forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, name: 'Jordan Sample', email: 'jordan@acmebank.test', rules, now: NOW });
-  assert.deepEqual(readBook(dir, ID).items, []);
-  // Nothing from a former contact, nothing to stop for.
+test('forgetting the account\'s current person empties that account\'s own book, whatever stamp the entries carry (a corrected spelling, a changed surname)', () => {
+  for (const [was, now] of [['Jordon Sample', 'Jordan Sample'], ['Jordan Sample', 'Jordan Sample-Example'], ['Jordan Sample', 'Jordan Example']]) {
+    const dir = world(was);
+    setSeat({ dir, id: ID, seat: 'chief_credit_officer', by: 'Pat Example', rules, now: NOW });
+    add(dir, { text: 'No sales to funds this year.' });
+    setAcct(dir, ID, (a) => { a.person.name = now; });
+    assert.equal(principalView({ dir, id: ID, rules, today: TODAY }).former.length, 1, 'read as from a previous contact (a known limit: a corrected name is a new person)');
+    forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, rules, now: NOW });
+    const b = readBook(dir, ID);
+    assert.deepEqual([b.seat, b.items.length], [null, 0], `${was} -> ${now}`);
+    assert.deepEqual(b.forgotten, ['2026-12-09']);
+  }
+});
+
+test('a person who is not the account\'s current one needs a name, always; by address alone nothing is changed, with or without a book', () => {
+  for (const withBook of [true, false]) {
+    const dir = world('Jordan Sample');
+    if (withBook) add(dir, { text: 'The first line.' });
+    setAcct(dir, ID, (a) => { a.person.name = 'Robin Example'; a.person.email = 'robin@acmebank.test'; });
+    const snap = () => JSON.stringify([readJson(join(dir, 'accounts', `${ID}.json`)), readJson(join(dir, 'suppression.json')), withBook ? readJson(join(dir, 'contactbook', `${ID}.json`)) : null]);
+    const before = snap();
+    assert.throws(() => forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, email: 'jordan@acmebank.test', rules, now: NOW }), /give their name as well \(--name\).*Nothing was changed/);
+    assert.equal(snap(), before);
+    forgetPerson({ dir, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, name: 'Jordan Sample', email: 'jordan@acmebank.test', rules, now: NOW });
+    if (withBook) assert.deepEqual(readBook(dir, ID).items, []);
+  }
+  // The account's own current person by address alone is the person on the account: allowed.
   const d2 = world('Jordan Sample');
   add(d2);
   assert.doesNotThrow(() => forgetPerson({ dir: d2, id: ID, by: 'Pat Example', reason: 'r', confirm: CONFIRM, email: 'jordan@acmebank.test', rules, now: NOW }));
+  assert.deepEqual(readBook(d2, ID).items, []);
 });
 
 // ---- 3. a person's name or words, in text and in a title --------------------------------------------------------------------------------
@@ -141,7 +165,7 @@ test('text may not name a person on file at the bank, put words on a named perso
   put(dir, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: 'Casey Demo', email: '' } }));
   const no = (text, re) => assert.throws(() => add(dir, { text }), re, text);
   no('Jordan Sample signs off on sales.', /contains "Jordan", the name of a person at this bank/);
-  no('the committee follows jordan.', /"jordan"/);
+  no('the committee follows Jordan.', /"Jordan"/);
   no('Robin from credit signs off.', /"Robin"/);
   no('Example is the vice president.', /"Example"/);
   no('Al signs off on sales.', /"Al", the name of a person/);
@@ -250,8 +274,8 @@ const MISSES = [
   ['His mom is in hospice', 'family'], ['His mum passed', 'family'], ['Lives off Elm Street', 'home'], ['Resides at 42 Elm', 'home'], ['Her kiddo started school', 'family'], ['Her ex is in the area', 'family'],
   ['She is caring for her mom', 'family'], ['He is in AA', 'health'], ['He is gay-friendly', 'orientation'], ['Kids: 2', 'family'], ['His wife\'s', 'family'], ['his wifes birthday', 'family'], ['Her daughters', 'family'], ['his sons', 'family'],
   ['cancer-survivor', 'health'], ['H.U.S.B.A.N.D', 'family'], ['h_u_s_b_a_n_d', 'family'], ['Her husband', 'family'],
-  ['He is in the hospital', 'health'], ['He attends the mosque', 'religion'], ['She is a Catholic', 'religion'], ['His son plays ball', 'family'], ['He votes for the other side', 'politics'], ['Is back from leave', 'health'], ['She has a date tonight', 'relationships'],
-  ['Goes to church on Sunday', 'religion'], ['He is a member of the club', 'membership'], ['Lives in Denver', 'home'],
+  ['He is in the hospital', 'health'], ['He attends the mosque', 'religion'], ['She is a Catholic', 'religion'], ['His son plays ball', 'family'], ['He votes for the other side', 'politics'],
+  ['Goes to church on Sunday', 'religion'], ['Lives in Denver', 'home'],
   ['The branch at 100 Main Street handles closings', 'address'], ['Loan 555-0100 paid off', 'phone'], ['Loan number 2024-55501-00199', 'phone'], ['Ticket 1234567890', 'phone'], ['Wire ref 0012345678901', 'phone'], ['committee meets in Suite 400, 1 Park Place', 'address'],
 ];
 const PASSES = [
@@ -270,7 +294,8 @@ test('personalCheck: the reason names the category and the one term, and says wh
   const a = personalCheck('The branch at 100 Main Street handles closings', rules);
   assert.match(a.reason, /A business address belongs on the account/);
   assert.match(personalCheck('Ticket 1234567890', rules).reason, /A phone number belongs on the account \(outbound account\); a loan, ticket or reference number does not belong in an item either/);
-  assert.match(personalCheck('He is in the hospital', rules).reason, /^It contains "hospital", a health term\./);
+  assert.match(personalCheck('He is in the hospital', rules).reason, /^It contains "in the hospital", which can be about a person \(health\) and is not stored yet\. If it is about a person, reword it.*If it is about the bank's business, say so by adding --not-personal\./);
+  assert.match(personalCheck('Her husband runs it', rules).reason, /^It contains "husband", a family term\..*Reword it\./);
   for (const t of ['Ее муж болен', 'Su esposa está enferma', 'Sa femme est malade']) assert.equal(personalCheck(t, rules).ok, true, `English only, and said so: ${t}`);
   assert.match(loadJson('contacts.json').knowledge._note, /English only/);
   assert.equal(addItem({ dir: world(), id: ID, kind: 'constraint', text: 'No​ sales to ＦＵＮＤＳ.', source: call(), by: 'Pat Example', rules, now: NOW }).item.text, 'No sales to FUNDS.', 'the normalised text is stored');

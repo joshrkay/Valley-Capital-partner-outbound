@@ -26,6 +26,7 @@ import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
 import { suppressedPerson, suppressedEmail, nameTokens, norm } from './guard.mjs';
 import { personalCheck, contactDetail, normaliseStored, namesProblem, titleProblem } from './contactcheck.mjs';
 import { hostBlocked } from './model.mjs';
+import { mentionsSuppressed, canonBank } from './sweep.mjs';
 
 const DAY = 86400000;
 const str = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -134,11 +135,14 @@ export function validateContactRules(c) {
       else if (!wordList(words)) e.push(`knowledge.refuse.${cat} must be a list of words or phrases`);
     }
   }
-  if (!isObj(k.refuseWithCue)) e.push('knowledge.refuseWithCue is required (the ambiguous words, refused only with a personal cue in the same sentence)');
-  else for (const [cat, words] of Object.entries(k.refuseWithCue)) {
-    if (!/^[a-z][a-z_]{1,30}$/.test(cat)) e.push(`knowledge.refuseWithCue.${cat} is not a category name (lowercase letters and underscores)`);
-    else if (!wordList(words)) e.push(`knowledge.refuseWithCue.${cat} must be a list of words or phrases`);
+  for (const tier of ['confirm', 'confirmWithCue']) {
+    if (!isObj(k[tier])) e.push(`knowledge.${tier} is required (${tier === 'confirm' ? 'wording that is risky whatever surrounds it: not stored unless a principal says it is not about a person' : 'ambiguous words, needing the same only when a personal cue is in the sentence'})`);
+    else for (const [cat, words] of Object.entries(k[tier])) {
+      if (!/^[a-z][a-z_]{1,30}$/.test(cat)) e.push(`knowledge.${tier}.${cat} is not a category name (lowercase letters and underscores)`);
+      else if (!wordList(words)) e.push(`knowledge.${tier}.${cat} must be a list of words or phrases`);
+    }
   }
+  if (!wordList(k.ordinaryPhrases)) e.push('knowledge.ordinaryPhrases must be a list of ordinary banking phrases ("surgery center", "credit union", ...)');
   return e;
 }
 // The rules the code uses, checked each time: an error in the rule file stops the action before anything is written.
@@ -159,10 +163,15 @@ export const seatLabel = (rules, id) => contactsOf(rules).seats?.find((s) => s.i
 
 // ---- The checks (src/contactcheck.mjs) ---------------------------------------------------------------------------------------------
 export { personalCheck, contactDetail, normalise } from './contactcheck.mjs';
-function refuseIfPersonal(rules, what, value) {
+// The check on one text. A refuse outcome always stops. A confirm outcome stops too, unless the principal has said it is not about a person
+// (notPersonal): then it is let through and noted in `overrides`. A proposal (lenient) is not stopped by a confirm outcome, because nobody has
+// confirmed it yet; the principal's confirmation runs the check again, and is stopped there.
+function checkPersonal(rules, what, value, { notPersonal = false, lenient = false, overrides }) {
   if (!str(value)) return;
   const r = personalCheck(value, rules);
-  if (!r.ok) throw new Error(`The ${what} was not stored. ${r.reason}`);
+  if (r.ok) return;
+  if (r.needsConfirmation && (lenient || notPersonal)) { if (!lenient) overrides.push({ what, category: r.category }); return; }
+  throw new Error(`The ${what} was not stored. ${r.reason}`);
 }
 // A principal's name: required, short, and no address or number in it (a name field is not a place for contact details).
 function byName(v, what) {
@@ -227,8 +236,8 @@ const isMine = (entry, keys) => !!keys && newForm(entry) && entry.person === key
 // A deletion request (src/forget.mjs): drop the seat and every item for which `match(entry)` is true, and (with dropUnstamped) every entry
 // that has no stamp of the current form, since it cannot be told apart. Keeps the counter and notes the date. Returns the same document if
 // nothing was removed.
-export function removePerson(doc, { match, dropUnstamped = false, today }) {
-  const hit = (e) => !!e && (match(e) || (dropUnstamped && !newForm(e)));
+export function removePerson(doc, { match, dropUnstamped = false, dropEarlier = false, dropAll = false, today }) {
+  const hit = (e) => !!e && (dropAll || match(e) || (dropUnstamped && !newForm(e)) || (dropEarlier && typeof e.person === 'string' && typeof e.personAlt !== 'string'));
   const items = (Array.isArray(doc.items) ? doc.items : []).filter((i) => !hit(i));
   const seatGone = !!doc.seat && hit(doc.seat);
   const removed = (Array.isArray(doc.items) ? doc.items.length : 0) - items.length + (seatGone ? 1 : 0);
@@ -240,6 +249,14 @@ export const stampMatches = (entry, accountId, name) => {
   const k = personKeys(accountId, name);
   return !!k && newForm(entry) && (entry.person === k.person || entry.personAlt === k.alt);
 };
+// How an entry matches a name in an account's book: 'strict' (all the name tokens), 'alt' (first and last only), or null.
+export const stampKind = (entry, accountId, name) => {
+  const k = personKeys(accountId, name);
+  if (!k || !newForm(entry)) return null;
+  return entry.person === k.person ? 'strict' : entry.personAlt === k.alt ? 'alt' : null;
+};
+// Does this entry carry the stamp of the account's CURRENT person?
+export const carriesCurrent = (entry, a) => isMine(entry, currentKeys(a));
 export const holdsFormerContact = (doc, a) => {
   const keys = currentKeys(a);
   return [doc.seat, ...(Array.isArray(doc.items) ? doc.items : [])].some((e) => !!e && !isMine(e, keys));
@@ -259,6 +276,8 @@ function nameContext(dir, a) {
   return {
     people: accounts.map((x) => nameTokens(x.person?.name)).filter((t) => t.length),
     words: new Set(accounts.flatMap((x) => institutionsOf(x)).flatMap((n) => norm(n).split(' ')).filter(Boolean)),
+    // every name the bank goes by, with its legal suffixes stripped too, and its key: what a suppression entry is hashed at
+    institutions: [...new Set(accounts.flatMap((x) => institutionsOf(x)).flatMap((n) => [n, canonBank(n)]).filter(Boolean))],
   };
 }
 
@@ -289,7 +308,7 @@ export function clearSeat({ dir, id, by, now = new Date() }) {
 
 // ---- Items -----------------------------------------------------------------------------------------------------------------------
 const hostIn = (host, list) => list.some((d) => d && (host === d || host.endsWith(`.${d}`)));
-function checkSource(src, kr, c, rules, today, status, a) {
+function checkSource(src, kr, c, rules, today, status, a, personal) {
   const s = isObj(src) ? src : {};
   const type = str(s.type);
   if (!SOURCE_TYPES.includes(type)) throw new Error(`The source needs a type: ${SOURCE_TYPES.join(' or ')}.`);
@@ -297,7 +316,7 @@ function checkSource(src, kr, c, rules, today, status, a) {
   if (type === 'public' && !PUBLIC_KINDS.has(kr.name)) throw new Error(`A ${kr.name} item cannot come from a public source. Only ${[...PUBLIC_KINDS].join(', ')} may.`);
   const quote = str(s.quote);
   if (quote.length > c.knowledge.maxTextChars) throw new Error(`The quote is ${quote.length} characters; the most is ${c.knowledge.maxTextChars}.`);
-  refuseIfPersonal(rules, 'quote', quote);
+  personal('quote', quote);
   if (type === 'interaction') {
     const on = str(s.on);
     if (!validDate(on)) throw new Error('When it was said is required, as a date (YYYY-MM-DD).');
@@ -333,15 +352,17 @@ function checkSource(src, kr, c, rules, today, status, a) {
 
 // Every check on an item's fields, shared by recording and confirming (a principal's edits are checked as a new item is). Returns what is
 // stored: the cleaned text, source and kind-specific fields, and the dates.
-function buildFields({ c, rules, dir, a, kr, text, source, status, given, today }) {
+function buildFields({ c, rules, dir, a, kr, text, source, status, given, today, notPersonal = false, lenient = false }) {
+  const overrides = [];
+  const personal = (what, value) => checkPersonal(rules, what, value, { notPersonal, lenient, overrides });
   const body = str(normaliseStored(text));
   if (!body) throw new Error('The text of the item is required (--text).');
   if (body.length > c.knowledge.maxTextChars) throw new Error(`The text is ${body.length} characters; the most is ${c.knowledge.maxTextChars}. Say it shorter.`);
-  refuseIfPersonal(rules, 'text', body);
+  personal('text', body);
   const ctx = nameContext(dir, a);
   const np = namesProblem(body, ctx, c.knowledge);
   if (np) throw new Error(`The text was not stored. ${np.reason}`);
-  const src = checkSource(source, kr, c, rules, today, status, a);
+  const src = checkSource(source, kr, c, rules, today, status, a, personal);
   const extra = {};
   const g = { seatRef: str(given.seatRef), title: str(given.title), who: str(given.who), byDate: str(given.byDate) };
   const carries = { other_decider_seat: ['seatRef', 'title'], commitment: ['who', 'byDate'], next_step: ['byDate'] }[kr.name] ?? [];
@@ -354,7 +375,7 @@ function buildFields({ c, rules, dir, a, kr, text, source, status, given, today 
     } else {
       const title = str(normaliseStored(g.title));
       if (title.length > c.knowledge.maxTitleChars) throw new Error(`The job title is ${title.length} characters; the most is ${c.knowledge.maxTitleChars}. A title, never a name.`);
-      refuseIfPersonal(rules, 'title', title);
+      personal('title', title);
       const tp = titleProblem(title, ctx, c.knowledge, c.seats);
       if (tp) throw new Error(`The title was not stored. ${tp.reason}`);
       extra.title = title;
@@ -374,8 +395,11 @@ function buildFields({ c, rules, dir, a, kr, text, source, status, given, today 
   }
   const expiresOn = DATED.has(kr.name) ? addDays(extra.byDate, kr.graceDays) : addDays(observedOn, kr.expiresAfterDays);
   if (expiresOn < today) throw new Error(`This would already have stopped counting (on ${expiresOn}), so there is nothing to record.`);
-  return { body, src, extra, observedOn, expiresOn };
+  return { body, src, extra, observedOn, expiresOn, overrides };
 }
+
+// What is kept when a principal said a text is not about a person: who, when, and the kind of wording it was. Never handed to a later step.
+const personalNote = (overrides, who, now) => (overrides.length ? { notPersonal: { by: who, at: now.toISOString(), about: [...new Set(overrides.map((o) => `${o.what}: ${o.category}`))] } } : {});
 
 // The same proposal, stored twice: the same (proposalId, index); a proposalId with no index and the same kind and text; a public page with
 // the same kind, address and quote. Whatever became of the first (a rejected proposal is not proposed again).
@@ -390,7 +414,7 @@ function duplicateOf(doc, kind, body, src) {
   });
 }
 
-export function addItem({ dir, id, kind, text, source, by, status = 'confirmed', proposedBy, seatRef, title, who, byDate, rules, now = new Date() }) {
+export function addItem({ dir, id, kind, text, source, by, status = 'confirmed', proposedBy, seatRef, title, who, byDate, notPersonal = false, rules, now = new Date() }) {
   const c = rulesOf(rules);
   const kr = kindRule(c, kind);
   if (!['confirmed', 'proposed'].includes(status)) throw new Error('An item is added as confirmed (by a principal) or proposed (to be confirmed by one).');
@@ -399,14 +423,14 @@ export function addItem({ dir, id, kind, text, source, by, status = 'confirmed',
   const a = loadAccount(dir, id);
   const keys = requirePerson(dir, a);
   const today = ymd(now);
-  const f = buildFields({ c, rules, dir, a, kr, text, source, status, given: { seatRef, title, who, byDate }, today });
+  const f = buildFields({ c, rules, dir, a, kr, text, source, status, given: { seatRef, title, who, byDate }, today, notPersonal: notPersonal === true && status === 'confirmed', lenient: status === 'proposed' });
   const doc = readBook(dir, id);
   const dup = duplicateOf(doc, kr.name, f.body, f.src);
   if (dup) throw new Error(`This is already stored as ${dup.id} (${dup.status}): the same ${f.src.type === 'public' ? 'page and quote' : `proposal${Number.isInteger(f.src.index) ? ` item ${f.src.index}` : ''}`}. It is not stored twice.`);
   const n = doc.nextId;
   const item = {
     id: `i${n}`, kind: kr.name, text: f.body, seat: isMine(doc.seat, keys) ? doc.seat.id : null, ...f.extra, source: f.src, observedOn: f.observedOn, expiresOn: f.expiresOn, ...stamp(keys), status,
-    ...(status === 'proposed' ? { proposedBy: proposer } : { confirmedBy: confirmer, confirmedAt: now.toISOString() }),
+    ...(status === 'proposed' ? { proposedBy: proposer } : { confirmedBy: confirmer, confirmedAt: now.toISOString(), ...personalNote(f.overrides, confirmer, now) }),
   };
   if (status === 'confirmed') settle(doc, item, kr, keys);
   doc.items.push(item);
@@ -434,7 +458,7 @@ const findItem = (doc, itemId) => {
 
 // Confirming a proposed item re-runs every check on it, with the principal's edits (text, title, seatRef, who, byDate, kind) applied, under
 // the rules as they are now. The source stays as it was said.
-export function confirmItem({ dir, id, item: itemId, by, edits, rules, now = new Date() }) {
+export function confirmItem({ dir, id, item: itemId, by, edits, notPersonal = false, rules, now = new Date() }) {
   const who = byName(by, 'A name for who confirmed it (--by)');
   const c = rulesOf(rules);
   const a = loadAccount(dir, id);
@@ -455,7 +479,7 @@ export function confirmItem({ dir, id, item: itemId, by, edits, rules, now = new
     who: 'who' in e ? e.who : keep ? it.who : undefined,
     byDate: 'byDate' in e ? e.byDate : keep ? it.byDate : undefined,
   };
-  const f = buildFields({ c, rules, dir, a, kr, text: 'text' in e ? e.text : it.text, source: it.source, status: 'proposed', given, today });
+  const f = buildFields({ c, rules, dir, a, kr, text: 'text' in e ? e.text : it.text, source: it.source, status: 'proposed', given, today, notPersonal: notPersonal === true });
   const changed = [];
   if (f.body !== it.text) changed.push('text');
   if (kr.name !== it.kind) changed.push('kind');
@@ -463,7 +487,7 @@ export function confirmItem({ dir, id, item: itemId, by, edits, rules, now = new
   for (const k of ['seatRef', 'title', 'who', 'byDate']) delete it[k];
   Object.assign(it, { kind: kr.name, text: f.body, ...f.extra, observedOn: f.observedOn, expiresOn: f.expiresOn, ...(changed.length ? { editedFields: changed } : {}) });
   settle(doc, it, kr, keys);
-  Object.assign(it, { status: 'confirmed', confirmedBy: who, confirmedAt: now.toISOString() });
+  Object.assign(it, { status: 'confirmed', confirmedBy: who, confirmedAt: now.toISOString(), ...personalNote(f.overrides, who, now) });
   saveBook(dir, doc);
   audit(dir, { type: 'contactbook_item_confirmed', accountId: id, itemId: it.id, kind: it.kind, by: who, ...(changed.length ? { edited: changed } : {}) });
   return { item: it, book: doc };
@@ -531,12 +555,15 @@ export function knownFor({ dir, id, today = ymd(new Date()), rules }) {
   const a = readJson(join(dir, 'accounts', `${safeId(id)}.json`), null);
   const out = [];
   let withheld = 0;
-  const keys = a ? currentOf(a, suppressionEntries(dir)) : null;
+  const entries = suppressionEntries(dir);
+  const keys = a ? currentOf(a, entries) : null;
   if (keys) {
     const ctx = nameContext(dir, a);
     for (const i of readBook(dir, id).items) {
       if (!isMine(i, keys) || itemState(i, today) !== 'confirmed' || c.knowledge.kinds[i.kind]?.enabled !== true) continue;
-      if (namesProblem(i.text, ctx, c.knowledge) || (i.title && (titleProblem(i.title, ctx, c.knowledge, c.seats)?.what === 'name'))) { withheld++; continue; }
+      // A person on file now, or a person who is suppressed (a forgotten person is no longer on file, but must never come back by name).
+      if (namesProblem(i.text, ctx, c.knowledge) || (i.title && (titleProblem(i.title, ctx, c.knowledge, c.seats)?.what === 'name'))
+        || mentionsSuppressed(entries, [i.text, i.title].filter(Boolean), ctx.institutions)) { withheld++; continue; }
       out.push({
         id: `contact:${i.id}`, kind: i.kind, text: i.text,
         ...(i.seatRef ? { seatRef: i.seatRef } : {}), ...(i.title ? { title: i.title } : {}), ...(i.who ? { who: i.who } : {}), ...(i.byDate ? { byDate: i.byDate } : {}),

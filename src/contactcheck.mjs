@@ -6,7 +6,7 @@
 //                      pinned on a named person, a long quotation
 //   titleProblem       a job title: a closed vocabulary, never a name
 //   redactPersonInBook the deletion request's own pass over a book (src/forget.mjs)
-import { nameTokens, nameWords } from './guard.mjs';
+import { nameTokens, nameWords, namePattern } from './guard.mjs';
 
 const str = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -77,13 +77,24 @@ const DETAIL_REASON = {
 };
 
 // ---- A person's life: the words -----------------------------------------------------------------------------------------------------
-// knowledge.refuse: whole words and phrases, refused wherever they are. knowledge.refuseWithCue: words that are also ordinary banking
-// language (hospital, church, member, son, back, date), refused only when the SAME SENTENCE has a personal cue (he, she, him, his, her,
-// hers) or opens with a bare verb with no subject ("Goes to temple", "Lives in ..."). A plural, "s" or "'s" after a word counts as it.
-const termRe = (t) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(normalise(t)).replace(/ /g, '\\s+')}(?:['’]?s|es)?(?![\\p{L}\\p{N}])`, 'iu');
+// Three outcomes, from three lists in contacts.json (knowledge):
+//   refuse          words and phrases about a person's life that no business use needs. Refused; no override.
+//   confirm         wording that is risky whatever surrounds it (surgery, mental health, treatment for, diagnosis, on leave for, had a baby, ...).
+//                   Not stored unless a principal says it is not about a person (notPersonal), which is recorded on the item.
+//   confirmWithCue  words that are usually business (hospital, church, funeral, rehab, child, son, daughter, mother, sick, ...). The same, but
+//                   only when the sentence has a personal cue: he, she, him, his, her, hers, they, them, their (personalCues), a title word
+//                   or "contact" (also personalCues), or when it opens with a bare verb with no subject (cueVerbs).
+// ordinaryPhrases ("surgery center", "credit union", "funeral home", "child care", "family office") are taken out of the text before any of the
+// lists is looked at. A plural, "s" or "'s" after a word counts as it; a term ending in * matches any ending ("bereav*").
+const termRe = (t) => {
+  const raw = normalise(t);
+  const star = raw.endsWith('*');
+  const body = escapeRe(star ? raw.slice(0, -1) : raw).replace(/ /g, '\\s+');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${body}${star ? '\\p{L}*' : "(?:['’]?s|es)?"}(?![\\p{L}\\p{N}])`, 'iu');
+};
 const splitRe = (t) => {   // one space inside a long word ("husb and")
   const w = normalise(t);
-  if (w.length < 6 || /\s/.test(w)) return [];
+  if (w.length < 6 || /\s/.test(w) || w.endsWith('*')) return [];
   return [...w].slice(1).map((_, i) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w.slice(0, i + 1))}\\s${escapeRe(w.slice(i + 1))}(?:['’]?s|es)?(?![\\p{L}\\p{N}])`, 'iu'));
 };
 const variants = (s) => {
@@ -93,43 +104,39 @@ const variants = (s) => {
 };
 const sentencesOf = (s) => s.split(/(?<=[.!?;:])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
 function hasCue(sentence, k) {
-  const cues = k.personalCues ?? [];
-  const words = sentence.toLowerCase().split(/[^\p{L}']+/u).filter(Boolean);
-  if (words.some((w) => cues.includes(w))) return true;
-  return (k.cueVerbs ?? []).includes(words[0]);
+  const cues = new Set((k.personalCues ?? []).map((w) => w.toLowerCase()));
+  const words = sentence.toLowerCase().split(/[^\p{L}']+/u).filter(Boolean).map((w) => w.replace(/['’]s$/, ''));
+  return words.some((w) => cues.has(w)) || (k.cueVerbs ?? []).includes(words[0]);
 }
+const termList = (v) => (Array.isArray(v) ? v : []).filter((t) => str(t));
+const tiers = (o) => Object.entries(o && typeof o === 'object' ? o : {}).map(([cat, terms]) => [cat, termList(terms)]);
 export function personalCheck(text, rules) {
   const s = normalise(text);
   const c = rules?.contacts && typeof rules.contacts === 'object' && !Array.isArray(rules.contacts) ? rules.contacts : rules;
   const d = contactDetail(s);
-  if (d) return { ok: false, category: d, reason: DETAIL_REASON[d] };
+  if (d) return { ok: false, tier: 'refuse', category: d, reason: DETAIL_REASON[d] };
   const k = c?.knowledge ?? {};
-  const found = (cat, m) => ({ ok: false, category: cat, match: m[0], reason: `It contains "${m[0]}", a ${cat} term. An item describes the seat, how the bank decides and the firm's own dealings, never a person's life.` });
-  const vs = variants(s);
-  const refuse = k.refuse ?? {};
-  for (const cat of Object.keys(refuse)) {
-    for (const term of Array.isArray(refuse[cat]) ? refuse[cat] : []) {
-      if (!str(term)) continue;
-      const res = [termRe(term), ...splitRe(term)];
-      for (const v of vs) for (const re of res) { const m = re.exec(v); if (m) return found(cat, m); }
-    }
+  const hit = (tier, cat, m) => ({ ok: false, tier, needsConfirmation: tier !== 'refuse', category: cat, match: m[0],
+    reason: tier === 'refuse'
+      ? `It contains "${m[0]}", a ${cat} term. An item describes the seat, how the bank decides and the firm's own dealings, never a person's life. Reword it.`
+      : `It contains "${m[0]}", which can be about a person (${cat}) and is not stored yet. If it is about a person, reword it: say what the bank does or decides, not who someone is. If it is about the bank's business, say so by adding --not-personal.` });
+  const plain = variants(s).map((v) => termList(k.ordinaryPhrases).reduce((t, ph) => t.replace(new RegExp(termRe(ph).source, 'giu'), ' '), v));
+  for (const [cat, terms] of tiers(k.refuse)) for (const term of terms) {
+    for (const v of plain) for (const re of [termRe(term), ...splitRe(term)]) { const m = re.exec(v); if (m) return hit('refuse', cat, m); }
   }
-  const cued = k.refuseWithCue ?? {};
-  for (const sentence of sentencesOf(s)) {
-    for (const v of variants(sentence)) {
-      if (!hasCue(v, k) && !hasCue(sentence, k)) continue;
-      for (const cat of Object.keys(cued)) for (const term of Array.isArray(cued[cat]) ? cued[cat] : []) {
-        if (!str(term)) continue;
-        const m = termRe(term).exec(v);
-        if (m) return found(cat, m);
-      }
-    }
+  for (const [cat, terms] of tiers(k.confirm)) for (const term of terms) {
+    const re = termRe(term);
+    for (const v of plain) { const m = re.exec(v); if (m) return hit('confirm', cat, m); }
+  }
+  for (const v of plain) for (const sentence of sentencesOf(v)) {
+    if (!hasCue(sentence, k)) continue;
+    for (const [cat, terms] of tiers(k.confirmWithCue)) for (const term of terms) { const m = termRe(term).exec(sentence); if (m) return hit('confirmWithCue', cat, m); }
   }
   return { ok: true };
 }
 
 // ---- A person's name, or their words -----------------------------------------------------------------------------------------------
-const SPEECH = 'said|says|told|thinks|wants|believes|mentioned|stated|asked|confirmed|explained|insisted|prefers|promised|agreed|suggested';
+const SPEECH = 'said|says|told|thinks|wants|believes|mentioned|stated|asked|confirmed|explained|insisted|prefers|promised|agreed|suggested'.split('|').map((v) => [...v].map((c) => `[${c}${c.toUpperCase()}]`).join('')).join('|');   // any case: "said", "SAID"
 const NOT_A_NAME = new Set(['we', 'they', 'he', 'she', 'it', 'i', 'you', 'the', 'this', 'that', 'our', 'their', 'management', 'committee', 'board', 'bank', 'staff', 'credit', 'lending', 'someone', 'everyone', 'nobody', 'who', 'which']);
 const foldText = (s) => foldMarks(normalise(s));
 // ctx: { people: [[token, ...], ...] (the people on file at this bank now), words: Set (the words of the bank's own names) }
@@ -138,8 +145,10 @@ export function namesProblem(text, ctx, k = {}) {
   for (const toks of ctx?.people ?? []) for (const t of toks) {
     const letters = [...t].length;
     if (letters < 2) continue;
-    const two = letters === 2 && /^[a-z]+$/.test(t);
-    const re = two ? new RegExp(`(?<![\\p{L}\\p{N}])${t[0].toUpperCase()}${t.slice(1)}(?![\\p{L}\\p{N}])`, 'u') : new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(t)}(?![\\p{L}\\p{N}])`, 'iu');
+    // A name on file counts when it is written as a name: capitalised, or in capitals. "Will Price" on file does not refuse "the bank
+    // will sell if the price is right"; "Will Price said no" and "WILL PRICE SAID NO" are still refused. (A token with no case, as in
+    // Chinese, matches as it is.)
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${letters === 2 && /^[a-z]+$/.test(t) ? namePattern(t, 'cap') : `(?:${namePattern(t, 'cap')}|${namePattern(t, 'upper')})`}(?![\\p{L}\\p{N}])`, 'u');
     const m = re.exec(f);
     if (m) return { what: 'name', word: m[0], reason: `It contains "${m[0]}", the name of a person at this bank. An item describes the seat, never the person: reword it ("the head of special assets", not a name).` };
   }
@@ -186,28 +195,34 @@ export function titleProblem(title, ctx, k, seats = []) {
 const SEP = '[\\s._\'’-]';
 const GAP = `(?:${SEP}{1,3}\\p{L}\\.?)?${SEP}{0,3}`;
 const SKIP = /^(id|kind|status|person|personAlt|accountId|channel|type|who|seat|seatRef|proposalId|supersededBy|index|nextId|forgotten)$|By$|At$|On$|Date$/;
-const foldChar = (c) => { const d = c.normalize('NFD').replace(/\p{M}/gu, ''); return d.length ? d[0] : c; };
+// One code point in, one code point out (an emoji is one code point, two UTF-16 units: it is never cut in half).
+const foldChar = (c) => Array.from(c.normalize('NFD').replace(/\p{M}/gu, ''))[0] ?? c;
 export function redactPersonInBook(doc, name, replacement, { tokens = false } = {}) {
   const toks = nameTokens(name);
   if (!toks.length) return doc;
   const first = toks[0];
   const last = toks.at(-1);
-  const E = (t) => escapeRe(t);
+  const E = (t) => namePattern(t, 'lower');   // letters with accents, and the letters of the fold table, are found as they are written
   const B = (body) => `(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`;
   const src = [B(toks.map(E).join(GAP))];
   if (toks.length >= 2) {
     src.push(B(`${E(last)},?\\s+${toks.slice(0, -1).map(E).join(GAP)}`));
     if (/^\p{L}/u.test(first)) src.push(B(`${E([...first][0])}\\.?${SEP}{0,2}${E(last)}`));
     src.push(B(`${E(first)}[._]?${E([...last][0])}\\.?`));   // "jordans", "jordan.s"
+    if (tokens) src.push(B(`${E(first)}${SEP}{1,2}${E([...last][0])}\\.?`));   // "Jordan S.", at the bank
   }
   const full = src.map((x) => new RegExp(x, 'giu'));
-  const one = tokens ? toks.filter((t) => [...t].length >= 3).map((t) => new RegExp(B(`(?:${E(t[0].toUpperCase() + t.slice(1))}|${E(t.toUpperCase())})`), 'gu')) : [];
+  const one = tokens ? toks.filter((t) => [...t].length >= 3).map((t) => new RegExp(B(`(?:${namePattern(t, 'cap')}|${namePattern(t, 'upper')})`), 'gu')) : [];
+  // At the bank, also the capital initials written alone: "J.S.", "J. S.", "JS".
+  const i1 = [...first][0].toUpperCase();
+  const i2 = [...last][0].toUpperCase();
+  if (tokens && toks.length >= 2 && /^[A-Z]$/.test(i1) && /^[A-Z]$/.test(i2)) one.push(new RegExp(B(`${i1}\\.?\\s?${i2}\\.?`), 'gu'));
   const cleanText = (v) => {
     const base = v.normalize('NFC');
-    const folded = [...base].map(foldChar).join('');
-    if (folded.length !== base.length) return v;
+    const folded = Array.from(base, foldChar).join('');
+    const hay = folded.length === base.length ? folded : base;   // never give the text back untouched: if the fold changed its length, look in the text as written
     const ranges = [];
-    for (const re of [...full, ...one]) for (const m of folded.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
+    for (const re of [...full, ...one]) for (const m of hay.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
     if (!ranges.length) return v;
     ranges.sort((p, q) => p[0] - q[0]);
     const merged = [];

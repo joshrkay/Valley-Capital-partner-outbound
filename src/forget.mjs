@@ -46,7 +46,7 @@ import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
-import { removePerson, stampMatches, holdsFormerContact } from './contactbook.mjs';
+import { removePerson, stampKind, carriesCurrent } from './contactbook.mjs';
 import { redactPersonInBook } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
@@ -171,12 +171,9 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const sameInst = (a) => a.id === id || (!!acct.institutionKey && a.institutionKey === acct.institutionKey) || [a.name, ...(a.aliases ?? [])].some((n) => instSet.has(norm(n)));
   const isPersonOf = (a) => { const p = a.person ?? {}; return (!!target.email && lower(p.email) === target.email) || (!!target.name && normName(p.name) === normName(target.name) && sameInst(a)); };
-  // Forgetting someone by address alone, when a contact book at this bank holds entries of a former contact: the address cannot tell whose
-  // entries those are, and a book must never be skipped silently. Nothing has been changed yet.
-  if (!target.name) {
-    const heldFormer = accounts.filter((a) => sameInst(a)).filter((a) => { const doc = readJson(join(dir, 'contactbook', `${a.id}.json`), null); return doc && typeof doc === 'object' && holdsFormerContact(doc, a); });
-    if (heldFormer.length) throw new Error(`A contact book at this bank (account ${heldFormer.map((a) => a.id).join(', ')}) holds a seat or items from a person who is not on the account now, and an address alone cannot tell whose. Give their name as well (--name) and run it again. Nothing was changed.`);
-  }
+  // Someone who is not the person on this account now is found in the contact books by their NAME (the stamps are hashes of it), so an
+  // address alone cannot do it, whether or not a book exists: stop before anything is changed.
+  if (!target.name && explicit && !isCurrent) throw new Error('To forget someone who is not the person on this account now, give their name as well (--name). The contact books are found by name, and an address alone would leave them. Nothing was changed.');
   // How hard to look in a store of one account: its own file, drafts and calls (weak); its institution (strong); elsewhere (contact).
   const level = (aid, own = false) => (aid === id && own ? 'weak' : !byId.has(aid) ? 'strong' : sameInst(byId.get(aid)) ? 'strong' : 'contact');
   const counts = { accounts: 0, research: 0, facts: 0, briefs: 0, drafts: 0, calls: 0, pilot: 0, touches: 0, outcomes: 0, suppression: 0, contacts: 0, routes: 0, network: 0 };
@@ -345,12 +342,17 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   if (sweepsChanged) counts.sweeps = sweepsChanged;
 
   // The contact book (src/contactbook.mjs): the seat and every item carries keys for the person it came from (their name tokens and the
-  // book's account id). In every book at their bank, and in a book of an account that holds them now, an entry goes if its key equals the
-  // target's, or if its first-and-last-name key does (loose: it errs toward removing); in the book of the account that holds them now, so
-  // does an entry with no stamp (it cannot be told apart). A book at ANOTHER institution is not touched, because the same name may be
-  // someone else: it is returned in the result for a principal to look at. Then every book is redacted for the name (the full name in either
-  // order, an initial and the surname, a handle; in a book at their bank also each name token on its own). The document stays, with its
-  // id counter and the date of the removal.
+  // book's account id). Every book is walked.
+  //   - The book of the account this is run for, when the forgotten person is the account's CURRENT person: emptied (the seat and every item,
+  //     whatever stamp it carries: a corrected spelling or a changed surname leaves earlier items under another stamp).
+  //   - At their bank (the same institution, an account that holds them now, or an account that no longer exists): an entry goes if its key
+  //     equals the target's; or, when only first-and-last-name equals, unless it carries the stamp of that account's CURRENT person (another
+  //     person with the same first and last name: not deleted, returned for a look); an entry with a stamp of an earlier form goes; in the
+  //     book of the account it is run for, or of an account that holds them now, so does an entry with no stamp.
+  //   - At ANOTHER institution: nothing is deleted (the same name may be someone else); a book that holds a matching stamp is returned in the
+  //     result for a principal to look at.
+  //   Then every book is redacted for the name (the full name in either order, an initial and the surname, a handle; at their bank also each
+  //   name token on its own and the capital initials). The document stays, with its id counter and the date of the removal.
   let booksChanged = 0;
   const review = [];
   for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
@@ -361,10 +363,21 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const owner = byId.get(aid);
     const them = !!owner && isPersonOf(owner);
     const atBank = aid === id || !owner || sameInst(owner) || them;
-    const match = (e) => (target.name && stampMatches(e, aid, target.name)) || (them && stampMatches(e, aid, owner.person?.name));
+    const entries = [doc.seat, ...(Array.isArray(doc.items) ? doc.items : [])].filter(Boolean);
+    const kindOf = (e) => (target.name ? stampKind(e, aid, target.name) : null) ?? (them && owner.person?.name ? stampKind(e, aid, owner.person.name) : null);
+    let look = false;
     let next = doc;
-    if (atBank) next = removePerson(doc, { match, dropUnstamped: aid === id || them, today: ymd(at) }).doc;
-    else if ([doc.seat, ...(Array.isArray(doc.items) ? doc.items : [])].some((e) => e && match(e))) review.push(aid);
+    if (aid === id && isCurrent) next = removePerson(doc, { dropAll: true, today: ymd(at) }).doc;
+    else if (atBank) {
+      const match = (e) => {
+        const kind = kindOf(e);
+        if (kind === 'strict') return true;
+        if (kind === 'alt') { if (!them && owner && carriesCurrent(e, owner)) { look = true; return false; } return true; }
+        return false;
+      };
+      next = removePerson(doc, { match, dropUnstamped: aid === id || them, dropEarlier: true, today: ymd(at) }).doc;
+    } else look = entries.some((e) => kindOf(e));
+    if (look) review.push(aid);
     next = scrub(next, m, level(aid, true));
     if (target.name) next = redactPersonInBook(next, target.name, REDACTED, { tokens: atBank });
     if (!same(doc, next)) { writeJson(p, next); booksChanged++; }

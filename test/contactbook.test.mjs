@@ -92,7 +92,7 @@ test('the personal-life check refuses a note about a person\'s life, an address 
   assert.equal(personalCheck('lives on Maple Street', rules).category, 'home');
   assert.equal(personalCheck('He is out for surgery next week', rules).category, 'health');
   assert.equal(personalCheck('attends church on Sundays', rules).category, 'religion');
-  assert.equal(personalCheck('voted for the Republican candidate', rules).category, 'politics');
+  assert.equal(personalCheck('He voted for the Republican candidate', rules).category, 'politics');
   assert.equal(personalCheck('write to jordan@acmebank.test', rules).category, 'email');
   assert.equal(personalCheck('their office is at 100 Main Street', rules).category, 'address');
   for (const p of ['(555) 010-0199', '555-010-0199', '+1 555 010 0199', '5550100199', '555.0100']) assert.equal(personalCheck(`ring ${p} after five`, rules).category, 'phone', p);
