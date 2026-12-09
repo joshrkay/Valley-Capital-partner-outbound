@@ -587,7 +587,7 @@ async function main() {
   }
   if (cmd === 'account' && sub === 'forget-person') {   // a deletion request (PRD E7-S3); the output names no one
     const r = await forgetInFolder({ dir, id: need(flags, 'account'), by: need(flags, 'by'), reason: need(flags, 'reason'), confirm: opt(flags, 'confirm'), name: opt(flags, 'name'), email: opt(flags, 'email'), rules });
-    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.`);
+    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.${r.contactbookReview?.length ? `\nLook at the contact book of ${r.contactbookReview.join(", ")}: it is at another institution and holds entries with a matching name, which may be the same person. Nothing in it was changed. If it is them, run this deletion again from that account (outbound contactbook show --account ID).` : ""}`);
   }
 
   if (cmd === 'account' && sub === 'confirm-order') {   // next-five D-E3: once per order in force, before any touch is approved

@@ -173,11 +173,11 @@ test('personalCheck: every key under knowledge.refuse is used, and the lists cov
   assert.deepEqual(validateContactRules(extra.contacts), [], 'and the validator accepts it');
   assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse.hobbies = []; }).contacts).join('\n'), /refuse\.hobbies must be a list/);
   assert.match(validateContactRules(withContacts((c) => { c.knowledge.refuse['Bad Name'] = ['x']; }).contacts).join('\n'), /Bad Name/);
-  for (const [t, cat] of [['his son is at college', 'family'], ['their daughter', 'family'], ['his child', 'family'], ['the children', 'family'], ['their kids', 'family'], ['his mother died', 'family'], ['her father', 'family'], ['her parents', 'family'],
-    ['he passed away', 'family'], ['the funeral is Friday', 'family'], ['she is pregnant', 'family'], ['on maternity leave', 'family'], ['paternity leave', 'family'], ['their family', 'family'], ['their health', 'health'],
+  for (const [t, cat] of [['his son is at college', 'family'], ['her daughter', 'family'], ['his child', 'family'], ['the children', 'family'], ['their kids', 'family'], ['his mother died', 'family'], ['her father', 'family'], ['her parents', 'family'],
+    ['he passed away', 'family'], ['his funeral is Friday', 'family'], ['she is pregnant', 'family'], ['on maternity leave', 'family'], ['paternity leave', 'family'], ['their family', 'family'], ['their health', 'health'],
     ['his diagnosis', 'health'], ['he has diabetes', 'health'], ['recovering from cancer', 'health'], ['he is in rehab', 'health'], ['her medical leave', 'health'],
     ['he is a devout Catholic', 'religion'], ['a Muslim holiday', 'religion'], ['he is Jewish', 'religion'], ['their faith', 'religion'], ['he is gay', 'orientation'], ['sexual orientation', 'orientation'],
-    ['his ethnicity', 'ethnicity'], ['immigration status', 'immigration'], ['green card', 'immigration'], ['union membership', 'union'], ['a trade union member', 'union'], ['he is a Democrat', 'politics'],
+    ['his ethnicity', 'ethnicity'], ['immigration status', 'immigration'], ['green card', 'immigration'], ['he has a union membership', 'union'], ['a trade union member', 'union'], ['he is a Democrat', 'politics'],
     ['a friend of the president', 'relationships'], ['they are close friends', 'relationships']]) refused(t, cat);
   // The decision stands: a bare home, health or family in a business phrase passes; so does a parent bank and a credit union.
   for (const t of ['The home office reviews every sale.', 'The health of the portfolio.', 'A family office may buy the loans.', 'The parent bank decides.', 'The credit union buys pools.', 'The president has final say on any sale.']) passes(t);
@@ -205,14 +205,14 @@ test('a title may not be a person\'s name, and must contain a job word', () => {
   const t = (title) => add(dir, { kind: 'other_decider_seat', title, text: 'Also signs off on sales.' });
   for (const bad of ['Robin Lee', 'Lee, Robin', 'Robin Lee, head of loan review', 'Jordan Sample']) assert.throws(() => t(bad), /names a person/, bad);
   assert.throws(() => t('Robin Lee'), (e) => !/Robin|Lee/.test(e.message), 'the refusal does not repeat the name');
-  assert.throws(() => t('Maple Street Group'), /job word/);
+  assert.throws(() => t('Maple Street Group'), /not in the job-word lists/);
   assert.throws(() => t('Sam'), /job word/);
   assert.equal(t('Head of loan review').item.title, 'Head of loan review');
   assert.equal(t('Credit committee').item.title, 'Credit committee');
   assert.equal(t('Chief Lending Officer').item.title, 'Chief Lending Officer');
   // The same name at another bank is not this bank's person.
-  put(dir, 'accounts/other-bank.json', account({ id: 'other-bank', name: 'Other Sample Bank', institutionKey: 'fdic:11111', person: { name: 'Casey Rivers', title: 'x', email: '' } }));
-  assert.equal(t('Casey Rivers, President').item.title, 'Casey Rivers, President');
+  put(dir, 'accounts/other-bank.json', account({ id: 'other-bank', name: 'Other Sample Bank', aliases: [], institutionKey: 'fdic:11111', person: { name: 'Casey Rivers', title: 'x', email: '' } }));
+  assert.throws(() => t('Casey Rivers, President'), /"casey" is not in the job-word lists/, 'a name that is not on file is still not a job word');
 });
 
 // ---- 5. public sources ----------------------------------------------------------------------------------------------------------------

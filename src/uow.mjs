@@ -135,7 +135,7 @@ export const LOADS = Object.freeze({
   // book, because the bank roster lists the seats of all the accounts at one bank. No model-facing action (research, draft, approve, call
   // prep, call notes, the call desk, the sweep) loads contactbook/ (test/contactbook-handoff.test.mjs); a deletion request does.
   contactbook: ['accounts/', 'suppression.json', 'contactbook/'],
-  contactbookShow: ['accounts/', 'contactbook/'],
+  contactbookShow: ['accounts/', 'suppression.json', 'contactbook/'],   // suppression.json: a suppressed person's items are not shown as in use
   // The people directory (docs/people-directory.md, src/people.mjs): who the tool has already seen in each seat at a bank, built from the person
   // findings in the briefs and the person facts in the sweep. peopleBuild is what no other store's own hand-off test reserves: the accounts,
   // the suppression list, the bank list and the confirmed filers (hosts: the bank's own site, a filing under a confirmed filer), the aliases

@@ -6,22 +6,25 @@
 // What it may hold (docs/listening-sources.md B.6.5 items 2, 4, 6 and 8): the seat (the job at the bank), how the bank decides, and the
 // firm's own dealings with the bank. Never a person's life. So:
 //   - only an account that has a named person, who is not suppressed, can have a book (the seat is the job that person holds);
-//   - the seat and every item are stamped with a KEY for that person (a hash of the normalised name and the institution, built as the
-//     suppression entries identify a person, src/guard.mjs personHashes; never the name). Only what carries the account's CURRENT person's
-//     key is used: a new person on the account inherits nothing, and a deletion request removes whatever carries the forgotten person's key
-//     in every book (src/forget.mjs), whether or not they are still the account's person. A document written before the stamp existed
-//     belongs to nobody current;
+//   - the seat and every item are stamped with KEYS for that person (hashes of the name tokens and the account id; never the name).
+//     Only what carries the account's CURRENT person's key (strictly) is used: a new person on the account inherits nothing. A deletion
+//     request removes whatever carries the forgotten person's key, or the same first and last name, in the books at their bank
+//     (src/forget.mjs), whether or not they are still the account's person. An entry with no stamp, or a stamp of an earlier form, belongs
+//     to nobody current;
 //   - the kinds are a closed set from contacts.json (knowledge.kinds); a kind that is not enabled is refused;
 //   - every item has a source (a call, meeting or email, or a public page with its quote), a date it was observed, and a date it stops counting;
-//   - the personal-life check refuses an email address, a phone number, a street address and the personal-life terms in contacts.json, and
-//     the refused text is not stored anywhere (the audit line holds ids and codes only). It runs again when a principal confirms an item.
+//   - the checks (src/contactcheck.mjs) refuse an email address, a phone number, a street address, the personal-life terms in contacts.json,
+//     a person's name and their words, and the refused text is not stored anywhere (the audit line holds ids and codes only). They run
+//     again when a principal confirms an item, and the names check runs again when an item is read (knownFor).
 // Expiry is computed when an item is read (itemState); nothing rewrites the document to expire one. knownFor() is the only reader later
 // phases use: it returns a small projection of the confirmed, unexpired, current items of enabled kinds. principalView() is the full reader
 // for a principal's screen.
 import { join } from 'node:path';
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
-import { suppressedPerson, suppressedEmail, personHashes, nameTokens, normName } from './guard.mjs';
+import { suppressedPerson, suppressedEmail, nameTokens, norm } from './guard.mjs';
+import { personalCheck, contactDetail, normaliseStored, namesProblem, titleProblem } from './contactcheck.mjs';
 import { hostBlocked } from './model.mjs';
 
 const DAY = 86400000;
@@ -51,15 +54,24 @@ export const bookPath = (dir, id) => join(dir, 'contactbook', `${safeId(id)}.jso
 export const contactbookLoads = (kind, id) => {
   safeId(id);
   if (!['write', 'show'].includes(kind)) throw new Error(`Unknown contact book action "${kind}".`);
-  return kind === 'show' ? ['accounts/', 'contactbook/'] : ['accounts/', 'suppression.json', `contactbook/${id}.json`];
+  return kind === 'show' ? ['accounts/', 'suppression.json', 'contactbook/'] : ['accounts/', 'suppression.json', `contactbook/${id}.json`];
 };
 
 // ---- The person key ----------------------------------------------------------------------------------------------------------------
-// A hash of the normalised name at the institution, as a suppression entry identifies a person. The institution is the account's key, or
-// its name when it has none. The name is never stored.
-export const instOf = (a) => str(a?.institutionKey) || str(a?.name);
-export const personKey = (name, inst) => (normName(name) && str(inst) ? personHashes(name, [inst])[0] ?? null : null);
-export const currentKey = (a) => personKey(a?.person?.name, instOf(a));
+// A hash of the person's name tokens (src/guard.mjs nameTokens: accents folded, initials and honorifics dropped, "Last, First" read as
+// "First Last") and the ACCOUNT ID, which never changes, so setting or changing the institution's key or name orphans nothing. Two keys:
+// `person` (all the tokens) decides who is CURRENT, and fails towards not inheriting; `personAlt` (first and last token only) lets a
+// deletion request find "Jordan A. Sample" and "Jordan Alex Sample" as "Jordan Sample", and fails towards removing. The name is never stored.
+const KH = (s) => `sha256:${createHash('sha256').update(`valley-outbound|contactbook|${s}`).digest('hex')}`;
+export function personKeys(accountId, name) {
+  const t = nameTokens(name);
+  if (!t.length) return null;
+  return { person: KH(`person|${accountId}|${t.join(' ')}`), alt: KH(`alt|${accountId}|${[t[0], t.at(-1)].sort().join(" ")}`) };
+}
+export const currentKeys = (a) => personKeys(a?.id, a?.person?.name);
+export const personKey = (name, accountId) => personKeys(accountId, name)?.person ?? null;   // the strict key of a name in one account's book
+const stamp = (keys) => ({ person: keys.person, personAlt: keys.alt });
+const newForm = (e) => typeof e?.person === 'string' && typeof e?.personAlt === 'string';   // an entry with no stamp, or a stamp of an earlier form, is nobody's
 
 // ---- The rules (contacts.json: seats, knowledge) ---------------------------------------------------------------------------------
 const contactsOf = (rules) => (isObj(rules?.contacts) ? rules.contacts : rules);
@@ -83,6 +95,12 @@ export function validateContactRules(c) {
   if (!Number.isInteger(k.maxTitleChars) || k.maxTitleChars < 5 || k.maxTitleChars > 200) e.push('knowledge.maxTitleChars must be a whole number from 5 to 200');
   if (!Number.isInteger(k.byDateHorizonDays) || k.byDateHorizonDays < 30 || k.byDateHorizonDays > 3650) e.push('knowledge.byDateHorizonDays must be a whole number of days from 30 to 3650');
   if (!wordList(k.titleWords)) e.push('knowledge.titleWords must be a list of job words (officer, manager, ...)');
+  if (!wordList(k.titleAreaWords)) e.push('knowledge.titleAreaWords must be a list of area words (credit, lending, assets, ...)');
+  if (!wordList(k.titleConnectives)) e.push('knowledge.titleConnectives must be a list of connecting words (of, and, the, ...)');
+  for (const f of ['titleWords', 'titleAreaWords', 'titleConnectives']) if (wordList(k[f]) && k[f].some((w) => /[^\p{L}\p{N}]/u.test(String(w)))) e.push(`knowledge.${f} must be single words, no spaces or punctuation`);
+  if (!Number.isInteger(k.quoteWordLimit) || k.quoteWordLimit < 3 || k.quoteWordLimit > 50) e.push('knowledge.quoteWordLimit must be a whole number from 3 to 50 (a quotation of that many words in an item is refused)');
+  if (!wordList(k.personalCues)) e.push('knowledge.personalCues must be a list of words (he, she, his, her, ...)');
+  if (!wordList(k.cueVerbs)) e.push('knowledge.cueVerbs must be a list of verbs (goes, votes, lives, ...)');
   if (!Array.isArray(k.publicSourceHosts) || !k.publicSourceHosts.length || k.publicSourceHosts.some((h) => !HOST.test(String(h)))) e.push('knowledge.publicSourceHosts must be a list of host names (fdic.gov), no scheme, path or wildcard');
   if (!isObj(k.kinds)) e.push('knowledge.kinds is required');
   else {
@@ -116,6 +134,11 @@ export function validateContactRules(c) {
       else if (!wordList(words)) e.push(`knowledge.refuse.${cat} must be a list of words or phrases`);
     }
   }
+  if (!isObj(k.refuseWithCue)) e.push('knowledge.refuseWithCue is required (the ambiguous words, refused only with a personal cue in the same sentence)');
+  else for (const [cat, words] of Object.entries(k.refuseWithCue)) {
+    if (!/^[a-z][a-z_]{1,30}$/.test(cat)) e.push(`knowledge.refuseWithCue.${cat} is not a category name (lowercase letters and underscores)`);
+    else if (!wordList(words)) e.push(`knowledge.refuseWithCue.${cat} must be a list of words or phrases`);
+  }
   return e;
 }
 // The rules the code uses, checked each time: an error in the rule file stops the action before anything is written.
@@ -134,81 +157,8 @@ function kindRule(c, kind) {
 }
 export const seatLabel = (rules, id) => contactsOf(rules).seats?.find((s) => s.id === id)?.label ?? id;
 
-// ---- The personal-life check -----------------------------------------------------------------------------------------------------
-// Refuses an email address, a phone number, a street address, and any whole word or phrase of any category in knowledge.refuse. The reason
-// names the category and never repeats more than the one matched word or phrase (nothing at all for an address or number). It is a floor.
-// The text is normalised first: compatibility forms (full-width letters, digits and at sign), invisible format characters (zero-width
-// space, soft hyphen) and the Cyrillic and Greek letters that look like Latin ones.
-const LOOKALIKE = { а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', х: 'x', у: 'y', і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ο: 'o', А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X' };
-const LOOKALIKE_RE = new RegExp(`[${Object.keys(LOOKALIKE).join('')}]`, 'g');
-export const normalise = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(LOOKALIKE_RE, (ch) => LOOKALIKE[ch]).replace(/\s+/g, ' ').trim();
-
-const EMAIL = /[^\s@<>()]+@[^\s@<>()]+/;                                                                      // also an address with no dot in the domain
-const EMAIL_SPELLED = /[\w.+-]+\s*[[({<]?\s*\bat\b\s*[\])}>]?\s*[\w-]+(?:\s*[[({<]?\s*\bdot\b\s*[\])}>]?\s*[\w-]+)+/i;   // jordan at acmebank dot test
-const DATE_FORMS = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g;
-const MONEY = /\$\s?[\d,.]+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g;
-const PHONE_RUN = /\+?\(?\d[\d\s().\/-]{4,}\d/g;                  // digits with any of the usual separators between them
-const SHORT_PHONE = /(?<![\d$,.-])\d{3}[\s.-]\d{4}(?!\d)/;          // 555 0100
-const YEAR = /^(?:19|20)\d\d$/;
-function hasPhone(s) {
-  const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
-  if (SHORT_PHONE.test(t)) return true;
-  for (const m of t.matchAll(PHONE_RUN)) {
-    const groups = m[0].split(/\D+/).filter(Boolean);
-    const digits = groups.join('').length;
-    if (digits < 10 || digits > 15) continue;
-    if (groups.length > 1 && groups.every((g) => YEAR.test(g))) continue;   // a list of years is not a number
-    return true;
-  }
-  return false;
-}
-// Street words. A word that is also everyday English (way, place, court, lane, drive, trail) counts only with capitalised words around it
-// ("42 Elm Way"), so "30 days on the way" and "12 loans in place" pass.
-const STREET_SURE = new Set(['street', 'st', 'avenue', 'ave', 'road', 'rd', 'boulevard', 'blvd', 'terrace', 'parkway', 'pkwy', 'highway', 'hwy', 'circle']);
-const STREET_PLAIN = new Set(['drive', 'dr', 'lane', 'ln', 'court', 'ct', 'way', 'place', 'pl', 'trail', 'trl', 'ter', 'cir', 'square', 'sq']);
-const STREET = new RegExp(`(?<![\\d$,.])\\d{1,6}\\s+((?:[A-Za-z0-9.'-]+\\s+){1,4}?)(${[...STREET_SURE, ...STREET_PLAIN].join('|')})\\b\\.?`, 'gi');
-const PO_BOX = /\b(?:P\.?\s?O\.?|Post\s+Office)\s*Box\s*#?\d+/i;
-function hasAddress(s) {
-  if (PO_BOX.test(s)) return true;
-  for (const m of s.matchAll(STREET)) {
-    const suffix = m[2].toLowerCase();
-    if (STREET_SURE.has(suffix)) return true;
-    if (/^[A-Z]/.test(m[2]) && m[1].trim().split(/\s+/).every((w) => /^[A-Z0-9]/.test(w))) return true;
-  }
-  return false;
-}
-// What a name field (--by) may not hold: an address, a number or a street.
-export function contactDetail(text) {
-  const s = normalise(text);
-  if (EMAIL.test(s) || EMAIL_SPELLED.test(s)) return 'email';
-  if (hasPhone(s)) return 'phone';
-  if (hasAddress(s)) return 'address';
-  return null;
-}
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const termRe = (t) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(normalise(t)).replace(/ /g, '\\s+')}(?![\\p{L}\\p{N}])`, 'iu');
-const DETAIL_REASON = {
-  email: 'It contains an email address. No address is stored in the contact book.',
-  phone: 'It contains a phone number. No number is stored in the contact book.',
-  address: 'It contains a street address. The contact book holds the seat and the firm\'s dealings, not where anyone is.',
-};
-export function personalCheck(text, rules) {
-  const s = normalise(text);
-  const c = contactsOf(rules);
-  const d = contactDetail(s);
-  if (d) return { ok: false, category: d, reason: DETAIL_REASON[d] };
-  const refuse = c?.knowledge?.refuse ?? {};
-  const joined = s.replace(/(?<=\p{L})[-._*·•](?=\p{L})/gu, '');   // "husb-and", "w.i.f.e": the same text with the marks inside words taken out
-  for (const cat of Object.keys(refuse)) {
-    for (const term of Array.isArray(refuse[cat]) ? refuse[cat] : []) {
-      if (!str(term)) continue;
-      const re = termRe(term);
-      const m = re.exec(s) ?? re.exec(joined);
-      if (m) return { ok: false, category: cat, match: m[0], reason: `It contains "${m[0]}", a ${cat} term. An item describes the seat, how the bank decides and the firm's own dealings, never a person's life.` };
-    }
-  }
-  return { ok: true };
-}
+// ---- The checks (src/contactcheck.mjs) ---------------------------------------------------------------------------------------------
+export { personalCheck, contactDetail, normalise } from './contactcheck.mjs';
 function refuseIfPersonal(rules, what, value) {
   if (!str(value)) return;
   const r = personalCheck(value, rules);
@@ -244,7 +194,7 @@ export function readBook(dir, id) {
   if (f.length) out.forgotten = f; else delete out.forgotten;
   return out;
 }
-const saveBook = (dir, doc) => writeJson(bookPath(dir, doc.accountId), doc);
+const saveBook = (dir, doc) => writeJson(bookPath(dir, doc.accountId), { ...doc, nextId: bookNextId(doc) });   // the counter never goes back
 const loadAccount = (dir, id) => {
   safeId(id);
   const a = readJson(join(dir, 'accounts', `${id}.json`), null);
@@ -252,28 +202,64 @@ const loadAccount = (dir, id) => {
   return a;
 };
 const institutionsOf = (a) => [a.name, ...(a.aliases ?? []), a.institutionKey].filter(Boolean);
+const suppressionEntries = (dir) => readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? [];
+const suppressionOf = (entries, a) => {
+  const name = String(a?.person?.name ?? '').trim();
+  return (name ? suppressedPerson(entries, name, institutionsOf(a)) : null) ?? (a?.person?.email ? suppressedEmail(entries, a.person.email) : null);
+};
+// The account's current person's keys, or null when there is no person, no key can be made, or they are suppressed: nothing is current.
+const currentOf = (a, entries) => (suppressionOf(entries, a) ? null : currentKeys(a));
 // The account must have a named person who is not suppressed: the seat is the job that person holds, and a forgotten or opted-out
-// person's book cannot be started again. Returns the person's key, which stamps whatever is recorded.
+// person's book cannot be started again. Returns the person's keys, which stamp whatever is recorded (never a null stamp).
 function requirePerson(dir, a) {
   const name = String(a.person?.name ?? '').trim();
   if (!name) throw new Error(`${a.name} has no named person, so there is no seat to record anything about. Name one first (outbound account set-person).`);
-  const entries = readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? [];
-  const sup = suppressedPerson(entries, name, institutionsOf(a)) ?? (a.person?.email ? suppressedEmail(entries, a.person.email) : null);
+  const sup = suppressionOf(suppressionEntries(dir), a);
   if (sup) throw new Error(`The person on ${a.name} is suppressed (${sup.reason ?? 'suppressed'}). Nothing is recorded about them.`);
-  return currentKey(a);
+  const keys = currentKeys(a);
+  if (!keys) throw new Error(`The name on ${a.name} has no letters or digits to make a key from, so nothing can be recorded about the person. Write their name out (outbound account set-person).`);
+  return keys;
 }
-const isMine = (entry, key) => !!key && !!entry && typeof entry.person === 'string' && entry.person === key;   // unstamped, or stamped with another person: not current
+// Strict: the entry carries the current person's own stamp (all the name tokens, this account). Anything else, including an entry with no
+// stamp or one of an earlier form, is not current, so a doubt fails towards not inheriting.
+const isMine = (entry, keys) => !!keys && newForm(entry) && entry.person === keys.person;
 
-// A deletion request (src/forget.mjs): drop the seat and every item stamped with one of these keys (and, when the book's own account holds
-// the person, whatever has no stamp, since it cannot be told apart), keep the counter, note the date. Returns the same document if nothing
-// was removed.
-export function removePerson(doc, keys, { dropUnstamped = false, today } = {}) {
-  const hit = (e) => !!e && ((typeof e.person === 'string' && keys.has(e.person)) || (dropUnstamped && typeof e.person !== 'string'));
+// A deletion request (src/forget.mjs): drop the seat and every item for which `match(entry)` is true, and (with dropUnstamped) every entry
+// that has no stamp of the current form, since it cannot be told apart. Keeps the counter and notes the date. Returns the same document if
+// nothing was removed.
+export function removePerson(doc, { match, dropUnstamped = false, today }) {
+  const hit = (e) => !!e && (match(e) || (dropUnstamped && !newForm(e)));
   const items = (Array.isArray(doc.items) ? doc.items : []).filter((i) => !hit(i));
   const seatGone = !!doc.seat && hit(doc.seat);
   const removed = (Array.isArray(doc.items) ? doc.items.length : 0) - items.length + (seatGone ? 1 : 0);
   if (!removed) return { doc, removed: 0 };
   return { doc: { ...doc, seat: seatGone ? null : doc.seat, items, nextId: bookNextId(doc), forgotten: [...new Set([...forgottenDates(doc), today])] }, removed };
+}
+// Does this entry carry the keys of a person with this name, in this account's book? Loose: all the tokens, or first and last only.
+export const stampMatches = (entry, accountId, name) => {
+  const k = personKeys(accountId, name);
+  return !!k && newForm(entry) && (entry.person === k.person || entry.personAlt === k.alt);
+};
+export const holdsFormerContact = (doc, a) => {
+  const keys = currentKeys(a);
+  return [doc.seat, ...(Array.isArray(doc.items) ? doc.items : [])].some((e) => !!e && !isMine(e, keys));
+};
+
+// The people on file at the account's bank (its own and every account of the same institution), as name tokens, and the words of the
+// bank's own names: what a text may not name, and what is not a person when a word is capitalised.
+export function bankAccounts(dir, a) {
+  const mine = new Set(institutionsOf(a).map(norm).filter(Boolean));
+  const all = listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((x) => x && typeof x.id === 'string');
+  const same = all.filter((x) => x.id === a.id || (!!a.institutionKey && x.institutionKey === a.institutionKey) || institutionsOf(x).some((n) => mine.has(norm(n))));
+  if (!same.some((x) => x.id === a.id)) same.push(a);
+  return same;
+}
+function nameContext(dir, a) {
+  const accounts = bankAccounts(dir, a);
+  return {
+    people: accounts.map((x) => nameTokens(x.person?.name)).filter((t) => t.length),
+    words: new Set(accounts.flatMap((x) => institutionsOf(x)).flatMap((n) => norm(n).split(' ')).filter(Boolean)),
+  };
 }
 
 // ---- The seat --------------------------------------------------------------------------------------------------------------------
@@ -283,9 +269,9 @@ export function setSeat({ dir, id, seat, by, rules, now = new Date() }) {
   const s = c.seats.find((x) => x.id === str(seat));
   if (!s) throw new Error(`"${str(seat)}" is not a seat in contacts.json. Use ${c.seats.map((x) => x.id).join(', ')}.`);
   const a = loadAccount(dir, id);
-  const key = requirePerson(dir, a);
+  const keys = requirePerson(dir, a);
   const doc = readBook(dir, id);
-  doc.seat = { id: s.id, person: key, setBy: who, setAt: now.toISOString() };
+  doc.seat = { id: s.id, ...stamp(keys), setBy: who, setAt: now.toISOString() };
   saveBook(dir, doc);
   audit(dir, { type: 'contactbook_seat_set', accountId: id, by: who, seat: s.id });
   return doc;
@@ -344,30 +330,17 @@ function checkSource(src, kr, c, rules, today, status, a) {
   return { type, url, quote, retrievedAt };
 }
 
-// The people at the account's bank, as name tokens: a job title may not be one of them.
-function peopleAtBank(dir, a) {
-  const accounts = a.institutionKey
-    ? listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((x) => x && typeof x.id === 'string' && x.institutionKey === a.institutionKey)
-    : [];
-  if (!accounts.some((x) => x.id === a.id)) accounts.push(a);
-  return accounts.map((x) => nameTokens(x.person?.name)).filter((t) => t.length >= 2);
-}
-function checkTitle(title, c, rules, dir, a) {
-  if (title.length > c.knowledge.maxTitleChars) throw new Error(`The job title is ${title.length} characters; the most is ${c.knowledge.maxTitleChars}. A title, never a name.`);
-  refuseIfPersonal(rules, 'title', title);
-  const have = new Set(nameTokens(normalise(title)));
-  if (peopleAtBank(dir, a).some((t) => t.every((w) => have.has(w)))) throw new Error('The job title names a person at this bank. Give the job (Head of loan review), never a name.');
-  const words = [...c.knowledge.titleWords, ...c.seats.flatMap((s) => s.titleKeywords)];
-  if (!words.some((w) => termRe(w).test(normalise(title)))) throw new Error(`The job title needs a job word (${c.knowledge.titleWords.slice(0, 5).join(', ')}, ...; contacts.json knowledge.titleWords). A title, never a name.`);
-}
 
 // Every check on an item's fields, shared by recording and confirming (a principal's edits are checked as a new item is). Returns what is
 // stored: the cleaned text, source and kind-specific fields, and the dates.
 function buildFields({ c, rules, dir, a, kr, text, source, status, given, today }) {
-  const body = str(text);
+  const body = str(normaliseStored(text));
   if (!body) throw new Error('The text of the item is required (--text).');
   if (body.length > c.knowledge.maxTextChars) throw new Error(`The text is ${body.length} characters; the most is ${c.knowledge.maxTextChars}. Say it shorter.`);
   refuseIfPersonal(rules, 'text', body);
+  const ctx = nameContext(dir, a);
+  const np = namesProblem(body, ctx, c.knowledge);
+  if (np) throw new Error(`The text was not stored. ${np.reason}`);
   const src = checkSource(source, kr, c, rules, today, status, a);
   const extra = {};
   const g = { seatRef: str(given.seatRef), title: str(given.title), who: str(given.who), byDate: str(given.byDate) };
@@ -379,8 +352,12 @@ function buildFields({ c, rules, dir, a, kr, text, source, status, given, today 
       if (!c.seats.some((x) => x.id === g.seatRef)) throw new Error(`"${g.seatRef}" is not a seat in contacts.json. Use ${c.seats.map((x) => x.id).join(', ')}.`);
       extra.seatRef = g.seatRef;
     } else {
-      checkTitle(g.title, c, rules, dir, a);
-      extra.title = g.title;
+      const title = str(normaliseStored(g.title));
+      if (title.length > c.knowledge.maxTitleChars) throw new Error(`The job title is ${title.length} characters; the most is ${c.knowledge.maxTitleChars}. A title, never a name.`);
+      refuseIfPersonal(rules, 'title', title);
+      const tp = titleProblem(title, ctx, c.knowledge, c.seats);
+      if (tp) throw new Error(`The title was not stored. ${tp.reason}`);
+      extra.title = title;
     }
   }
   if (kr.name === 'commitment') {
@@ -400,6 +377,19 @@ function buildFields({ c, rules, dir, a, kr, text, source, status, given, today 
   return { body, src, extra, observedOn, expiresOn };
 }
 
+// The same proposal, stored twice: the same (proposalId, index); a proposalId with no index and the same kind and text; a public page with
+// the same kind, address and quote. Whatever became of the first (a rejected proposal is not proposed again).
+function duplicateOf(doc, kind, body, src) {
+  return doc.items.find((i) => {
+    const o = i.source ?? {};
+    if (src.proposalId && o.proposalId === src.proposalId) {
+      if (Number.isInteger(src.index) && Number.isInteger(o.index)) return o.index === src.index;
+      return i.kind === kind && i.text === body;
+    }
+    return src.type === 'public' && o.type === 'public' && i.kind === kind && o.url === src.url && o.quote === src.quote;
+  });
+}
+
 export function addItem({ dir, id, kind, text, source, by, status = 'confirmed', proposedBy, seatRef, title, who, byDate, rules, now = new Date() }) {
   const c = rulesOf(rules);
   const kr = kindRule(c, kind);
@@ -407,20 +397,18 @@ export function addItem({ dir, id, kind, text, source, by, status = 'confirmed',
   const confirmer = status === 'confirmed' ? byName(by, 'A name for who recorded it (--by)') : null;
   const proposer = status === 'proposed' ? proposerId(proposedBy) : null;
   const a = loadAccount(dir, id);
-  const key = requirePerson(dir, a);
+  const keys = requirePerson(dir, a);
   const today = ymd(now);
   const f = buildFields({ c, rules, dir, a, kr, text, source, status, given: { seatRef, title, who, byDate }, today });
   const doc = readBook(dir, id);
-  if (f.src.proposalId && Number.isInteger(f.src.index)) {
-    const dup = doc.items.find((i) => i.source?.proposalId === f.src.proposalId && i.source?.index === f.src.index);
-    if (dup) throw new Error(`Item ${f.src.index} of proposal ${f.src.proposalId} is already stored (${dup.id}, ${dup.status}).`);
-  }
+  const dup = duplicateOf(doc, kr.name, f.body, f.src);
+  if (dup) throw new Error(`This is already stored as ${dup.id} (${dup.status}): the same ${f.src.type === 'public' ? 'page and quote' : `proposal${Number.isInteger(f.src.index) ? ` item ${f.src.index}` : ''}`}. It is not stored twice.`);
   const n = doc.nextId;
   const item = {
-    id: `i${n}`, kind: kr.name, text: f.body, seat: isMine(doc.seat, key) ? doc.seat.id : null, ...f.extra, source: f.src, observedOn: f.observedOn, expiresOn: f.expiresOn, person: key, status,
+    id: `i${n}`, kind: kr.name, text: f.body, seat: isMine(doc.seat, keys) ? doc.seat.id : null, ...f.extra, source: f.src, observedOn: f.observedOn, expiresOn: f.expiresOn, ...stamp(keys), status,
     ...(status === 'proposed' ? { proposedBy: proposer } : { confirmedBy: confirmer, confirmedAt: now.toISOString() }),
   };
-  if (status === 'confirmed') settle(doc, item, kr, key);
+  if (status === 'confirmed') settle(doc, item, kr, keys);
   doc.items.push(item);
   doc.nextId = n + 1;
   saveBook(dir, doc);
@@ -431,9 +419,9 @@ export function addItem({ dir, id, kind, text, source, by, status = 'confirmed',
 // A single kind holds one confirmed item for the current person: confirming a newer one makes the earlier one superseded (kept, with who
 // replaced it). An item older than the one already confirmed is refused instead of being superseded the moment it is recorded. Items of a
 // former contact are not this person's and are left as they are.
-function settle(doc, item, kr, key) {
+function settle(doc, item, kr, keys) {
   if (!kr.single) return;
-  const live = doc.items.filter((i) => i.kind === item.kind && i.status === 'confirmed' && i.id !== item.id && isMine(i, key));
+  const live = doc.items.filter((i) => i.kind === item.kind && i.status === 'confirmed' && i.id !== item.id && isMine(i, keys));
   const newer = live.find((i) => i.observedOn > item.observedOn);
   if (newer) throw new Error(`A newer ${item.kind} item (${newer.id}, observed ${newer.observedOn}) is already confirmed, so this older one would be superseded at once. Record it only if it is newer.`);
   for (const i of live) { i.status = 'superseded'; i.supersededBy = item.id; }
@@ -453,8 +441,8 @@ export function confirmItem({ dir, id, item: itemId, by, edits, rules, now = new
   const doc = readBook(dir, id);
   const it = findItem(doc, itemId);
   if (it.status !== 'proposed') throw new Error(`Item ${it.id} is ${it.status}; only a proposed item can be confirmed.`);
-  const key = requirePerson(dir, a);
-  if (!isMine(it, key)) throw new Error(`Item ${it.id} came from dealings with a previous contact, so it cannot be confirmed for the person now on this account.`);
+  const keys = requirePerson(dir, a);
+  if (!isMine(it, keys)) throw new Error(`Item ${it.id} came from dealings with a previous contact, so it cannot be confirmed for the person now on this account.`);
   const today = ymd(now);
   if (it.expiresOn < today) throw new Error(`Item ${it.id} stopped counting on ${it.expiresOn}, so it cannot be confirmed.`);
   const e = isObj(edits) ? edits : {};
@@ -474,7 +462,7 @@ export function confirmItem({ dir, id, item: itemId, by, edits, rules, now = new
   for (const k of ['seatRef', 'title', 'who', 'byDate']) if ((f.extra[k] ?? undefined) !== (it[k] ?? undefined)) changed.push(k);
   for (const k of ['seatRef', 'title', 'who', 'byDate']) delete it[k];
   Object.assign(it, { kind: kr.name, text: f.body, ...f.extra, observedOn: f.observedOn, expiresOn: f.expiresOn, ...(changed.length ? { editedFields: changed } : {}) });
-  settle(doc, it, kr, key);
+  settle(doc, it, kr, keys);
   Object.assign(it, { status: 'confirmed', confirmedBy: who, confirmedAt: now.toISOString() });
   saveBook(dir, doc);
   audit(dir, { type: 'contactbook_item_confirmed', accountId: id, itemId: it.id, kind: it.kind, by: who, ...(changed.length ? { edited: changed } : {}) });
@@ -498,17 +486,20 @@ export function withdrawItem({ dir, id, item: itemId, by, now = new Date() }) {
   const it = findItem(doc, itemId);
   if (it.status !== 'confirmed') throw new Error(`Item ${it.id} is ${it.status}; only a confirmed item can be withdrawn.`);
   Object.assign(it, { status: 'withdrawn', withdrawnBy: who, withdrawnAt: now.toISOString() });
-  const key = currentKey(readJson(join(dir, 'accounts', `${safeId(id)}.json`), null));
+  const a = readJson(join(dir, 'accounts', `${safeId(id)}.json`), null);
+  const keys = a ? currentKeys(a) : null;
   const back = doc.items
-    .filter((i) => i.kind === it.kind && i.status === 'superseded' && i.id !== it.id && isMine(i, key) && String(i.expiresOn) >= ymd(now))
+    .filter((i) => i.kind === it.kind && i.status === 'superseded' && i.id !== it.id && isMine(i, keys) && String(i.expiresOn) >= ymd(now))
     .sort((p, q) => String(q.observedOn).localeCompare(String(p.observedOn)) || numOf(q.id) - numOf(p.id))[0];
-  if (back && isMine(it, key) && !doc.items.some((i) => i.kind === it.kind && i.status === 'confirmed' && isMine(i, key))) {
+  let restored = null;
+  if (back && isMine(it, keys) && !doc.items.some((i) => i.kind === it.kind && i.status === 'confirmed' && isMine(i, keys))) {
     back.status = 'confirmed';
     delete back.supersededBy;
     back.restoredAt = now.toISOString();
+    restored = back.id;
   }
   saveBook(dir, doc);
-  audit(dir, { type: 'contactbook_item_withdrawn', accountId: id, itemId: it.id, kind: it.kind, by: who, ...(back?.status === 'confirmed' && back.restoredAt ? { restored: back.id } : {}) });
+  audit(dir, { type: 'contactbook_item_withdrawn', accountId: id, itemId: it.id, kind: it.kind, by: who, ...(restored ? { restored } : {}) });
   return { item: it, book: doc };
 }
 // A commitment or next step that has been done is not open any more: knownFor leaves it out, a principal's view shows it.
@@ -519,7 +510,7 @@ export function closeItem({ dir, id, item: itemId, by, now = new Date() }) {
   const it = findItem(doc, itemId);
   if (!DATED.has(it.kind)) throw new Error(`Item ${it.id} is a ${it.kind}; only a commitment or a next step can be closed as done.`);
   if (it.status !== 'confirmed') throw new Error(`Item ${it.id} is ${it.status}; only a confirmed item can be closed as done.`);
-  if (!isMine(it, currentKey(a))) throw new Error(`Item ${it.id} came from dealings with a previous contact, so it cannot be closed.`);
+  if (!isMine(it, currentKeys(a))) throw new Error(`Item ${it.id} came from dealings with a previous contact, so it cannot be closed.`);
   Object.assign(it, { status: 'done', doneBy: who, doneOn: ymd(now) });
   saveBook(dir, doc);
   audit(dir, { type: 'contactbook_item_done', accountId: id, itemId: it.id, kind: it.kind, by: who });
@@ -530,21 +521,31 @@ export function closeItem({ dir, id, item: itemId, by, now = new Date() }) {
 // 'expired' is computed here, on read: a confirmed item stops counting the day after its expiresOn.
 export const itemState = (item, today = ymd(new Date())) => (item?.status === 'confirmed' && String(item.expiresOn) < today ? 'expired' : item?.status);
 
-// The only reader later phases use: the confirmed, unexpired items of one account that belong to its CURRENT person, of kinds that are
-// enabled in the rules now, still open (not done), as a small projection. The source (the quote is the person's own words; the address;
-// the channel), the principals' names and the person key are not in it. Ids look like the call inputs' ("contact:i3").
+// The only reader later phases use: the confirmed, unexpired, open items of one account that belong to its CURRENT person, of kinds that are
+// enabled in the rules now, as a small projection. Nothing is returned for an account whose person is suppressed. An item whose text or title
+// names a person on file at the bank NOW (a person can be put on file after an item was written), or puts words on one, is left out, and
+// counted in the array's `withheld` (not part of its JSON). The source (the quote is the person's own words; the address; the channel), the
+// principals' names and the person keys are not in it. Ids look like the call inputs' ("contact:i3").
 export function knownFor({ dir, id, today = ymd(new Date()), rules }) {
   const c = rulesOf(rules);
   const a = readJson(join(dir, 'accounts', `${safeId(id)}.json`), null);
-  const key = a ? currentKey(a) : null;
-  if (!key) return [];
-  return readBook(dir, id).items
-    .filter((i) => isMine(i, key) && itemState(i, today) === 'confirmed' && c.knowledge.kinds[i.kind]?.enabled === true)
-    .map((i) => ({
-      id: `contact:${i.id}`, kind: i.kind, text: i.text,
-      ...(i.seatRef ? { seatRef: i.seatRef } : {}), ...(i.title ? { title: i.title } : {}), ...(i.who ? { who: i.who } : {}), ...(i.byDate ? { byDate: i.byDate } : {}),
-      observedOn: i.observedOn, expiresOn: i.expiresOn,
-    }));
+  const out = [];
+  let withheld = 0;
+  const keys = a ? currentOf(a, suppressionEntries(dir)) : null;
+  if (keys) {
+    const ctx = nameContext(dir, a);
+    for (const i of readBook(dir, id).items) {
+      if (!isMine(i, keys) || itemState(i, today) !== 'confirmed' || c.knowledge.kinds[i.kind]?.enabled !== true) continue;
+      if (namesProblem(i.text, ctx, c.knowledge) || (i.title && (titleProblem(i.title, ctx, c.knowledge, c.seats)?.what === 'name'))) { withheld++; continue; }
+      out.push({
+        id: `contact:${i.id}`, kind: i.kind, text: i.text,
+        ...(i.seatRef ? { seatRef: i.seatRef } : {}), ...(i.title ? { title: i.title } : {}), ...(i.who ? { who: i.who } : {}), ...(i.byDate ? { byDate: i.byDate } : {}),
+        observedOn: i.observedOn, expiresOn: i.expiresOn,
+      });
+    }
+  }
+  Object.defineProperty(out, 'withheld', { value: withheld, enumerable: false });
+  return out;
 }
 // The enabled kinds with nothing confirmed, unexpired and open for the current person: what is still unknown about the seat.
 export function unknownKinds({ dir, id, today = ymd(new Date()), rules }) {
@@ -553,40 +554,45 @@ export function unknownKinds({ dir, id, today = ymd(new Date()), rules }) {
   return KINDS.filter((k) => c.knowledge.kinds[k].enabled && !have.has(k)).map((k) => ({ kind: k, label: c.knowledge.kinds[k].label }));
 }
 // The full reader, for a principal's screen: the seat and the items with their state, split into the current person's and a former
-// contact's (kept for the record, never used), and the dates a deletion request removed something. Not for a model.
+// contact's (kept for the record, never used), whether the person is suppressed (then nothing is used), and the dates a deletion request
+// removed something. Not for a model.
 export function principalView({ dir, id, rules, today = ymd(new Date()) }) {
-  rulesOf(rules);
+  const c = rulesOf(rules);
   const a = loadAccount(dir, id);
-  const key = currentKey(a);
+  const entries = suppressionEntries(dir);
+  const sup = suppressionOf(entries, a);
+  const keys = currentKeys(a);
+  const ctx = nameContext(dir, a);
   const doc = readBook(dir, id);
-  const withState = (i) => ({ ...structuredClone(i), state: itemState(i, today) });
+  const withState = (i) => ({ ...structuredClone(i), state: itemState(i, today), ...(namesProblem(i.text, ctx, c.knowledge) ? { names: true } : {}) });
   return {
-    seat: isMine(doc.seat, key) ? structuredClone(doc.seat) : null,
-    formerSeat: doc.seat && !isMine(doc.seat, key) ? { id: doc.seat.id } : null,
-    current: doc.items.filter((i) => isMine(i, key)).map(withState),
-    former: doc.items.filter((i) => !isMine(i, key)).map(withState),
+    suppressed: sup ? (sup.reason ?? 'suppressed') : null,
+    seat: isMine(doc.seat, keys) ? structuredClone(doc.seat) : null,
+    formerSeat: doc.seat && !isMine(doc.seat, keys) ? { id: doc.seat.id } : null,
+    current: doc.items.filter((i) => isMine(i, keys)).map(withState),
+    former: doc.items.filter((i) => !isMine(i, keys)).map(withState),
     forgotten: doc.forgotten ?? [],
   };
 }
 
 // The seats at the account's bank: each seat in the list (and any seat id that an account holds or an item names but the list no longer has,
 // marked) with the accounts that hold it, and the seats and titles that confirmed items name as taking part in the decision, where nobody
-// is named. Only a seat or item stamped with an account's CURRENT person counts. Account ids and institution names only: never a person's name.
+// is named. Only a seat or item stamped with an account's CURRENT person counts, and nothing counts for a suppressed person. Account ids and
+// institution names only: never a person's name.
 export function bankRoster({ dir, id, rules, today = ymd(new Date()) }) {
   const c = rulesOf(rules);
   const a = loadAccount(dir, id);
-  const accounts = a.institutionKey
-    ? listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((x) => x && typeof x.id === 'string' && x.institutionKey === a.institutionKey)
-    : [a];
+  const entries = suppressionEntries(dir);
+  const accounts = bankAccountsByKey(dir, a);
   const held = new Map();   // seat id -> [{ accountId, name }]
   const named = new Set();
   const titles = new Map();
   for (const x of accounts.sort((p, q) => p.id.localeCompare(q.id))) {
-    const key = currentKey(x);
+    const keys = currentOf(x, entries);
     const book = readBook(dir, x.id);
-    if (isMine(book.seat, key)) held.set(book.seat.id, [...(held.get(book.seat.id) ?? []), { accountId: x.id, name: x.name }]);
+    if (isMine(book.seat, keys)) held.set(book.seat.id, [...(held.get(book.seat.id) ?? []), { accountId: x.id, name: x.name }]);
     for (const i of book.items) {
-      if (i.kind !== 'other_decider_seat' || !isMine(i, key) || itemState(i, today) !== 'confirmed') continue;
+      if (i.kind !== 'other_decider_seat' || !isMine(i, keys) || itemState(i, today) !== 'confirmed') continue;
       if (i.seatRef) named.add(i.seatRef); else if (i.title) titles.set(i.title.toLowerCase(), i.title);
     }
   }
@@ -600,6 +606,10 @@ export function bankRoster({ dir, id, rules, today = ymd(new Date()) }) {
     titles: [...titles.values()].sort(),
   };
 }
+// The roster lists the accounts of the same institution key (or the account alone when it has none).
+const bankAccountsByKey = (dir, a) => (a.institutionKey
+  ? listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((x) => x && typeof x.id === 'string' && x.institutionKey === a.institutionKey)
+  : [a]);
 
 // ---- The view, for the command line ------------------------------------------------------------------------------------------------
 const sourceLine = (s) => (s.type === 'public'
@@ -610,6 +620,7 @@ export function renderContactBook({ dir, id, rules, today = ymd(new Date()) }) {
   const a = loadAccount(dir, id);
   const v = principalView({ dir, id, rules, today });
   const L = [`Contact book: ${a.name} (${id}). For principals only. Nothing here is sent, and no model reads it.`, ''];
+  if (v.suppressed) L.push(`The person on this account is suppressed (${v.suppressed}). Nothing below is used or handed to a later step.`);
   L.push(v.seat ? `Seat: ${seatLabel(c, v.seat.id)} (set by ${v.seat.setBy}, ${v.seat.setAt.slice(0, 10)}).` : 'Seat: not set. Set it with: outbound contactbook seat --account ' + id + ' --set SEAT --by NAME');
   if (v.formerSeat) L.push(`A seat (${seatLabel(c, v.formerSeat.id)}) was set for a previous contact. It is kept for the record and not used.`);
   if (v.forgotten.length) L.push(`A deletion request removed entries from this book on ${v.forgotten.join(', ')}.`);
@@ -617,7 +628,7 @@ export function renderContactBook({ dir, id, rules, today = ymd(new Date()) }) {
   const line = (i) => {
     const extra = [i.seatRef ? `seat ${seatLabel(c, i.seatRef)}` : '', i.title ? `title ${i.title}` : '', i.who ? `who ${i.who}` : '', i.byDate ? `by ${i.byDate}` : ''].filter(Boolean).join(', ');
     L.push(`  ${i.id} [${i.state}] ${i.text}${extra ? ` (${extra})` : ''}`);
-    L.push(`      from ${sourceLine(i.source)}; observed ${i.observedOn}; counts until ${i.expiresOn}${i.confirmedBy ? `; confirmed by ${i.confirmedBy}` : i.proposedBy ? `; proposed by ${i.proposedBy}, waiting for a principal` : ''}${i.supersededBy ? `; replaced by ${i.supersededBy}` : ''}${i.withdrawnBy ? `; withdrawn by ${i.withdrawnBy}` : ''}${i.rejectedBy ? `; rejected by ${i.rejectedBy}` : ''}${i.doneBy ? `; done ${i.doneOn}, by ${i.doneBy}` : ''}${i.editedFields ? `; edited when confirmed: ${i.editedFields.join(', ')}` : ''}`);
+    L.push(`      from ${sourceLine(i.source)}; observed ${i.observedOn}; counts until ${i.expiresOn}${i.confirmedBy ? `; confirmed by ${i.confirmedBy}` : i.proposedBy ? `; proposed by ${i.proposedBy}, waiting for a principal` : ''}${i.supersededBy ? `; replaced by ${i.supersededBy}` : ''}${i.withdrawnBy ? `; withdrawn by ${i.withdrawnBy}` : ''}${i.rejectedBy ? `; rejected by ${i.rejectedBy}` : ''}${i.doneBy ? `; done ${i.doneOn}, by ${i.doneBy}` : ''}${i.editedFields ? `; edited when confirmed: ${i.editedFields.join(', ')}` : ''}${i.names ? '; NOT handed to later steps: it names a person on file at this bank now (reword it: withdraw it and record it again)' : ''}`);
   };
   let any = false;
   for (const k of KINDS) {

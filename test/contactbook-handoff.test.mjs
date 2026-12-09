@@ -22,7 +22,7 @@ import { runCallPrep, callLoads } from '../src/calls.mjs';
 import { routesLoads } from '../src/routes.mjs';
 import { triageLoads } from '../src/triage.mjs';
 import { sweepLoads } from '../src/sweep.mjs';
-import { contactbookLoads, addItem, setSeat, knownFor, currentKey } from '../src/contactbook.mjs';
+import { contactbookLoads, addItem, setSeat, knownFor, currentKeys } from '../src/contactbook.mjs';
 
 const NOW = new Date('2026-11-14T15:00:00Z');
 const PATHS = ['contactbook/acme-bank.json', 'contactbook/acme-bank-sa.json', 'contactbook/x.json', 'contactbook/'];
@@ -60,7 +60,7 @@ test('the engine\'s own covers reads a bare "contactbook" (no slash) as the fold
 
 test('each of the book\'s own actions loads only what it uses: one account\'s book (and the accounts) for a change, every account and book to show the bank', () => {
   assert.deepEqual(contactbookLoads('write', ID), ['accounts/', 'suppression.json', `contactbook/${ID}.json`]);   // all the accounts: a job title may not be a name at this bank
-  assert.deepEqual(LOADS.contactbookShow, ['accounts/', 'contactbook/']);
+  assert.deepEqual(LOADS.contactbookShow, ['accounts/', 'suppression.json', 'contactbook/']);
   assert.deepEqual(LOADS.contactbook, ['accounts/', 'suppression.json', 'contactbook/']);
   for (const list of [contactbookLoads('write', ID), contactbookLoads('show', ID), LOADS.contactbook, LOADS.contactbookShow]) {
     for (const p of ['research/acme-bank.json', 'facts/acme-bank.json', 'briefs/acme-bank.md', 'drafts/acme-bank/1-email.json', 'calls/acme-bank/2026-11-17-notes.md', 'paper/fdic-99999.json', 'regulatory/fdic-99999.json', 'routes/acme-bank.json', 'touches.jsonl', 'outcomes.jsonl', 'senders.json', 'sweeps/fdic-99999.json'])
@@ -127,5 +127,5 @@ test('the one reader later phases use (knownFor) hands over a projection: never 
   const FIELDS = new Set(['id', 'kind', 'text', 'seatRef', 'title', 'who', 'byDate', 'observedOn', 'expiresOn']);
   for (const i of known) for (const k of Object.keys(i)) assert.ok(FIELDS.has(k), `the projection holds the field ${k}`);
   const out = JSON.stringify(known);
-  for (const leak of ['Quokka Principal', 'Thursday meeting', 'never sell', 'acmebank.test', 'zebra-team', 'Zebra Head', 'retrievedAt', 'channel', 'confirmedBy', 'sha256', currentKey(JSON.parse(readFileSync(join(dir, 'accounts', 'acme-bank.json'), 'utf8'))), 'Jordan', 'Sample', 'jordan@']) assert.ok(!out.includes(leak), `knownFor handed over "${leak}"`);
+  for (const leak of ['Quokka Principal', 'Thursday meeting', 'never sell', 'acmebank.test', 'zebra-team', 'Zebra Head', 'retrievedAt', 'channel', 'confirmedBy', 'sha256', currentKeys(JSON.parse(readFileSync(join(dir, 'accounts', 'acme-bank.json'), 'utf8'))).person, 'Jordan', 'Sample', 'jordan@']) assert.ok(!out.includes(leak), `knownFor handed over "${leak}"`);
 });

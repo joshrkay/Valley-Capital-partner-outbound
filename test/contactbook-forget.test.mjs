@@ -26,9 +26,14 @@ function seed() {
   const base = { kind: 'decision_process', source: call(), by: 'Pat Example', rules, now: NOW };
   addItem({ dir, id: 'acme-bank', ...base, text: 'The credit committee signs off on a sale.' });
   addItem({ dir, id: 'acme-bank', ...base, kind: 'constraint', text: 'Will not sell loans that are in workout.' });
-  addItem({ dir, id: 'acme-bank-sa', ...base, text: 'Special assets recommends; Jordan Sample signs off.' });
+  addItem({ dir, id: 'acme-bank-sa', ...base, text: 'Special assets recommends; the credit officer signs off.' });
   addItem({ dir, id: 'acme-bank-sa', ...base, kind: 'role', text: 'Runs the workout team.', source: { type: 'public', url: 'https://acmebank.test/team/jordan-sample', quote: 'Robin Lee, Head of Special Assets, reports to Jordan Sample', retrievedAt: '2026-12-01' } });
-  addItem({ dir, id: 'other-bank', ...base, text: 'Jordan Sample, the president, decides alone on any sale.' });
+  addItem({ dir, id: 'other-bank', ...base, text: 'The president decides alone on any sale.' });
+  // The names cannot be written into an item any more (the check refuses them), so a person's name is put into a book as it could be
+  // after the person was put on file later, or in a quote.
+  const edit = (id, f) => { const b = readJson(join(dir, 'contactbook', `${id}.json`)); f(b); put(dir, `contactbook/${id}.json`, b); };
+  edit('acme-bank-sa', (b) => { b.items[0].text = 'Special assets recommends; Jordan Sample signs off.'; });
+  edit('other-bank', (b) => { b.items[0].text = 'Jordan Sample, the president, decides alone on any sale.'; });
   return dir;
 }
 
@@ -41,7 +46,7 @@ test('forgetting a person empties the book of every account whose person they ar
   const before = readBook(dir, 'acme-bank');
   assert.equal(before.items.length, 2);
   const r = forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
-  assert.equal(r.counts.contactbook, 2, 'one book emptied, one redacted (the other bank\'s book is left alone)');
+  assert.equal(r.counts.contactbook, 3, 'one book emptied, two redacted (the other bank\'s book too: a full name is redacted in every book)');
   // Their own account: an empty record, no seat, no items, and when it happened.
   assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')), { accountId: 'acme-bank', seat: null, items: [], nextId: 3, forgotten: ['2026-12-09'] });
   assert.deepEqual(knownFor({ dir, id: 'acme-bank', today: '2026-12-09', rules }), []);
@@ -52,8 +57,9 @@ test('forgetting a person empties the book of every account whose person they ar
   assert.match(sa, /Robin Lee, Head of Special Assets, reports to \[removed\]/);
   assert.equal(readBook(dir, 'acme-bank-sa').items.length, 2, 'the items are kept, redacted');
   assert.equal(readBook(dir, 'acme-bank-sa').seat.id, 'special_assets');
-  // Another institution: a full name there may be someone else, as in the other stores, so a different bank's book is not rewritten.
-  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /Jordan Sample, the president, decides alone/);
+  // Another institution: the same name may be someone else, so nothing is DROPPED there (no stamp of theirs is removed), but their full name is redacted in the text, as in every book.
+  assert.match(JSON.stringify(readJson(join(dir, 'contactbook', 'other-bank.json'))), /\[removed\], the president, decides alone/);
+  assert.equal(readBook(dir, 'other-bank').items.length, 1);
 });
 
 test('the audit log holds counts only, and a second request leaves an emptied book alone', () => {
@@ -67,7 +73,7 @@ test('the audit log holds counts only, and a second request leaves an emptied bo
 test('through a unit of work with the deletion\'s own load list, the same result is written', async () => {
   const dir = seed();
   const r = await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: CONFIRM, rules, now: NOW });
-  assert.equal(r.counts.contactbook, 2);
+  assert.equal(r.counts.contactbook, 3);
   assert.deepEqual(readBook(dir, 'acme-bank').items, []);
   assert.deepEqual(readJson(join(dir, 'contactbook', 'acme-bank.json')).forgotten, ['2026-12-09']);
 });

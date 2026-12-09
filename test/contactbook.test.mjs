@@ -106,8 +106,11 @@ test('false positives: ordinary business words pass (the decision), whole words 
   ]) assert.deepEqual(personalCheck(t, rules), { ok: true }, t);
   assert.equal(personalCheck('HER HUSBAND called', rules).ok, false, 'case-insensitive');
   assert.deepEqual(personalCheck('a sicker market; the cancerous loans were sold; a husbandry loan', rules), { ok: true }, 'a whole word only: sicker, cancerous and husbandry are not sick, cancer or husband');
-  // The floor errs toward refusing: a business use of a listed word is refused, and a principal rewords it.
-  assert.equal(personalCheck('Hospital loans are not for sale.', rules).category, 'health');
+  // The two tiers: an ordinary banking word is refused only with a personal cue in the same sentence.
+  assert.deepEqual(personalCheck('Hospital loans are not for sale.', rules), { ok: true });
+  assert.equal(personalCheck('He is in the hospital.', rules).category, 'health');
+  // A word that is never ordinary banking language is refused wherever it is.
+  assert.equal(personalCheck('Cancer centers are not for sale.', rules).category, 'health');
   const other = clone(); other.knowledge.refuse.family = ['spouse'];
   assert.deepEqual(personalCheck('her husband', other), { ok: true }, 'the lists decide; the file is the rule');
 });
@@ -129,7 +132,8 @@ test('setSeat and clearSeat: only with a person, a seat from the list and a prin
   assert.throws(() => setSeat({ dir, id: ID, seat: 'janitor', by: 'Pat Example', rules, now: NOW }), /not a seat in contacts\.json/);
   const doc = setSeat({ dir, id: ID, seat: 'special_assets', by: 'Pat Example', rules, now: NOW });
   assert.match(doc.seat.person, /^sha256:[0-9a-f]{64}$/, 'the seat carries a key for the person, not the name');
-  assert.deepEqual({ ...doc.seat, person: undefined }, { id: 'special_assets', person: undefined, setBy: 'Pat Example', setAt: NOW.toISOString() });
+  assert.match(doc.seat.personAlt, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual({ ...doc.seat, person: undefined, personAlt: undefined }, { id: 'special_assets', person: undefined, personAlt: undefined, setBy: 'Pat Example', setAt: NOW.toISOString() });
   assert.deepEqual(readJson(join(dir, 'contactbook', `${ID}.json`)).seat, doc.seat);
   clearSeat({ dir, id: ID, by: 'Pat Example', now: NOW });
   assert.equal(readBook(dir, ID).seat, null);
@@ -145,8 +149,9 @@ test('addItem by hand: confirmed by the principal, with its seat, source, dates 
   setSeat({ dir, id: ID, seat: 'chief_credit_officer', by: 'Pat Example', rules, now: NOW });
   const { item } = add(dir);
   assert.match(item.person, /^sha256:[0-9a-f]{64}$/);
-  assert.deepEqual({ ...item, person: undefined }, {
-    person: undefined, id: 'i1', kind: 'decision_process', text: 'The credit committee meets on the second Tuesday and signs off on any sale.', seat: 'chief_credit_officer',
+  assert.match(item.personAlt, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual({ ...item, person: undefined, personAlt: undefined }, {
+    person: undefined, personAlt: undefined, id: 'i1', kind: 'decision_process', text: 'The credit committee meets on the second Tuesday and signs off on any sale.', seat: 'chief_credit_officer',
     source: { type: 'interaction', on: '2026-12-01', channel: 'call' }, observedOn: '2026-12-01', expiresOn: '2027-12-01', status: 'confirmed', confirmedBy: 'Pat Example', confirmedAt: NOW.toISOString(),
   });
   const ev = readJsonl(join(dir, 'audit.jsonl')).find((l) => l.type === 'contactbook_item_added');
@@ -337,7 +342,7 @@ test('the actions\' load lists: one account\'s own document, and a unit of work 
   put(dir, 'accounts/acme-bank-sa.json', account({ id: 'acme-bank-sa', institutionKey: 'fdic:99999' }));
   put(dir, 'contactbook/acme-bank-sa.json', { accountId: 'acme-bank-sa', seat: null, items: [] });
   assert.deepEqual(contactbookLoads('write', ID), ['accounts/', 'suppression.json', `contactbook/${ID}.json`]);
-  assert.deepEqual(contactbookLoads('show', ID), ['accounts/', 'contactbook/']);
+  assert.deepEqual(contactbookLoads('show', ID), ['accounts/', 'suppression.json', 'contactbook/']);
   assert.throws(() => contactbookLoads('write', '../x'), /Invalid id/);
   assert.throws(() => contactbookLoads('purge', ID), /Unknown contact book action/);
   const run = (kind, fn) => withUnitOfWork({ load: async (p) => snapshotFromDir(dir, p), flush: async (plan) => applyPlanToDir(plan, dir) }, contactbookLoads(kind, ID), fn);

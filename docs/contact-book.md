@@ -22,23 +22,27 @@ It never describes the person's life. This is a reading of the rule, and it is a
 One document per account, `contactbook/<accountId>.json` in the private data folder, never in this repository:
 
 ```
-{ accountId, seat: { id, person, setBy, setAt } | null,
-  items: [ { id, kind, text, seat, [seatRef | title], [who], [byDate], source, observedOn, expiresOn, person, status, ... } ],
+{ accountId, seat: { id, person, personAlt, setBy, setAt } | null,
+  items: [ { id, kind, text, seat, [seatRef | title], [who], [byDate], source, observedOn, expiresOn, person, personAlt, status, ... } ],
   nextId, forgotten?: [ "YYYY-MM-DD", ... ] }
 ```
 
-- **`person`** stamps the seat and every item: a hash of the person's normalised name at the institution (the account's key, or its name),
-  built the way a suppression entry identifies a person (`personHashes` in `src/guard.mjs`). The name is not stored. It says whose dealings
-  the seat and the item came from.
-- **`nextId`** is a counter that survives a deletion, so an id (`i7`) is never given to a different item.
+- **`person`** and **`personAlt`** stamp the seat and every item: hashes of the person's name tokens and the ACCOUNT ID (`personKeys` in
+  `src/contactbook.mjs`; the tokens come from `nameTokens` in `src/guard.mjs`: accents folded, initials and honorifics dropped, "Last, First"
+  read as "First Last", any script). `person` is all the tokens; `personAlt` is the first and the last token only. The name is not stored, and
+  nothing about the institution is in the key, so setting or changing the institution's key, or renaming the bank, orphans nothing.
+- **`nextId`** is a counter that survives a deletion, so an id (`i7`) is never given to a different item. A document with no counter, or one
+  behind its highest id, takes the highest id plus one.
 - **`forgotten`** is a list of the dates on which a deletion request removed something from the book. Never a name. Readers only show it.
 - **Status:** proposed, confirmed, rejected, withdrawn, superseded or done.
 
 ### The person stamp, and what is "current"
 
-Only what is stamped with the account's **current** person counts. `knownFor`, `unknownKinds`, the bank roster, confirming an item and
-closing one all compare the stamp with the key of the person now on the account. An account with no person has nothing current. When a new
-person is named on an account (`accounts.setPerson`: "nothing of the last one carries over"):
+Only what is stamped with the account's **current** person counts, and the comparison is **strict**: `person` must be equal (the same name
+tokens; "Jordan A. Sample" and "Jordan Sample" are the same, "Jordan Alex Sample" is not). When in doubt, nothing is inherited. `knownFor`,
+`unknownKinds`, the bank roster, confirming an item and closing one all compare the stamp with the key of the person now on the account. An
+account with no person, or one whose person is **suppressed** (an opt-out or a deletion request), has nothing current; the principal's view
+says so in one line. When a new person is named on an account (`accounts.setPerson`: "nothing of the last one carries over"):
 
 - the seat and the items of the last person are **not shown as held and not used**; the new person starts with no seat and no items;
 - `contactbook show` lists them in a separate section, "From dealings with a previous contact: kept for the record, not used", without any
@@ -46,11 +50,12 @@ person is named on an account (`accounts.setPerson`: "nothing of the last one ca
 - a proposed item from the last person cannot be confirmed for the new one; a single kind's confirmed item of the last person is neither
   superseded by the new person's nor blocks it.
 
-A document written by the first version (`b0fbae3`) has no stamp. An unstamped seat or item belongs to nobody current: it is not used, and it
-is shown in the previous-contact section. There is no live data, so there is no migration; a new item is stamped and ids carry on.
+Nothing is recorded when no key can be made (a name with no letters or digits): the seat and the item are refused, never stored with an empty
+stamp. An entry with **no stamp, or a stamp of an earlier form**, is nobody's: it is never current. No book exists in either earlier form (the
+store has not been merged), so there is no migration; a deletion request drops such entries from the book of the account it is run for.
 
-The stamp is a hash of a name, so, as with the suppression list, someone who already has a name and a bank can test a guess. It is not a
-disclosure to anyone who lacks the data folder, and it is removed with the item.
+The stamp is a hash of a name, so, as with the suppression list, someone who already has a name can test a guess. It is not a disclosure to
+anyone who lacks the data folder, and it is removed with the item.
 
 ## What an item is
 
@@ -77,11 +82,22 @@ counting, the person it came from, and a status.
   again. (Rejecting concerns only a proposed item, which never replaced anything.)
 - **Done:** `outbound contactbook done` marks a confirmed commitment or next step done (who, and the day). A done item is not open: `knownFor`
   leaves it out, a principal's view shows it, and the kind counts as unknown until a new one is recorded.
-- **A job title** (`other_decider_seat`): must contain a job word (`knowledge.titleWords` plus the seats' `titleKeywords`), and may not equal
-  or contain the name of any account's person at the same bank (in any order). A refusal does not repeat the name.
+- **A job title** (`other_decider_seat`): a closed vocabulary. Every word must be in `knowledge.titleWords` (job words: officer, head, chief, ...),
+  `titleAreaWords` (credit, lending, loan, review, special, assets, workout, commercial, real, estate, risk, treasury, operations, ...),
+  `titleConnectives` (of, and, the, ...) or be a word of a seat's `titleKeywords`, and at least one must be a job word. A name, "J. Sample,
+  credit officer", "Sample, Chief" or "Mr Sample the treasurer" cannot be written that way. The refusal names the word and says a principal
+  can add it to the list if it is a real job word. A title that holds all the name tokens of a person on file at the bank is refused first,
+  without repeating the name. All the lists are placeholders.
+- **The text** (at write time and again on confirm) may not hold: (a) any name token of a person on file at the same bank (the account's own
+  person and the person of every account of the same institution): a whole word, any case for a token of three letters or more, capitalised
+  only for a token of two; (b) an honorific and a capitalised word ("Mr Smith"); (c) words or opinions pinned on a named person ("X said",
+  "per X", "according to X", "X told us", X a capitalised word that is not a pronoun or a word of the bank's own name); (d) a quoted passage of
+  `knowledge.quoteWordLimit` (6) words or more. The contact's own words belong in the source quote, which `knownFor` never returns. A person
+  who is not on file cannot be recognised by name: (b) to (d) are what catches a stranger's name.
 - **Ids:** an item's id comes from `nextId`, never reused, even after a deletion empties the book.
 - **Duplicates:** a proposed item carries `source.proposalId` and `source.index` (its place in the proposal); the same pair is never stored
-  twice, whatever became of the first (a rejected one is not proposed again).
+  twice, whatever became of the first (a rejected one is not proposed again). A proposal id with no index is a duplicate when the kind and text
+  are the same; a public page is a duplicate when the kind, address and quote are the same.
 - **A seat removed from the rule file** is not dropped: the roster still shows it, marked "no longer in contacts.json".
 
 ### Hand entry, proposals and confirming
@@ -97,47 +113,58 @@ now, is "known".
 
 - `knownFor({ dir, id, today, rules })` is the **one** reader later phases use. It returns, as plain data, only: `id` (`contact:i3`), `kind`,
   `text`, `seatRef` or `title`, `who`, `byDate`, `observedOn`, `expiresOn`. **Not** the source (the quote is the person's own words; the
-  address; the channel), not the principals' names, not the person key. It filters to kinds that are enabled in the rules passed, which are
-  checked first. `test/contactbook-handoff.test.mjs` proves the projection holds nothing else.
+  address; the channel), not the principals' names, not the person keys. It filters to kinds that are enabled in the rules passed, which are
+  checked first. It returns nothing for an account whose person is suppressed. **It runs the names check again against the people on file
+  now** (a person can be put on file after an item was written) and leaves out an item that fails; the number left out is the array's
+  `withheld` property (not part of its data or its JSON). It reads `accounts/` and `suppression.json`, so a later phase's load list must hold
+  both. `test/contactbook-handoff.test.mjs` proves the projection holds nothing else.
 - `unknownKinds({ dir, id, today, rules })` lists the enabled kinds with nothing current and open: id and label.
 - `principalView({ dir, id, rules, today })` is the full reader for a principal's screen: everything, with state, split into the current
-  person's and a former contact's. Not for a model.
+  person's and a former contact's, whether the person is suppressed, and which items a later step would not be handed. Not for a model.
 
 ## The personal-life check
 
-Before anything is stored, the text, a job title and a quote are checked, and again when a principal confirms. A principal's name (`--by`)
-and a proposer's id are checked too: a name field may hold no email address, phone number or street address, and `proposedBy` must be an id.
+It reads **English only**, and it is a **floor**: a principal reads every item before it is confirmed, and a refusal is never a promise that what
+passed is harmless. Before anything is stored, the text, a job title and a quote are checked, and again when a principal confirms. A principal's
+name (`--by`) and a proposer's id are checked too: a name field may hold no email address, phone number or street address, and `proposedBy`
+must be an id. The text that is stored is the normalised text (NFKC, invisible format characters removed), not the raw input.
 
-The text is **normalised** first: NFKC (full-width letters, digits and the full-width at sign become ordinary), invisible format characters
-removed (zero-width space, soft hyphen), the Cyrillic and Greek letters that look like Latin ones folded, and a second pass with marks
-inside words taken out ("husb-and"). Then:
+The text is **normalised** for the check: NFKC (full-width letters, digits and the full-width at sign become ordinary), invisible format
+characters removed (zero-width space, soft hyphen), the Cyrillic and Greek letters that look like Latin ones folded, marks inside words
+taken out ("husb-and", "w.i.f.e"), letters spaced out joined ("h u s b a n d"), and one space inside a long word allowed ("husb and"). Then:
 
-- **Email:** an address, one with no dot in the domain, and the spelled-out forms ("jordan at acmebank dot test", with brackets).
-- **Phone:** runs of digits with spaces, dots, dashes, slashes or brackets between them, of 10 to 15 digits, and the 7-digit form
-  ("555 0100"). Dates (2026-12-01, 12/09/2026), dollar amounts, numbers with thousands separators and lists of years do not count, and a loan
-  count or an amount under 10 digits passes. A long unbroken number of 10 or more digits (a loan number) is refused: reword it.
-- **Address:** a number, up to four words and a street word (Street, Avenue, Road, Boulevard, Terrace, Circle, Parkway, Highway; and
-  Drive, Lane, Court, Way, Place, Trail, Square and their abbreviations when the words around them are capitalised, so "30 days on the way"
-  and "12 loans in place" pass), and a PO box.
-- **Categories:** every key under `knowledge.refuse` is checked, whole words and phrases, any case. The shipped categories are family
-  (spouse, children and kids, parents, death and funerals, pregnancy and leave), health (conditions, treatment, "their health"), home,
-  religion (terms and religions named, "devout"), politics, orientation, ethnicity, immigration, union membership and personal relationships
-  ("friend of", "close friend"). A new category is added to the file with a list, and is used at once; the validator accepts any lowercase
-  name with a non-empty word list and still requires the five original categories.
+- **Email:** an address, one with no dot in the domain, one with spaces round the at sign, and the spelled-out forms ("jordan at acmebank dot
+  test", "[at]", "(dot)", "jordan at acmebank.test", "acmebank dot test"). The message says an address belongs on the account.
+- **Phone:** runs of digits with spaces, dots, dashes, slashes or brackets between them, of 10 to 15 digits, a 10 to 15 digit run, the 7-digit
+  form ("555 0100"), and seven or more digit words in a row ("five five five ..."). Dates (2026-12-01, 12/09/2026), dollar amounts, numbers with
+  thousands separators and lists of years do not count, and a loan count or an amount under 10 digits passes. The message says a phone number
+  belongs on the account and that a loan, ticket or reference number does not belong in an item either; leave it out.
+- **Address:** a number, up to four words and a street word (Street, Avenue, Road, Boulevard, Terrace, Circle, Parkway, Highway; and Drive,
+  Lane, Court, Way, Place, Trail, Square and their abbreviations when the words around them are capitalised, so "30 days on the way" and "12
+  loans in place" pass), and a PO box. The message says a business address belongs on the account.
+- **Two tiers of words, in `contacts.json`.** `knowledge.refuse`: words that are never ordinary banking language (wife, husband, spouse,
+  chemo, widowed, hubby, mom, hospice, stroke, pregnancy, "resides at", Christian, Muslim, Jewish, GOP, "her ex", "friend of", ...), refused
+  wherever they are; a plural, "s" or "'s" after a word counts as it. `knowledge.refuseWithCue`: words that are also ordinary banking language
+  (hospital, funeral, rehab, church, mosque, temple, catholic, member, son, child, baby, mother, daughter, lives, immigrant, recovering,
+  votes, republican, democrat, back, date, ...), refused **only when the same sentence has a personal cue**: he, she, him, his, her, hers
+  (`knowledge.personalCues`), or when the sentence opens with a bare verb with no subject (`knowledge.cueVerbs`: "Goes to temple", "Lives in
+  ..."). "Hospital loans", "Church and mosque loans", "Credit union member banks", "Child care center loans", "Back-dating", "The file lives
+  in the shared drive" and "Deal on hold until the Fed votes for a cut" pass. Every key of both is checked, any category name may be added,
+  and the five original categories are required.
 
 A refusal names the category and the one matched word or phrase, and nothing refused is stored anywhere (the audit log holds ids and codes).
 
 **Decisions where the rule left room.** Bare `home`, `health` and `family` still pass, so `home office`, `health of the portfolio` and `family
-office` are accepted; so are `parent bank` (only `parents` and `his/her/their parent` are listed), `credit union` (only `union member`,
-`union membership`, `trade union` and the like are) and `church loans`. Possessive phrases are listed for `his`, `her` and `their`. "Friend of"
-**is** in the lists (relationships): who knows whom is a profile of a person built from what was said, and the firm's dealings can be
-described without it. A business remark still passes ("The president has final say on any sale").
+office` are accepted; so are `parent bank`, `credit union` and `church loans`. Possessive phrases are listed for `his`, `her` and `their`;
+"their" is not a cue (it is often a bank). "Friend of" is in the lists (relationships): who knows whom is a profile of a person built from
+what was said. A business remark still passes ("The president has final say on any sale"). "Surgery" and "mental health" need a cue
+("ambulatory surgery center loans" pass).
 
-**Its limits.** It is a floor, and a principal still reads every item. It cannot read a sentence: spelled-out digits ("five five five"),
-a number written as words, a euphemism ("going through a separation"), an age, retirement plans, a club, a politician's name, "mass" or any
-reference by implication pass. It reads a listed word in a business use as personal ("hospital loans" is refused; reword it). It does not
-read the quote's meaning, only its words. Names of other people in the text are not detected (a job title is the only field checked
-against the bank's people).
+**Its limits.** It cannot read a sentence. It reads English: "Su esposa está enferma" passes. It misses a euphemism ("going through a
+separation"), an age, retirement plans, a club, a politician's name, a cue-less remark ("Out for surgery next week"), and anything by
+implication. A listed always-word in a business use is refused ("Cancer center loans"): reword it. It does not read the quote's meaning, only
+its words. A person's name is recognised only when the person is on file at the bank (see the text and title rules above). A phone-shaped or
+long digit run is refused even when it is a loan number.
 
 ## What is switched off, and why
 
@@ -151,20 +178,34 @@ shipped. `seatsNote` says it is a PLACEHOLDER a principal may edit, and why it c
 
 ## A deletion request
 
-`outbound account forget-person` removes, **in every book at the person's bank**, the seat and every item stamped with their key, whether or
-not they are still the account's person. It does so by the key of their name at each name the bank goes by, so a person who has left the
-account is fully removed by a later request (give `--name` and `--email`). In the book of an account that holds them now, what carries no
-stamp (an old document) goes too. What remains is redacted for their name, address and phone as in the calls and the drafts (their own bank's
-books; elsewhere only their address and phone). The document is not deleted (it cannot be, inside a unit of work); it keeps its `nextId` and
-gains the date in `forgotten`. A book where nothing carried their key and nothing mentioned them is left alone.
+`outbound account forget-person` walks **every book** and, for the forgotten person (their name tokens and the book's account id):
 
-The deletion leaves a suppression entry. No seat or item can be recorded for a suppressed person, and the person cannot be named on an account
-again; if one were forced on the account, the book would still refuse (`test/contactbook-review.test.mjs`).
+- **at their bank** (the account it is run for, an account of the same institution, an account that holds them now, or an account that no
+  longer exists): drops the seat and every item whose `person` equals theirs **or** whose `personAlt` (first and last name) equals theirs. The
+  match is loose on purpose: "Jordan A. Sample", "Jordan Alex Sample", "Sample, Jordan" and "Sample Jordan" all go with "Jordan Sample". In the
+  book of the account it is run for, and of an account that holds them now, an entry with no stamp (or one of an earlier form) goes too;
+- **at another institution**: drops nothing (the same name may be someone else) but returns the account in the result
+  (`contactbookReview`), and the command prints one plain line telling the principal to look at that book and, if it is them, run the
+  deletion from that account;
+- **by address alone** (no name, and the person is not the account's current one): if the account's book or any book at the same
+  institution holds a seat or item from a former contact, it **stops before changing anything** and asks for the name as well. A book is
+  never skipped silently.
+
+Then, **in every book**, their name is redacted in every free-text field (text, title, quote, address): the full name in either order, an initial
+and the surname ("J. Sample", "J Sample", "jsample"), a handle ("jordan.sample", "jordans"); in a book at their bank, each name token on its own
+too (three letters or more, whole word, capitalised); letters with accents match with or without them. This is the contact book's own pass; the
+older stores keep their own matcher. The document is not deleted (it cannot be, inside a unit of work); it keeps its `nextId` and gains the date
+in `forgotten`. After a deletion nothing `knownFor` returns from a book at the bank holds a token of the name
+(`test/contactbook-round2.test.mjs`).
+
+The deletion leaves a suppression entry (hashes only; a name in any script is a name, `src/guard.mjs`). No seat or item can be recorded for a
+suppressed person, and the person cannot be named on an account again; if one were forced on the account, the book would still refuse.
 
 ## Where it can and cannot be read
 
 `contactbook/` is in the load list of the book's own two actions and of a deletion request, and of nothing else. A change loads `accounts/`
-(to see the bank's other people for the job-title check), `suppression.json` and the one account's book, never another account's book. No
+(to see the bank's other people for the names check), `suppression.json` and the one account's book, never another account's book. Showing the
+bank loads `accounts/`, `suppression.json` and `contactbook/` (the roster, and a suppressed person's items shown as not used). No
 model-facing action (research, drafting, call prep, the call notes and extract, the call desk, the sweep) can read it, and no model-facing
 source file names it (`test/contactbook-handoff.test.mjs`). The platform's path rule (letters, digits, `_ . / -`) already admits
 `contactbook/<id>.json`; there is no list of allowed folders.
@@ -187,5 +228,8 @@ those phases need, so the document does not change again for them.
    person is named, within items 2 and 4? Decision D13 and open question 25 in `docs/listening-sources.md`.
 2. **Whether `tenure` and `public_statement` may ever be turned on.**
 3. The seats, the expiry periods, the horizon, the title words, the regulators and the `refuse` words in `contacts.json` are placeholders to review.
-4. Whether the items of a former contact should be kept for the record at all, or removed when the person is replaced (today they are kept,
+4. Known and left for a later round: two writers that read the same document can lose an update (`saveBook` is a plain write: a lock or a
+   compare-and-swap is needed when the CLI and a worker both write); and two single-kind items observed on the same day are ordered by
+   when they were recorded.
+5. Whether the items of a former contact should be kept for the record at all, or removed when the person is replaced (today they are kept,
    apart and unused, and removed by a deletion request).

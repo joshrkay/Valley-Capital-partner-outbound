@@ -44,7 +44,8 @@ import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
-import { instOf, personKey, currentKey, removePerson } from './contactbook.mjs';
+import { removePerson, stampMatches, holdsFormerContact } from './contactbook.mjs';
+import { redactPersonInBook } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
 import { loadPeopleRules, refreshPerson } from './people.mjs';
@@ -176,6 +177,12 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const sameInst = (a) => a.id === id || (!!acct.institutionKey && a.institutionKey === acct.institutionKey) || [a.name, ...(a.aliases ?? [])].some((n) => instSet.has(norm(n)));
   const isPersonOf = (a) => { const p = a.person ?? {}; return (!!target.email && lower(p.email) === target.email) || (!!target.name && normName(p.name) === normName(target.name) && sameInst(a)); };
+  // Forgetting someone by address alone, when a contact book at this bank holds entries of a former contact: the address cannot tell whose
+  // entries those are, and a book must never be skipped silently. Nothing has been changed yet.
+  if (!target.name) {
+    const heldFormer = accounts.filter((a) => sameInst(a)).filter((a) => { const doc = readJson(join(dir, 'contactbook', `${a.id}.json`), null); return doc && typeof doc === 'object' && holdsFormerContact(doc, a); });
+    if (heldFormer.length) throw new Error(`A contact book at this bank (account ${heldFormer.map((a) => a.id).join(', ')}) holds a seat or items from a person who is not on the account now, and an address alone cannot tell whose. Give their name as well (--name) and run it again. Nothing was changed.`);
+  }
   // How hard to look in a store of one account: its own file, drafts and calls (weak); its institution (strong); elsewhere (contact).
   const level = (aid, own = false) => (aid === id && own ? 'weak' : !byId.has(aid) ? 'strong' : sameInst(byId.get(aid)) ? 'strong' : 'contact');
   const counts = { accounts: 0, research: 0, facts: 0, briefs: 0, drafts: 0, calls: 0, pilot: 0, touches: 0, outcomes: 0, suppression: 0, contacts: 0, routes: 0, network: 0 };
@@ -343,22 +350,29 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   }
   if (sweepsChanged) counts.sweeps = sweepsChanged;
 
-  // The contact book (src/contactbook.mjs): the seat and every item is stamped with a key for the person it came from. The seat and the items
-  // stamped with the target's key are dropped from every book at their bank (the key of their name at each name the bank goes by), whether or
-  // not they are still the account's person, and from the book of an account that holds them now (also what has no stamp, as it cannot be
-  // told apart). The rest is redacted as in the calls and the drafts. The document stays, with its id counter and the date of the removal.
+  // The contact book (src/contactbook.mjs): the seat and every item carries keys for the person it came from (their name tokens and the
+  // book's account id). In every book at their bank, and in a book of an account that holds them now, an entry goes if its key equals the
+  // target's, or if its first-and-last-name key does (loose: it errs toward removing); in the book of the account that holds them now, so
+  // does an entry with no stamp (it cannot be told apart). A book at ANOTHER institution is not touched, because the same name may be
+  // someone else: it is returned in the result for a principal to look at. Then every book is redacted for the name (the full name in either
+  // order, an initial and the surname, a handle; in a book at their bank also each name token on its own). The document stays, with its
+  // id counter and the date of the removal.
   let booksChanged = 0;
+  const review = [];
   for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
     const aid = f.replace(/\.json$/, '');
     const p = join(dir, 'contactbook', f);
     const doc = readJson(p, null);
     if (!doc || typeof doc !== 'object') continue;
     const owner = byId.get(aid);
-    const keys = new Set();
-    if (owner && target.name && (aid === id || sameInst(owner))) for (const inst of [instOf(owner), instOf(acct), ...instNames]) { const k = personKey(target.name, inst); if (k) keys.add(k); }
     const them = !!owner && isPersonOf(owner);
-    if (them) { const k = currentKey(owner); if (k) keys.add(k); }
-    const next = scrub(removePerson(doc, keys, { dropUnstamped: them, today: ymd(at) }).doc, m, level(aid, true));
+    const atBank = aid === id || !owner || sameInst(owner) || them;
+    const match = (e) => (target.name && stampMatches(e, aid, target.name)) || (them && stampMatches(e, aid, owner.person?.name));
+    let next = doc;
+    if (atBank) next = removePerson(doc, { match, dropUnstamped: aid === id || them, today: ymd(at) }).doc;
+    else if ([doc.seat, ...(Array.isArray(doc.items) ? doc.items : [])].some((e) => e && match(e))) review.push(aid);
+    next = scrub(next, m, level(aid, true));
+    if (target.name) next = redactPersonInBook(next, target.name, REDACTED, { tokens: atBank });
     if (!same(doc, next)) { writeJson(p, next); booksChanged++; }
   }
   if (booksChanged) counts.contactbook = booksChanged;
@@ -450,7 +464,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   counts.routes = [...new Set([...Object.keys(routesBefore), ...Object.keys(routesAfter)])].filter((k) => routesBefore[k] !== routesAfter[k]).length;
 
   audit(dir, { type: 'person_forgotten', accountId: id, by: who, at, counts });
-  return { accountId: id, counts };
+  return { accountId: id, counts, ...(review.length ? { contactbookReview: review } : {}) };
 }
 
 const CHOICE_REMOVED = 'A deletion request removed a person it used, so the choice was removed with it.';
