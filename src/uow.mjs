@@ -47,6 +47,13 @@ export const LOADS = Object.freeze({
   // call desk) loads loans/, and neither does scoring, so no county document or parcel match can change a score, a weight or a tier
   // (test/loans-handoff.test.mjs, test/parcels.test.mjs).
   loans: ['loans/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl'],
+  // SBA 504 first mortgages (docs/sba-504.md, src/sba504.mjs, src/sources/sba504.mjs): the source's own folder (the loans, each bank's
+  // counts, the review list, the change log and the saved searches), the bank list and the aliases it matches lenders against, and the run
+  // log. A holdings census, context for principals only: no model-facing action (research, draft, approve, call prep, call notes, the call
+  // desk) loads sba504/, and neither does scoring or the triage, so nothing in it can change a score, a weight or a tier or reach a message
+  // (test/sba504-handoff.test.mjs). The raw files the command line caches live in cache/, which no unit of work loads and which
+  // `platform push` leaves out (snapshotFromDir).
+  sba504: ['sba504/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl'],
   // The CMBS link (docs/county-loans.md section 9, src/cmbslinks.mjs): the stored county documents and their parcel matches (the same scope
   // rule as the index), the stored EDGAR pull (the trusts, their in-market loans and the pull's state) and the link file it writes.
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
@@ -213,6 +220,10 @@ export function memoryBackend({ docs = {}, texts = {}, logs = {}, versions = {},
   };
 }
 
+// Folders of the data folder that are never documents: raw downloads kept on one machine to save a second download (cache/sba504/). A
+// snapshot, and so `platform push`, leaves them out.
+export const LOCAL_ONLY = 'cache';
+
 // Reads a data folder into a snapshot: for tests, for copying a folder into the platform (E12-S6), and for running an action on a folder
 // as a unit of work (the command line's call confirmation). `prefixes` (as in LOADS) limits it to what the action loads; the default is
 // everything. Every file starts at version 0.
@@ -223,7 +234,7 @@ export function snapshotFromDir(dir, prefixes = ['']) {
   const walk = (abs, rel) => {
     for (const name of readdirSync(abs).sort()) {
       const a = join(abs, name), r = rel ? `${rel}/${name}` : name;
-      if (statSync(a).isDirectory()) { if (into(r)) walk(a, r); continue; }
+      if (statSync(a).isDirectory()) { if (r !== LOCAL_ONLY && into(r)) walk(a, r); continue; }
       if (/\.tmp-\d+$/.test(name) || !prefixes.some((p) => covers(p, r))) continue;   // a write in progress, or not loaded
       const raw = readFileSync(a, 'utf8');
       const k = kindOf(r);

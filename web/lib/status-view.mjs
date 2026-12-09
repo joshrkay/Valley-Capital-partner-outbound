@@ -3,12 +3,12 @@
 // run log, the jobs table and the kill switch; it adds no fact.
 
 export const JOB_LABELS = Object.freeze({
-  'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages',
+  'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages', 'sources.sba504': 'SBA 504 first mortgages',
   'sources.enforcement': 'Enforcement orders', 'sources.mergerapps': 'Merger applications', 'loans.watch': 'County records', 'score.run': 'Scoring', 'triage.run': 'Weekly triage',
   'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes',
 });
 export const SOURCE_LABELS = Object.freeze({
-  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
+  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', sba504: 'SBA 504 first mortgages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
 });
 export const jobLabel = (kind) => JOB_LABELS[kind] ?? String(kind ?? 'job');
 // A county watcher's runs are logged as county:<source id> (docs/county-loans.md).
@@ -21,6 +21,7 @@ const days = (ms) => Math.floor(ms / 86400000);
 export const QUEUE_HELP = Object.freeze({
   fdic: 'Pulls the latest Call Reports, branches and deposits for every bank in our metros. The longest job: it reads every bank.',
   edgar: 'Reads the CMBS trusts\' loan filings on SEC EDGAR since the last pull, for special servicers and loans in our metros.',
+  sba504: 'Reads the SBA\'s quarterly list of 504 loans and keeps the first mortgages banks hold on hotels in our metros. Does nothing when the SBA\'s date has not changed. For principals only; never scored.',
   score: 'Scores every bank again from the stored data and rewrites the bank list and the paper estimates. Quick: it reads nothing new.',
 });
 

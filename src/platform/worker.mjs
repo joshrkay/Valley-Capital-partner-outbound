@@ -8,6 +8,8 @@ import { runFdic } from '../sources/fdic.mjs';
 import { runEdgar } from '../sources/edgar.mjs';
 import { runFilings, loadFilingRules } from '../sources/filings.mjs';
 import { runFdicSales } from '../sources/fdicsales.mjs';
+import { runSba504, runSba504Search } from '../sources/sba504.mjs';
+import { sba504Rules, jobParams } from '../sba504.mjs';
 import { runEnforcement } from '../sources/enforcement.mjs';
 import { runOccOrders } from '../sources/occorders.mjs';
 import { runMergerApps } from '../sources/mergerapps.mjs';
@@ -28,7 +30,7 @@ import { buildCmbsLinks } from '../cmbslinks.mjs';
 import { lookupParcels } from '../parcels.mjs';
 import { realSleep } from '../sources/http.mjs';
 
-export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
+export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CHANNELS = ['email', 'letter', 'call', 'linkedin_note'];
 
@@ -74,6 +76,13 @@ export async function rebuildCmbsLinks({ client, deps = {} }) {
   } catch (e) { return { outcome: 'failed', error: String(e.message ?? e).slice(0, 300) }; }
 }
 
+// The SBA 504 job's result, in counts and statuses only: no filter text, no lender, no borrower, no address (docs/sba-504.md).
+const sba504Summary = (r, params) => ({ outcome: r.outcome, action: r.action, asOf: r.asOf ?? null, forced: !!params.force, files: Array.isArray(r.files) ? r.files.length : r.files ?? null, rows: r.rows ?? null, requests: r.requests ?? null,
+  ...(params.filters ? { search: true, filterKeys: Object.keys(params.filters).sort(), stages: r.stages ?? null, projects: r.totals?.projects ?? null, matched: r.totals?.matched ?? null, stored: r.saved?.stored ?? false, found: r.saved?.found ?? r.totals?.projects ?? null, cap: r.saved?.cap ?? null }
+    : { added: r.added ?? null, changed: r.changed ?? null, statusChanged: r.statusChanged ?? null, unlisted: r.unlisted ?? null, baseline: r.baseline ?? null, stages: r.stages ?? null,
+      matched: r.index?.matched ?? null, ambiguous: r.index?.ambiguous ?? null, unmatched: r.index?.unmatched ?? null, banks: r.index?.banks ?? null, review: r.index?.review ?? null }),
+  ...(r.errors?.length ? { error: String(r.errors[0]).slice(0, 300) } : {}) });
+
 // Counts only, for a job's stored result.
 const ledgerSummary = (l) => (l ? { outcome: l.outcome, events: l.events ?? null, added: l.added ?? null, unsupported: l.unsupported ?? null, byKind: l.byKind ?? null } : null);
 
@@ -112,6 +121,15 @@ export async function runJob({ client, job, rules, deps = {} }) {
         return { ...r, ledger };
       }, { retries: 0 });
       return { ok: result.outcome !== 'failed' && result.ledger?.outcome !== 'failed', summary: { outcome: result.outcome, listed: result.listed, pagesRead: result.pagesRead, salesNew: result.salesNew, pdfsRead: result.pdfsRead, pdfsUnreadable: result.pdfsUnreadable, matched: result.matched, requests: result.requests, missingFields: result.missingFields, ledger: ledgerSummary(result.ledger) } };
+    }
+    case 'sources.sba504': {   // SBA 504 first mortgages (docs/sba-504.md): context for principals only; counts only in the result
+      // No parameters: the standing view, refreshed (a no-op when the catalogue's as-of date is the one stored; force: true downloads anyway).
+      // With filters and a name: an ad hoc search over the same files, stored under that name and nothing else. Parameters are checked first.
+      const cfg = rules.config.sba504;
+      const params = jobParams(p, sba504Rules({ config: cfg, buybox: rules.buybox, metros: rules.metros }));
+      const common = { sba504: cfg, buybox: rules.buybox, metros: rules.metros, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) };
+      const { result } = await client.unitOfWork(LOADS.sba504, (dir) => (params.filters ? runSba504Search({ dir, ...common, filters: params.filters, name: params.name, force: !!params.force }) : runSba504({ dir, ...common, force: !!params.force })), { retries: 0 });
+      return { ok: result.outcome !== 'failed', summary: sba504Summary(result, params) };
     }
     case 'sources.filings': {   // the SEC filings listener (PRD E13-S1); refused while config.sec.userAgent is a placeholder
       const { result } = await client.unitOfWork(LOADS.sources, (dir) => runFilings({ dir, sec: rules.config.sec, rules: rules.filings ?? loadFilingRules(), since: p.since, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), { retries: 0 });

@@ -451,6 +451,15 @@ export async function outcomesOverview(client, { now = new Date() } = {}) {
 
 export const queueSources = (client) => client.enqueue('sources.fdic', {});
 export const queueEdgar = (client) => client.enqueue('sources.edgar', {});
+// SBA 504 first mortgages (docs/sba-504.md). No filters: the standing view is refreshed (the worker does nothing more when the SBA's
+// catalogue shows the as-of date already stored, unless `force`). With filters and a name: an ad hoc search, stored as
+// sba504/searches/<name>.json. The parameters are checked here with the engine's own rules, so a bad filter is refused before it is queued,
+// and again by the worker.
+export async function queueSba504(client, { force = false, filters, name } = {}) {
+  const [{ sba504Rules, jobParams }, rules] = await Promise.all([engine('src/sba504.mjs'), loadRules()]);
+  const params = jobParams({ ...(force ? { force: true } : {}), ...(filters && Object.keys(filters).length ? { filters, name } : {}) }, sba504Rules({ config: rules.config.sba504, buybox: rules.buybox, metros: rules.metros }));
+  return client.enqueue('sources.sba504', params);
+}
 
 // ---- CMBS servicers (PRD E4-S3) ----------------------------------------------------------------------------------------------------
 // The list needs only the per-servicer summary; loans.json is loaded only for one servicer's page.

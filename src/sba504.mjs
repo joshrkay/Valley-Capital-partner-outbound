@@ -1,0 +1,645 @@
+// SBA 504 first mortgages (docs/sba-504.md; docs/data-sources.md 2.8): the parts of this source that do not touch the network.
+//
+// WHAT IT IS. In an SBA 504 project a bank makes a conventional first mortgage (the "third-party lender") and a Certified Development
+// Company funds a second, backed by an SBA debenture. The SBA publishes, every quarter, a public file of every 504 loan: the bank, the size
+// of its first mortgage, the project's county, the business's industry (NAICS) and the loan's status. For hotels in the firm's six metros it
+// is a list of first mortgages that banks hold, in the size range the firm buys. It is a HOLDINGS CENSUS, not a distress document: a loan on
+// this list is not in trouble. It does not go through the county-loan pipeline (src/loans.mjs): no event, no triage line, no Watch item, no
+// CMBS link.
+//
+// RULES. Context for the firm's principals only, the same rule as loans/ (src/loans.mjs CONTEXT_NOTE, docs/county-loans.md):
+//   - it lives in the data folder's sba504/ and the platform database, never in this repository, a log or a message;
+//   - nothing scores it: LOADS.score does not cover sba504/, scoring.json has no signal for it, and no score, weight or tier reads it;
+//   - no model-facing action loads it (src/uow.mjs; test/sba504-handoff.test.mjs proves it as test/loans-handoff.test.mjs does for loans/);
+//   - a bank's file holds counts and dollars, never a borrower or an address; the change log names a field and the status values, never a
+//     borrower, an address or an amount.
+//
+// HONEST LABELS travel with the data (LABELS below, written into every bank file): the amounts are as approved, not current balances; the
+// lender is the one named at approval; TermInMonths is the SBA debenture's term, not the bank loan's; the bank loan's rate and maturity are
+// not in the file. Nothing here computes or implies a maturity date for the bank's loan.
+//
+// THE RULE FILE. config.json `sba504` holds every setting a principal may change: the sector map (sector to NAICS prefixes), the active
+// statuses and the other status groups, the pacing and the cap on a saved search. The size bounds come from buybox.json loanSize and the metros
+// from metros.json. Adding a sector later is a change to that rule file only: nothing in the code names a sector, a metro, a size or a status.
+//
+// ONE SEARCH, USED TWO WAYS. createSearch / searchTables take filters (parseFilters, resolveFilters: all optional, all validated, defaults from
+// the rule files) and return { loans, perBank, review, counts }. The STANDING view is the search with no filters; it is stored loan by loan,
+// compared with the last quarter, and summarised per bank. An AD HOC search is the same search with a principal's filters, run on demand and
+// optionally saved under a name (sba504/searches/<name>.json), with no diff and no change log, capped by the rule file.
+//
+// WHAT A STANDING RUN DOES (src/sources/sba504.mjs fetches; everything here is shared):
+//   1. every row is read (readTable, buildRecord) and given a stable id (loanId);
+//   2. a row is kept when the filters pass (by default: in a metro by the project's county and state, in a mapped sector by NAICS prefix, a
+//      first mortgage within the buy box's bounds, an active status), or when its id is already stored (so a loan that was active last quarter
+//      and is paid off now is still followed, and its change is recorded);
+//   3. the quarter's change against the store (diffLoans, writeLoanDiff): new loans, changed fields, a status change by old and new value;
+//   4. the index (buildSba504Index): each active loan's lender matched to a bank (src/lenders.mjs matchLender: an alias, then the exact
+//      normalised name narrowed by state and city; nothing fuzzy), a file per matched bank, and the review list.
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { readJson, writeJson, listFiles, appendJsonl, safeId } from './store.mjs';
+import { paperFileId } from './paper.mjs';
+import { fdicPaths, parseCsv } from './sources/fdic.mjs';
+import { loadAliases } from './candidates.mjs';
+import { CONTEXT_ONLY_VALUE, sourceBlock } from './sources/runlog.mjs';
+import { matchLender, reviewKey, bankLike, SET_ASIDE, PERSON_WITHHELD } from './lenders.mjs';
+import { CONTEXT_NOTE, validYmd } from './loans.mjs';
+
+export { CONTEXT_NOTE };
+
+// The four statements every stored summary carries (the principal's decision of 2026-12-09: honest labels travel with the data).
+export const LABELS = Object.freeze({
+  asApproved: 'Amounts are as approved, not current balances: the file gives the first mortgage as it stood when the SBA approved the project, and says nothing of what has been paid since.',
+  lenderAtApproval: 'The lender is the one named at approval. It may since have sold the loan, or the borrower may have refinanced it away.',
+  debentureTerm: 'TermInMonths is the term of the SBA debenture (the second loan), not of the bank\'s first mortgage.',
+  bankTerms: 'The bank loan\'s interest rate and maturity are not in the file.',
+});
+export const LABEL_LIST = Object.freeze(Object.values(LABELS));
+export const AREA_NOTE = 'A holdings census, not a distress list: a loan here is a first mortgage a bank made on a project the SBA also lent to, not a loan in trouble.';
+
+// The columns of the 504 file (the SBA's data dictionary, "504 Data Dictionary" sheet; checked 2026-12-09, 39 columns).
+export const COLUMNS = Object.freeze(['AsOfDate', 'Program', 'LocationID', 'BorrName', 'BorrStreet', 'BorrCity', 'BorrState', 'BorrZip', 'CDC_Name', 'CDC_Street', 'CDC_City', 'CDC_State', 'CDC_Zip',
+  'ThirdPartyLender_Name', 'ThirdPartyLender_City', 'ThirdPartyLender_State', 'ThirdPartyDollars', 'GrossApproval', 'ApprovalDate', 'ApprovalFY', 'FirstDisbursementDate', 'ProcessingMethod',
+  'TermInMonths', 'NaicsCode', 'NaicsDescription', 'FranchiseCode', 'FranchiseName', 'ProjectCounty', 'ProjectState', 'SBADistrictOffice', 'CongressionalDistrict', 'BusinessType', 'BusinessAge',
+  'LoanStatus', 'PaidInFullDate', 'ChargeOffDate', 'GrossChargeOffAmount', 'JobsSupported', 'CollateralInd']);
+// The columns a run cannot do without. A file that lacks one fails the run loudly and writes nothing, so a renamed column cannot quietly
+// empty the list. (BorrName is read only to build the loan's id; it is never stored.)
+export const REQUIRED_COLUMNS = Object.freeze(['AsOfDate', 'BorrName', 'BorrStreet', 'BorrZip', 'ThirdPartyLender_Name', 'ThirdPartyLender_City', 'ThirdPartyLender_State', 'ThirdPartyDollars', 'GrossApproval',
+  'ApprovalDate', 'NaicsCode', 'ProjectCounty', 'ProjectState', 'LoanStatus']);
+
+export const sba504Paths = (dir) => {
+  const base = join(dir, 'sba504');
+  return { base, loans: join(base, 'loans.json'), banksDir: join(base, 'banks'), bank: (key) => join(base, 'banks', `${paperFileId(key)}.json`), review: join(base, 'review.json'),
+    state: join(base, 'state.json'), changes: join(base, 'changes.jsonl') };
+};
+export const SBA504_STATE_REL = 'sba504/state.json';
+export const sba504BankRel = (key) => `sba504/banks/${paperFileId(key)}.json`;
+export const readSba504State = (dir) => readJson(sba504Paths(dir).state, { asOf: null, baselineAsOf: null, lastPull: null, catalogue: null, index: null });
+export const readSba504Loans = (dir) => readJson(sba504Paths(dir).loans, {}) ?? {};
+export const readSba504Bank = ({ dir, key }) => readJson(sba504Paths(dir).bank(key), null);
+
+// ---- The rule file ----------------------------------------------------------------------------------------------------------------
+// config.json `sba504`, with the buy box and the metros. Returns the errors (empty when the rule file is sound).
+export function validateSba504Config(c) {
+  const errors = [];
+  if (!c || typeof c !== 'object') return ['config.sba504 is missing'];
+  if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9._/-]*$/.test(String(c.catalogueUrl ?? ''))) errors.push('sba504.catalogueUrl must be an https URL');
+  if (!String(c.datasetId ?? '').trim()) errors.push('sba504.datasetId is required');
+  try { new RegExp(c.filePattern ?? ''); if (!c.filePattern) errors.push('sba504.filePattern is required'); } catch { errors.push('sba504.filePattern is not a regular expression'); }
+  if (!Array.isArray(c.hosts) || !c.hosts.length || c.hosts.some((h) => !/^[a-z0-9.-]+$/.test(String(h)))) errors.push('sba504.hosts must list every host the pull may read');
+  if (!c.sectors || typeof c.sectors !== 'object' || !Object.keys(c.sectors).length) errors.push('sba504.sectors must map each buy-box sector to NAICS prefixes');
+  else for (const [s, p] of Object.entries(c.sectors)) {
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(s)) errors.push(`sba504.sectors.${s}: a sector name is lowercase letters, digits and hyphens`);
+    if (!Array.isArray(p) || !p.length || p.some((x) => !/^\d{2,6}$/.test(String(x)))) errors.push(`sba504.sectors.${s} must be a list of NAICS prefixes (2 to 6 digits)`);
+  }
+  if (!c.activeStatuses || typeof c.activeStatuses !== 'object' || !Object.keys(c.activeStatuses).length) errors.push('sba504.activeStatuses must name the statuses that count as active');
+  if (!c.statusGroups || typeof c.statusGroups !== 'object') errors.push('sba504.statusGroups must name the other status groups a search may ask for');
+  else for (const [g, codes] of Object.entries(c.statusGroups)) {
+    if (!/^[a-z][a-z-]{0,20}$/.test(g) || g === 'active' || g === 'all') errors.push(`sba504.statusGroups.${g}: a group name is lowercase letters and hyphens, and not "active" or "all"`);
+    if (!Array.isArray(codes) || !codes.length || codes.some((x) => !String(x).trim())) errors.push(`sba504.statusGroups.${g} must list status codes`);
+  }
+  const posInt = (v, k, max) => { if (!Number.isInteger(v) || v < 0 || v > max) errors.push(`sba504.${k} must be a whole number from 0 to ${max}`); };
+  posInt(c.minIntervalMs, 'minIntervalMs', 600000);
+  posInt(c.maxBytes, 'maxBytes', 2_000_000_000);
+  posInt(c.timeoutMs, 'timeoutMs', 3_600_000);
+  posInt(c.maxSearchLoans, 'maxSearchLoans', 100000);
+  return errors;
+}
+
+const upper = (v) => String(v ?? '').toUpperCase();
+// A county's name as the file gives it ("LOS ANGELES", "CLEAR CREEK") and as metros.json does ("Los Angeles"): letters only, with a
+// trailing "County" ignored.
+export const countyKey = (name) => upper(name).replace(/\bCOUNTY\b/g, '').replace(/[^A-Z]/g, '');
+
+// The rules a run applies, resolved from the three rule files. Throws on an unsound rule file. `sectors` are the DEFAULT sectors: those the
+// rule file maps that the buy box includes (a sector the buy box does not include is not in the standing view, but a search may ask for it
+// by name: `allSectors`).
+export function sba504Rules({ config, buybox, metros }) {
+  const errors = validateSba504Config(config);
+  const min = Number(buybox?.loanSize?.minUsd), max = Number(buybox?.loanSize?.maxUsd);
+  if (!(Number.isFinite(min) && Number.isFinite(max) && min >= 0 && max >= min)) errors.push('buybox.json loanSize.minUsd and maxUsd must be numbers, the first not above the second');
+  if (!Array.isArray(metros?.metros) || !metros.metros.length) errors.push('metros.json lists no metro');
+  if (errors.length) throw new Error(`The SBA 504 rule file is unsound: ${errors.join('; ')}.`);
+  const include = new Set(buybox?.sectors?.include ?? []);
+  const allSectors = Object.entries(config.sectors).map(([sector, prefixes]) => ({ sector, prefixes: prefixes.map(String) }));
+  const metroOf = new Map();
+  for (const m of metros.metros) for (const county of Object.values(m.counties ?? {})) metroOf.set(`${m.state}|${countyKey(county)}`, { cbsa: m.cbsa, label: m.label });
+  const active = new Set(Object.keys(config.activeStatuses).map(upper));
+  const statusGroups = new Map([['active', active], ...Object.entries(config.statusGroups).map(([g, codes]) => [g, new Set(codes.map((x) => upper(String(x).trim())))])]);
+  return { sectors: allSectors.filter((s) => include.has(s.sector)), allSectors, minUsd: min, maxUsd: max, active, statusGroups, metroOf, metroList: metros.metros.map((m) => ({ cbsa: m.cbsa, label: m.label })),
+    activeStatuses: config.activeStatuses, maxSearchLoans: config.maxSearchLoans };
+}
+// The sector a NAICS code falls in (the first sector, in the list's order, with a prefix of the code), or null.
+export const sectorOf = (naics, sectors) => sectors.find((s) => s.prefixes.some((p) => String(naics ?? '').startsWith(p)))?.sector ?? null;
+export const metroOfProject = (state, county, rules) => rules.metroOf.get(`${upper(state).trim()}|${countyKey(county)}`) ?? null;
+
+// ---- Reading the file -------------------------------------------------------------------------------------------------------------
+// The file is UTF-8 (checked 2026-12-09 on both files: valid UTF-8 throughout, with curly quotes, accented letters and no-break spaces;
+// no byte-order mark). A reader that takes it for Latin-1 shows those as mojibake. Decoded strictly, so a file that is not UTF-8 is known
+// at once; then, and only then, Windows-1252 is the fallback, and the run says so.
+export function decodeFile(bytes) {
+  try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), encoding: 'utf-8' }; }
+  catch { return { text: new TextDecoder('windows-1252').decode(bytes), encoding: 'windows-1252 (the file was not valid UTF-8)' }; }
+}
+// Spaces of every kind (no-break, zero-width, the left-to-right mark the file carries in a few names) become one space; the ends are cut.
+export const tidy = (v) => String(v ?? '').replace(/[\s ​-‏‪-‮﻿]+/g, ' ').trim();
+
+// The file's text as { header, at: { name: index }, missing: [...], unknown: [...], rows: [[cell...]] }. `missing` lists a required column the header lacks.
+export function readTable(text) {
+  const [header = [], ...rows] = parseCsv(text);
+  const names = header.map(tidy);
+  const at = Object.fromEntries(names.map((n, i) => [n, i]));
+  return { header: names, at, missing: REQUIRED_COLUMNS.filter((c) => at[c] === undefined), unknown: names.filter((n) => !COLUMNS.includes(n)), rows };
+}
+
+const money = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]/g, '')); return String(v ?? '').trim() !== '' && Number.isFinite(n) ? n : null; };
+const wholeNumber = (v) => { const n = money(v); return n === null ? null : Math.round(n); };
+const dateOrNull = (v) => { const s = tidy(v).slice(0, 10); return validYmd(s) ? s : null; };
+const textOrNull = (v) => tidy(v) || null;
+
+// ---- The stable id ----------------------------------------------------------------------------------------------------------------
+// The 504 file has no loan number and no FDIC certificate number. The id is the hash of the fields that do not change over a loan's life:
+//   the program, the approval date, the SBA debenture amount (GrossApproval) and the first mortgage (ThirdPartyDollars), both as approved,
+//   and the borrower's name, street and ZIP code, read as letters and digits only (so a change of case, spacing or punctuation is not a
+//   change of loan).
+// Not used, because each can change: the status, the dates of disbursement, payoff or charge-off, the CDC (the file says it is the one the
+// loan is "currently assigned to"), the lender (the bank may sell the loan), LocationID, the NAICS code and the franchise (corrected over
+// time) and the borrower's city. Two projects that agree on every one of these fields are told apart by their order in the file, in this
+// run only (the id then ends in ~2, ~3): a run counts them (duplicateIds) so a principal sees whether it ever happens.
+// The id is a hash: it names no borrower and no address, so the change log may carry it.
+const alnum = (v) => upper(tidy(v)).replace(/[^A-Z0-9]/g, '');
+export function loanKey(c) {
+  const amount = (v) => { const n = money(v); return n === null ? '' : String(Math.round(n * 100)); };
+  return [upper(tidy(c.Program || '504')), tidy(c.ApprovalDate).slice(0, 10), amount(c.GrossApproval), amount(c.ThirdPartyDollars), alnum(c.BorrName), alnum(c.BorrStreet), alnum(c.BorrZip).slice(0, 5)].join('|');
+}
+export const loanId = (c) => `sba504:${createHash('sha256').update(loanKey(c)).digest('hex').slice(0, 20)}`;
+
+// ---- The record --------------------------------------------------------------------------------------------------------------------
+// The fields that make a loan's content (hashed, so a re-read of an unchanged loan is a no-op), with where each comes from.
+export const CONTENT = Object.freeze(['sector', 'metro', 'projectCounty', 'projectState', 'site', 'naics', 'franchise', 'businessType', 'businessAge', 'cdc', 'lender', 'debentureDollars', 'firstMortgageDollars',
+  'approvalDate', 'approvalFY', 'firstDisbursementDate', 'termInMonths', 'processingMethod', 'status', 'paidInFullDate', 'chargeOffDate', 'chargeOffDollars', 'jobsSupported']);
+const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
+export const contentOf = (r) => Object.fromEntries(CONTENT.map((k) => [k, r?.[k] ?? null]));
+export const hashLoan = (r) => createHash('sha256').update(stable(contentOf(r))).digest('hex').slice(0, 16);
+export const approvalYear = (r) => (validYmd(r?.approvalDate) ? Number(r.approvalDate.slice(0, 4)) : null);
+
+// One row as an object by column name.
+export const rowObject = (cells, at) => Object.fromEntries(Object.entries(at).map(([name, i]) => [name, cells[i] ?? '']));
+
+// A row's record, without the run's provenance. The borrower's NAME is read for the id and never stored. The borrower's address (usually
+// the hotel itself, though it can be the owner's mailing address) and the project's county and state are kept, so later enrichment can
+// attach to them.
+export function buildRecord(c, { sector, metro, id }) {
+  return {
+    id, sector: sector ?? null, metro: { cbsa: metro?.cbsa ?? null, label: metro?.label ?? null }, projectCounty: textOrNull(c.ProjectCounty), projectState: textOrNull(c.ProjectState),
+    site: { street: textOrNull(c.BorrStreet), city: textOrNull(c.BorrCity), state: textOrNull(c.BorrState), zip: textOrNull(c.BorrZip) },
+    naics: { code: textOrNull(c.NaicsCode), description: textOrNull(c.NaicsDescription) }, franchise: { code: textOrNull(c.FranchiseCode), name: textOrNull(c.FranchiseName) },
+    businessType: textOrNull(c.BusinessType), businessAge: textOrNull(c.BusinessAge), cdc: textOrNull(c.CDC_Name),
+    lender: { name: textOrNull(c.ThirdPartyLender_Name), city: textOrNull(c.ThirdPartyLender_City), state: textOrNull(c.ThirdPartyLender_State) },
+    debentureDollars: money(c.GrossApproval), firstMortgageDollars: money(c.ThirdPartyDollars), approvalDate: dateOrNull(c.ApprovalDate), approvalFY: wholeNumber(c.ApprovalFY),
+    firstDisbursementDate: dateOrNull(c.FirstDisbursementDate), termInMonths: wholeNumber(c.TermInMonths), processingMethod: textOrNull(c.ProcessingMethod),
+    status: upper(tidy(c.LoanStatus)) || null, paidInFullDate: dateOrNull(c.PaidInFullDate), chargeOffDate: dateOrNull(c.ChargeOffDate), chargeOffDollars: money(c.GrossChargeOffAmount),
+    jobsSupported: wholeNumber(c.JobsSupported),
+  };
+}
+
+// ---- The filters ---------------------------------------------------------------------------------------------------------------------
+// ONE search, used two ways. The STANDING view is the search with no filters: its defaults come from the rule files (the sectors the rule
+// file maps that buybox.json includes, the six metros in metros.json, buybox.json's loan size, the active statuses). An AD HOC search is
+// the same search with a principal's filters. Nothing about hotels, the six metros, the size bounds or the statuses is written in the
+// search itself. Every key is optional; an unknown key or a malformed value is refused with a plain message, never guessed.
+//
+//   sector         a sector the rule file maps (config.json sba504.sectors), e.g. hospitality; one or more
+//   naics          explicit NAICS prefixes, 2 to 6 digits, e.g. 7211 or 7225,4471 (not together with sector)
+//   metro          metro labels or CBSA codes from metros.json, e.g. Denver or 19740
+//   state          two-letter states, anywhere in the country, e.g. CO,AZ (not together with metro)
+//   county         county names, with exactly one state, e.g. state CO and county Clear Creek (not together with metro)
+//   min, max       the bank's first mortgage (ThirdPartyDollars), in dollars
+//   status         active (the rule file's EXEMPT and COMMIT), paid-in-full, charged-off, cancelled (cancelled and not funded), or all
+//   approvedFrom   approval date range: a year (2015) or a date (2015-06-30)
+//   approvedTo
+//   chargedOffFrom charge-off date range: only with a status that includes charged-off, or all
+//   chargedOffTo
+//   lender         a bank id from the institution list (fdic:12345), or a lender's name exactly as the file gives it (case, spacing and
+//                  punctuation aside)
+//   brand          a hotel brand, the franchise name exactly (case, spacing and punctuation aside)
+export const FILTER_KEYS = Object.freeze(['sector', 'naics', 'metro', 'state', 'county', 'min', 'max', 'status', 'approvedFrom', 'approvedTo', 'chargedOffFrom', 'chargedOffTo', 'lender', 'brand']);
+const LIST_KEYS = new Set(['sector', 'naics', 'metro', 'state', 'county', 'status']);
+const ITEM = { sector: /^[a-z][a-z0-9-]{0,40}$/, naics: /^\d{2,6}$/, metro: /^(?:\d{5}|[A-Za-z][A-Za-z .'-]{0,40})$/, state: /^[A-Za-z]{2}$/, county: /^[A-Za-z][A-Za-z .'-]{0,40}$/, status: /^[a-z][a-z -]{0,20}$/ };
+const NAME = /^[A-Za-z0-9][A-Za-z0-9 .,&'()/:-]{0,119}$/;
+const bad = (msg) => { throw new Error(msg); };
+
+// A filters object (or the command line's flags, as strings) checked for form: known keys, right types, lengths and characters. Returns
+// the canonical object: lists as arrays, numbers as numbers, states in capitals, dates as YYYY or YYYY-MM-DD. Throws a plain error.
+export function parseFilters(input = {}) {
+  if (input === null || input === undefined) return {};
+  if (typeof input !== 'object' || Array.isArray(input)) bad('Filters must be an object of named filters.');
+  const out = {};
+  for (const [k, raw] of Object.entries(input)) {
+    if (!FILTER_KEYS.includes(k)) bad(`Unknown filter "${String(k).slice(0, 40)}". The filters are: ${FILTER_KEYS.join(', ')}.`);
+    if (raw === undefined || raw === null || raw === '') continue;
+    if (LIST_KEYS.has(k)) {
+      const items = (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : bad(`Filter ${k} must be a list or comma-separated text.`)).map((x) => (typeof x === 'string' || typeof x === 'number' ? String(x).trim() : bad(`Filter ${k} holds something that is not text.`))).filter(Boolean);
+      if (!items.length) continue;
+      if (items.length > 50) bad(`Filter ${k} has more than 50 values.`);
+      out[k] = [...new Set(items.map((x) => { if (!ITEM[k].test(x)) bad(`Filter ${k}: "${x.slice(0, 40)}" is not a valid value.`); return k === 'state' ? x.toUpperCase() : k === 'status' ? x.toLowerCase().replace(/ +/g, '-') : k === 'sector' ? x : x; }))];
+    } else if (k === 'min' || k === 'max') {
+      const n = typeof raw === 'number' ? raw : /^\d{1,11}(?:\.\d+)?$/.test(String(raw).trim()) ? Number(String(raw).trim()) : NaN;
+      if (!Number.isFinite(n) || n < 0 || n > 1e10) bad(`Filter ${k} must be a dollar amount from 0 to 10,000,000,000.`);
+      out[k] = n;
+    } else if (/From$|To$/.test(k)) {
+      const s = String(raw).trim();
+      const ok = /^\d{4}$/.test(s) ? Number(s) >= 1980 && Number(s) <= 2100 : /^\d{4}-\d{2}-\d{2}$/.test(s) && validYmd(s);
+      if (!ok) bad(`Filter ${k} must be a year (2015) or a date (2015-06-30).`);
+      out[k] = s;
+    } else if (k === 'lender' || k === 'brand') {
+      const s = tidy(raw);
+      if (!NAME.test(s)) bad(`Filter ${k} must be a name of letters, digits and ordinary punctuation, up to 120 characters.`);
+      out[k] = s;
+    }
+  }
+  return out;
+}
+
+const yearStart = (s) => (s.length === 4 ? `${s}-01-01` : s);
+const yearEnd = (s) => (s.length === 4 ? `${s}-12-31` : s);
+export const nameKey = (v) => alnum(v);
+
+// The filters checked against the rule files and resolved into what the search applies. `parsed` is parseFilters' result (or the raw
+// input; it is parsed again). Throws a plain error for an unknown sector, metro or status, a combination that makes no sense, or a range
+// that is backwards. isDefault is true when no filter was given.
+export function resolveFilters(input, rules) {
+  const f = parseFilters(input);
+  if (f.sector && f.naics) bad('Give a sector or NAICS prefixes, not both.');
+  if (f.metro && (f.state || f.county)) bad('Give a metro, or states and counties, not both.');
+  if (f.county && (!f.state || f.state.length !== 1)) bad('A county needs exactly one state: --state XX --county NAME.');
+  let sectors = rules.sectors;
+  if (f.sector) sectors = f.sector.map((s) => rules.allSectors.find((x) => x.sector === s) ?? bad(`"${s}" is not a sector in the rule file (config.json sba504.sectors: ${rules.allSectors.map((x) => x.sector).join(', ')}).`));
+  if (f.naics) sectors = [{ sector: null, prefixes: f.naics }];
+  let place = { kind: 'metros', cbsas: new Set(rules.metroList.map((m) => m.cbsa)) };
+  if (f.metro) {
+    const cbsas = f.metro.map((m) => rules.metroList.find((x) => x.cbsa === m || x.label.toLowerCase() === m.toLowerCase())?.cbsa ?? bad(`"${m}" is not a metro in metros.json (${rules.metroList.map((x) => `${x.label} ${x.cbsa}`).join(', ')}).`));
+    place = { kind: 'metros', cbsas: new Set(cbsas) };
+  } else if (f.county) place = { kind: 'counties', state: f.state[0], counties: new Set(f.county.map(countyKey)) };
+  else if (f.state) place = { kind: 'states', states: new Set(f.state) };
+  const minUsd = f.min ?? rules.minUsd, maxUsd = f.max ?? rules.maxUsd;
+  if (minUsd > maxUsd) bad(`The minimum first mortgage (${minUsd}${f.min === undefined ? ", the buy box's" : ''}) is above the maximum (${maxUsd}${f.max === undefined ? ", the buy box's" : ''}). Give both when you leave the buy box's range.`);
+  const names = f.status ?? ['active'];
+  let statuses = null;
+  if (names.includes('all')) { if (names.length > 1) bad('Status "all" stands alone.'); }
+  else {
+    statuses = new Set();
+    for (const n of names) (rules.statusGroups.get(n) ?? bad(`"${n}" is not a status group (${[...rules.statusGroups.keys(), 'all'].join(', ')}).`)).forEach((c) => statuses.add(c));
+  }
+  const from = f.approvedFrom ? yearStart(f.approvedFrom) : null, to = f.approvedTo ? yearEnd(f.approvedTo) : null;
+  if (from && to && from > to) bad('The approval range is backwards.');
+  const cFrom = f.chargedOffFrom ? yearStart(f.chargedOffFrom) : null, cTo = f.chargedOffTo ? yearEnd(f.chargedOffTo) : null;
+  if (cFrom && cTo && cFrom > cTo) bad('The charge-off range is backwards.');
+  if ((cFrom || cTo) && statuses && !names.includes('charged-off')) bad('A charge-off date range needs a status that includes charged-off (or all).');
+  const lender = f.lender ? (/^fdic:\d+$/.test(f.lender) ? { key: f.lender, name: null } : { key: null, name: reviewKey(f.lender) }) : null;
+  if (lender && !lender.key && !lender.name) bad('Filter lender must hold a name.');
+  return { given: f, isDefault: !Object.keys(f).length, sectors, place, minUsd, maxUsd, statuses, statusNames: names, from, to, cFrom, cTo, lender, brand: f.brand ? nameKey(f.brand) : null };
+}
+
+// The filters in words, for a stored search and for printing: what was asked and what the defaults were.
+export function describeFilters(r) {
+  return {
+    given: r.given, standing: r.isDefault,
+    sectors: r.sectors.map((s) => s.sector ?? `NAICS ${s.prefixes.join(', ')}`),
+    naicsPrefixes: r.sectors.flatMap((s) => s.prefixes),
+    place: r.place.kind === 'metros' ? { metros: [...r.place.cbsas] } : r.place.kind === 'states' ? { states: [...r.place.states] } : { state: r.place.state, counties: [...r.place.counties] },
+    firstMortgage: { minUsd: r.minUsd, maxUsd: r.maxUsd }, statuses: r.statuses ? r.statusNames : ['all'],
+    approved: { from: r.from, to: r.to }, chargedOff: { from: r.cFrom, to: r.cTo }, lender: r.lender ? (r.lender.key ?? r.lender.name) : null, brand: r.given.brand ?? null,
+  };
+}
+
+// ---- The search ----------------------------------------------------------------------------------------------------------------------
+// createSearch(resolvedFilters, rules, { matchOf, stored }) returns { addTable(table), finish() }. Tables are fed one at a time (the two
+// 504 files are about 60 MB each, so a table can be dropped once its rows are read). `matchOf(lender)` is the lender match (only a lender
+// filter needs it). `stored` (the standing view only) is the stored loans by id: a stored loan is followed whatever its status is now, so
+// a loan that was active last quarter and is paid off now is read, and its change recorded.
+// finish() returns { loans, counts }: the records, in file order, and how many rows survived each filter in turn (cumulative):
+//   rows, place, sector, status, size, approved, chargedOff, brand, lender   (and `matched`, the last)
+export function createSearch(filters, rules, { matchOf = null, stored = null } = {}) {
+  const old = stored && !(stored instanceof Set) ? stored : {};
+  const known = stored instanceof Set ? stored : new Set(Object.keys(old));
+  const stages = { rows: 0, place: 0, sector: 0, status: 0, size: 0, approved: 0, chargedOff: 0, brand: 0, lender: 0 };
+  const extra = { programOther: 0, followed: 0, duplicateIds: 0, kept: 0 };
+  const seen = new Map(), records = [];
+  const p = filters.place;
+  const placeOk = (c, metro) => (p.kind === 'metros' ? !!metro && p.cbsas.has(metro.cbsa) : p.kind === 'states' ? p.states.has(upper(tidy(c.ProjectState))) : upper(tidy(c.ProjectState)) === p.state && p.counties.has(countyKey(c.ProjectCounty)));
+  const inRange = (v, from, to) => (!from && !to) || (v !== null && (!from || v >= from) && (!to || v <= to));
+  const fileSectors = rules.allSectors;
+  function addTable(table) {
+    for (const cells of table.rows) {
+      const c = rowObject(cells, table.at);
+      const program = upper(tidy(c.Program));
+      if (program && program !== '504') { extra.programOther++; continue; }
+      stages.rows++;
+      const metro = metroOfProject(c.ProjectState, c.ProjectCounty, rules);
+      const naics = tidy(c.NaicsCode);
+      const status = upper(tidy(c.LoanStatus));
+      const first = money(c.ThirdPartyDollars);
+      const approved = dateOrNull(c.ApprovalDate), off = dateOrNull(c.ChargeOffDate);
+      // Each stage counts a row only if it passed the ones before it.
+      let ok = placeOk(c, metro); if (ok) stages.place++;
+      ok = ok && filters.sectors.some((s) => s.prefixes.some((x) => naics.startsWith(x))); if (ok) stages.sector++;
+      ok = ok && (!filters.statuses || filters.statuses.has(status)); if (ok) stages.status++;
+      ok = ok && first !== null && first >= filters.minUsd && first <= filters.maxUsd; if (ok) stages.size++;
+      ok = ok && inRange(approved, filters.from, filters.to); if (ok) stages.approved++;
+      ok = ok && inRange(off, filters.cFrom, filters.cTo); if (ok) stages.chargedOff++;
+      ok = ok && (!filters.brand || nameKey(tidy(c.FranchiseName)) === filters.brand); if (ok) stages.brand++;
+      if (ok && filters.lender) {
+        if (filters.lender.name) ok = reviewKey(tidy(c.ThirdPartyLender_Name)) === filters.lender.name;
+        else { const m = matchOf?.({ name: tidy(c.ThirdPartyLender_Name), city: tidy(c.ThirdPartyLender_City), state: tidy(c.ThirdPartyLender_State) }, upper(tidy(c.ProjectState))); ok = m?.status === 'matched' && m.key === filters.lender.key; }
+      }
+      if (ok) stages.lender++;
+      // The id is worked out for a row that passed, and for every row once loans are stored (a stored loan is followed wherever the file now puts it).
+      if (!ok && !known.size) continue;
+      const base = loanId(c);
+      const n = (seen.get(base) ?? 0) + 1;
+      const id = n === 1 ? base : `${base}~${n}`;
+      const follow = known.has(id);
+      if (!ok && !follow) continue;
+      seen.set(base, n);
+      if (n > 1) extra.duplicateIds++;
+      extra.kept++;
+      if (!ok) extra.followed++;
+      const was = old[id];
+      records.push(buildRecord(c, { sector: sectorOf(naics, fileSectors) ?? was?.sector ?? null, metro: metro ?? was?.metro ?? null, id }));
+    }
+  }
+  return { addTable, finish: () => ({ loans: records, counts: { ...stages, ...extra, matched: stages.lender } }) };
+}
+
+// ---- The summary of a set of loans ------------------------------------------------------------------------------------------------
+const plus = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
+const bump = (o, k, dollars) => { const e = (o[k] ??= { projects: 0, firstMortgageDollars: 0 }); e.projects++; e.firstMortgageDollars += dollars ?? 0; };
+const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+const sansStamp = ({ builtAt, runId, ...rest }) => stable(rest);
+
+// The lender of a loan, matched to a bank (src/lenders.mjs matchLender: an alias, then the exact normalised name narrowed by state and
+// city; one bank is a match, several are ambiguous, none is unmatched; nothing fuzzy), cached by name, city and state.
+export function lenderMatcher({ institutions = {}, aliases = {} } = {}) {
+  const memo = new Map();
+  const match = (lender, projectState = null) => {
+    const k = `${reviewKey(lender?.name)}|${upper(lender?.state)}|${upper(lender?.city)}`;
+    if (!memo.has(k)) memo.set(k, matchLender({ role: 'lender', name: lender?.name ?? '', city: lender?.city, state: lender?.state }, { institutions, aliases, documentState: projectState }));
+    return memo.get(k);
+  };
+  match.key = (lender) => `${reviewKey(lender?.name)}|${upper(lender?.state)}|${upper(lender?.city)}`;
+  return match;
+}
+
+// Counts and dollars of loans, by matched bank; and the review list of lender names that matched no bank or several. `loans` are records.
+// Counts only: no borrower, no address. Returns { perBank: Map(key -> counts), review: [...], setAside: [...], totals }.
+export function summarizeLoans(loans, { match, institutions = {} }) {
+  const perBank = new Map(), review = new Map(), aside = new Map();
+  const totals = { projects: 0, firstMortgageDollars: 0, matched: 0, matchedDollars: 0, ambiguous: 0, unmatched: 0, setAside: 0 };
+  const lenders = { matched: new Set(), ambiguous: new Set(), unmatched: new Set() };
+  for (const l of loans) {
+    const m = match(l.lender, l.projectState);
+    const dollars = l.firstMortgageDollars ?? 0;
+    const lk = match.key(l.lender);
+    totals.projects++; totals.firstMortgageDollars += dollars;
+    if (m.status === 'matched') {
+      totals.matched++; totals.matchedDollars += dollars; lenders.matched.add(lk);
+      const i = institutions?.[m.key.slice(5)] ?? {};
+      const e = perBank.get(m.key) ?? { key: m.key, bank: { name: i.NAME ?? null, city: i.CITY ?? null, state: i.STALP ?? null }, projects: 0, firstMortgageDollars: 0, largestFirstMortgage: 0, byStatus: {}, byMetro: {}, bySector: {}, byApprovalYear: {} };
+      perBank.set(m.key, e);
+      e.projects++; e.firstMortgageDollars += dollars; e.largestFirstMortgage = Math.max(e.largestFirstMortgage, dollars);
+      plus(e.byStatus, l.status ?? 'unknown');
+      bump(e.byMetro, l.metro?.label ?? 'outside the six metros', dollars); bump(e.bySector, l.sector ?? 'other', dollars); bump(e.byApprovalYear, String(approvalYear(l) ?? 'unknown'), dollars);
+    } else if (m.status === 'set-aside') {
+      totals.setAside++;
+      const k = m.class === 'person' ? 'person' : `${m.class}:${reviewKey(m.name)}`;
+      const e = aside.get(k) ?? { name: m.class === 'person' ? PERSON_WITHHELD : m.name, class: m.class, why: SET_ASIDE[m.class], projects: 0 };
+      e.projects++; aside.set(k, e);
+    } else {
+      totals[m.status]++; lenders[m.status].add(lk);
+      const e = review.get(lk) ?? { name: l.lender.name, city: l.lender.city, state: l.lender.state, status: m.status, bankLike: bankLike(m.matchedName || m.name), candidates: m.candidates ?? [], suggestions: m.suggestions ?? [], projects: 0, firstMortgageDollars: 0, metros: [] };
+      e.projects++; e.firstMortgageDollars += dollars;
+      const label = l.metro?.label ?? 'outside the six metros';
+      if (!e.metros.includes(label)) e.metros.push(label);
+      review.set(lk, e);
+    }
+  }
+  const entries = [...review.values()].sort((a, b) => (Number(b.bankLike) - Number(a.bankLike)) || (Number(b.status === 'ambiguous') - Number(a.status === 'ambiguous')) || (b.projects - a.projects) || (a.name < b.name ? -1 : 1));
+  const setAside = [...aside.values()].sort((a, b) => (a.class !== b.class ? (a.class < b.class ? -1 : 1) : b.projects - a.projects || (a.name < b.name ? -1 : 1)));
+  return { perBank, review: entries, setAside, totals: { ...totals, lendersMatched: lenders.matched.size, lendersAmbiguous: lenders.ambiguous.size, lendersUnmatched: lenders.unmatched.size } };
+}
+
+// The whole search over parsed tables: filters -> { loans, perBank, review, setAside, counts, totals }. `ctx` holds the rules, the
+// institution list and the aliases (for the lender match). Pure. The standing view and an ad hoc search both call it.
+export function searchTables(tables, input, { rules, institutions = {}, aliases = {}, stored = null } = {}) {
+  const filters = resolveFilters(input, rules);
+  const match = lenderMatcher({ institutions, aliases });
+  const s = createSearch(filters, rules, { matchOf: (lender, state) => match(lender, state), stored });
+  for (const t of tables) s.addTable(t);
+  const { loans, counts } = s.finish();
+  const sum = summarizeLoans(loans, { match, institutions });
+  return { filters, loans, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts, totals: sum.totals };
+}
+
+// ---- The quarter's change ---------------------------------------------------------------------------------------------------------
+// Pure. `store` is the stored loans by id; `incoming` the records this read built. A new id is stored with this file's as-of date as its
+// first sighting; a known id whose content hash differs is updated (and the changed fields named); a known id with the same hash is left
+// as it is (the same object, so nothing is rewritten and a re-read of the same file is a no-op). A stored loan the file does not list
+// now stays, as last seen: it is counted as unlisted, and the index leaves it out of every count. Within one read an id counts once.
+// `baseline` is true on the first read ever: its "new" loans are the starting list, not a quarter's news.
+export function diffLoans(store = {}, incoming = [], { asOf, previousAsOf = null, runId = null, now = new Date(), source = null } = {}) {
+  const at = now.toISOString();
+  const baseline = !Object.keys(store).length;
+  const byId = new Map();
+  for (const r of incoming) byId.set(r.id, r);
+  const next = { ...store };
+  const added = [], changed = [], unchanged = [], statusChanges = [];
+  let restamped = 0;
+  for (const rec of [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    const old = store[rec.id];
+    const stamped = { ...rec, contentHash: hashLoan(rec), contextOnly: true, ...(source ? { _source: source } : {}) };
+    if (!old) { next[rec.id] = { ...stamped, firstSeenAsOf: asOf, firstRunId: runId, lastSeenAsOf: asOf, updatedAsOf: null, previousStatus: null, statusChangedAsOf: null }; added.push(rec.id); continue; }
+    if (old.contentHash === stamped.contentHash) {
+      unchanged.push(rec.id);
+      if (old.lastSeenAsOf !== asOf) { next[rec.id] = { ...old, lastSeenAsOf: asOf, ...(source ? { _source: source } : {}) }; restamped++; }
+      continue;
+    }
+    const fields = CONTENT.filter((k) => stable(old[k]) !== stable(rec[k]));
+    const statusMoved = old.status !== rec.status;
+    next[rec.id] = { ...old, ...stamped, firstSeenAsOf: old.firstSeenAsOf, firstRunId: old.firstRunId, lastSeenAsOf: asOf, updatedAsOf: asOf,
+      previousStatus: statusMoved ? old.status : old.previousStatus ?? null, statusChangedAsOf: statusMoved ? asOf : old.statusChangedAsOf ?? null };
+    changed.push({ id: rec.id, fields });
+    if (statusMoved) statusChanges.push({ id: rec.id, old: old.status, new: rec.status });
+  }
+  const unlisted = Object.values(store).filter((r) => !byId.has(r.id) && r.lastSeenAsOf !== asOf).map((r) => r.id);
+  const newlyUnlisted = unlisted.filter((id) => store[id].lastSeenAsOf === previousAsOf);
+  return { next, added, changed, unchanged, statusChanges, unlisted, newlyUnlisted, restamped, baseline, at };
+}
+
+// Writes the loans after a diff, only when something was added, changed or re-stamped, and appends the change log (sba504/changes.jsonl):
+// one line for a new loan (its id), one for each changed field (the field's name; its value only for `status`, whose values are the
+// point), one for a loan the file stopped listing. No borrower, no address, no amount. On the first read, one baseline line replaces a
+// line per loan. Returns whether the loans file was written.
+export function writeLoanDiff(dir, diff, { runId, asOf }) {
+  const P = sba504Paths(dir);
+  const dirty = !!(diff.added.length || diff.changed.length || diff.restamped);
+  if (dirty) writeJson(P.loans, diff.next);
+  const line = (x) => appendJsonl(P.changes, { runId, asOf, at: diff.at, ...x });
+  if (diff.baseline) { if (diff.added.length) line({ kind: 'baseline', loans: diff.added.length }); }
+  else for (const id of diff.added) line({ kind: 'new', id });
+  for (const c of diff.changed) for (const field of c.fields) {
+    const s = field === 'status' ? diff.statusChanges.find((x) => x.id === c.id) : null;
+    line(s ? { kind: 'changed', id: c.id, field, old: s.old, new: s.new } : { kind: 'changed', id: c.id, field, old: CONTEXT_ONLY_VALUE, new: CONTEXT_ONLY_VALUE });
+  }
+  for (const id of diff.newlyUnlisted) line({ kind: 'unlisted', id });
+  return dirty;
+}
+
+// ---- The index (the standing view) ---------------------------------------------------------------------------------------------------
+// The loans that count: active by the rule file's statuses, and listed in the latest file.
+export const countsAsActive = (r, rules, asOf) => rules.active.has(upper(r.status)) && (!asOf || r.lastSeenAsOf === asOf);
+
+// Matches every stored loan's lender to a bank, then writes each bank's file (counts and dollars, no borrower, no address), the review list
+// of lender names that matched no bank or several, and the index's counts into the state. Reads the stored loans, the FDIC institution list
+// and the aliases; never the network. Returns counts only.
+export function buildSba504Index({ dir, rules, now = new Date(), runId = null, institutions, aliases } = {}) {
+  const P = sba504Paths(dir);
+  const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
+  const al = aliases ?? loadAliases(dir);
+  const state = readSba504State(dir);
+  const asOf = state.asOf;
+  const at = now.toISOString();
+  const loans = Object.values(readSba504Loans(dir));
+  const match = lenderMatcher({ institutions: inst, aliases: al });
+  const baseline = !!state.baselineAsOf && state.baselineAsOf === asOf;
+  const listed = (l) => !asOf || l.lastSeenAsOf === asOf;
+  const live = loans.filter((l) => listed(l) && countsAsActive(l, rules, asOf));
+  const sum = summarizeLoans(live, { match, institutions: inst });
+  // What changed in the latest file, and what has left the list, by bank: counts only.
+  const quarter = new Map();
+  const tally = (key) => { if (!quarter.has(key)) quarter.set(key, { new: 0, statusChanges: {}, closed: {} }); return quarter.get(key); };
+  for (const l of loans) {
+    const m = match(l.lender, l.projectState);
+    if (m.status !== 'matched') continue;
+    const t = tally(m.key);
+    if (!baseline && l.firstSeenAsOf === asOf) t.new++;
+    if (l.statusChangedAsOf === asOf && l.previousStatus) plus(t.statusChanges, `${l.previousStatus} > ${l.status}`);
+    if (listed(l) && !rules.active.has(upper(l.status))) plus(t.closed, l.status ?? 'unknown');
+  }
+  let bankFilesWritten = 0;
+  const known = new Set(listFiles(P.banksDir, '.json').map((f) => f.replace(/\.json$/, '')).filter((f) => /^fdic-\d+$/.test(f)).map((f) => `fdic:${f.slice(5)}`));
+  for (const key of [...new Set([...sum.perBank.keys(), ...known])].sort()) {
+    const e = sum.perBank.get(key);
+    const t = quarter.get(key) ?? { new: 0, statusChanges: {}, closed: {} };
+    const rec = { key, builtAt: at, runId, asOf, contextOnly: true, note: CONTEXT_NOTE, area: AREA_NOTE, notes: [...LABEL_LIST],
+      bank: e?.bank ?? null,
+      counts: { projects: e?.projects ?? 0, firstMortgageDollars: e?.firstMortgageDollars ?? 0, largestFirstMortgage: e?.largestFirstMortgage ?? 0, byStatus: sorted(e?.byStatus ?? {}), byMetro: sorted(e?.byMetro ?? {}),
+        bySector: sorted(e?.bySector ?? {}), byApprovalYear: sorted(e?.byApprovalYear ?? {}) },
+      closed: sorted(t.closed), lastQuarter: { asOf, baseline, new: t.new, statusChanges: sorted(t.statusChanges) } };
+    const old = readJson(P.bank(key), null);
+    if (old && sansStamp(old) === sansStamp(rec)) continue;
+    writeJson(P.bank(key), rec);
+    bankFilesWritten++;
+  }
+  const reviewRec = { builtAt: at, runId, asOf, contextOnly: true, note: CONTEXT_NOTE, entries: sum.review, setAside: sum.setAside };
+  const oldReview = readJson(P.review, null);
+  if (!oldReview || sansStamp(oldReview) !== sansStamp(reviewRec)) writeJson(P.review, reviewRec);
+  const t = sum.totals;
+  const counts = { loans: loans.length, active: live.length, notActive: loans.filter((l) => listed(l) && !rules.active.has(upper(l.status))).length, unlisted: loans.filter((l) => !listed(l)).length,
+    firstMortgageDollars: t.firstMortgageDollars, matched: t.matched, matchedDollars: t.matchedDollars, ambiguous: t.ambiguous, unmatched: t.unmatched, setAside: t.setAside,
+    banks: sum.perBank.size, lendersMatched: t.lendersMatched, lendersAmbiguous: t.lendersAmbiguous, lendersUnmatched: t.lendersUnmatched, review: sum.review.length, bankFilesWritten };
+  writeJson(P.state, { ...readSba504State(dir), index: { builtAt: at, runId, asOf, counts } });
+  return counts;
+}
+
+// The per-bank summary, for printing: every bank file, largest first-mortgage total first. Counts and dollars only.
+export function bankSummaries(dir) {
+  const P = sba504Paths(dir);
+  return listFiles(P.banksDir, '.json').map((f) => readJson(join(P.banksDir, f), null)).filter((b) => b?.key && b.counts?.projects > 0)
+    .sort((a, b) => (b.counts.firstMortgageDollars - a.counts.firstMortgageDollars) || (a.key < b.key ? -1 : 1));
+}
+
+// A bank's loans, or a metro's, from the stored loan-level records (the standing view), for a principal only. Active and listed in the
+// latest file, as the bank's file counts them.
+export function loansFor({ dir, rules, key = null, metro = null, institutions, aliases } = {}) {
+  const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
+  const al = aliases ?? loadAliases(dir);
+  const match = lenderMatcher({ institutions: inst, aliases: al });
+  const asOf = readSba504State(dir).asOf;
+  const want = metro ? String(metro).toLowerCase() : null;
+  return Object.values(readSba504Loans(dir)).filter((l) => countsAsActive(l, rules, asOf)).filter((l) => {
+    if (want && !(String(l.metro?.label ?? '').toLowerCase() === want || l.metro?.cbsa === want)) return false;
+    if (key) { const m = match(l.lender, l.projectState); if (!(m.status === 'matched' && m.key === key)) return false; }
+    return true;
+  }).sort((a, b) => (b.firstMortgageDollars ?? 0) - (a.firstMortgageDollars ?? 0) || (a.id < b.id ? -1 : 1));
+}
+
+// ---- A saved search -----------------------------------------------------------------------------------------------------------------
+// sba504/searches/<name>.json: the filters used, the file's as-of date, the honest-label notes, the per-bank summary, the review list and
+// the loans with their site fields. Context for principals only, under the same rules as the rest of sba504/ (never scored, never given
+// to a model: the same load list covers it). No diff and no change log: a search is a snapshot, rerun when wanted. It is capped (the rule
+// file's maxSearchLoans): a search that finds more stores nothing, and the caller says how many it found and asks for narrower filters.
+export const searchRel = (name) => `sba504/searches/${safeId(name)}.json`;
+export const searchPath = (dir, name) => join(dir, 'sba504', 'searches', `${safeId(name)}.json`);
+export const readSearch = ({ dir, name }) => readJson(searchPath(dir, name), null);
+export const listSearches = (dir) => listFiles(join(dir, 'sba504', 'searches'), '.json').map((f) => f.replace(/\.json$/, ''));
+
+// The part of a search result that is stored. `result` is searchTables' (or the runner's) result.
+export function searchRecord({ name, result, asOf, runId, now = new Date(), match }) {
+  return {
+    name, builtAt: now.toISOString(), runId, asOf, contextOnly: true, note: CONTEXT_NOTE, area: AREA_NOTE, notes: [...LABEL_LIST],
+    filters: describeFilters(result.filters), counts: { ...result.counts, ...result.totals },
+    perBank: [...result.perBank.values()].sort((a, b) => b.firstMortgageDollars - a.firstMortgageDollars || (a.key < b.key ? -1 : 1)),
+    review: result.review, setAside: result.setAside,
+    loans: result.loans.map((l) => { const m = match(l.lender, l.projectState); return { ...l, bank: m.status === 'matched' ? m.key : null, lenderMatch: m.status }; }),
+  };
+}
+
+// Stores a search under its name, unless it is over the cap. Returns { stored, reason, found, cap }.
+export function saveSearch({ dir, name, result, asOf, runId, now, rules, match }) {
+  safeId(name);
+  const found = result.loans.length, cap = rules.maxSearchLoans;
+  if (found > cap) return { stored: false, found, cap, reason: `The search found ${found} loans, more than the ${cap} a stored search may hold (config.json sba504.maxSearchLoans). Nothing was stored. Narrow the filters (a metro, a state, a size range, a status or an approval range) and run it again; the per-bank summary above still stands.` };
+  writeJson(searchPath(dir, name), searchRecord({ name, result, asOf, runId, now, match }));
+  return { stored: true, found, cap, reason: null };
+}
+
+// ---- The command line's flags -------------------------------------------------------------------------------------------------------
+// --sector hospitality  --naics 7211,7225  --metro denver,"las vegas"  --state CO,AZ  --state CO --county "Clear Creek"  --min 2000000  --max 8000000
+// --status active|paid-in-full|charged-off|cancelled|all  --approved-from 2015  --approved-to 2019-06-30  --charged-off-from 2020  --charged-off-to 2022
+// --lender fdic:12345 | --lender "Exact Lender Name"  --brand "Exact Brand Name"
+// and, for the command, --save NAME  --principals  --force  --offline  --json. Any other flag is refused.
+export const FLAG_FILTERS = Object.freeze({ sector: 'sector', naics: 'naics', metro: 'metro', state: 'state', county: 'county', min: 'min', max: 'max', status: 'status', 'approved-from': 'approvedFrom', 'approved-to': 'approvedTo',
+  'charged-off-from': 'chargedOffFrom', 'charged-off-to': 'chargedOffTo', lender: 'lender', brand: 'brand' });
+export const SEARCH_OPTIONS = Object.freeze(['save', 'principals', 'force', 'offline', 'json']);
+export function filtersFromFlags(flags = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(flags)) {
+    if (SEARCH_OPTIONS.includes(k)) continue;
+    if (!FLAG_FILTERS[k]) bad(`Unknown option --${String(k).slice(0, 40)}. The filters are: ${Object.keys(FLAG_FILTERS).map((x) => `--${x}`).join(' ')}; the options are: ${SEARCH_OPTIONS.map((x) => `--${x}`).join(' ')}.`);
+    if (v === true || v === undefined || v === '') bad(`--${k} needs a value.`);
+    out[FLAG_FILTERS[k]] = v;
+  }
+  return out;
+}
+
+// ---- A job's parameters (the platform worker and the web app's queue) -------------------------------------------------------------------
+// { force?: boolean, filters?: object, name?: string }, nothing else. No parameters: the standing view. Filters need a name to be stored
+// under, and a name needs filters (a name alone would store the standing view under it, which the standing view already is). Returns the
+// parameters as the job should carry them; throws a plain error for an unknown key, a wrong type or a bad filter.
+export const JOB_PARAM_KEYS = Object.freeze(['force', 'filters', 'name']);
+export function jobParams(p, rules) {
+  if (p === null || p === undefined) return {};
+  if (typeof p !== 'object' || Array.isArray(p)) throw new Error('The SBA 504 job takes an object of parameters.');
+  for (const k of Object.keys(p)) if (!JOB_PARAM_KEYS.includes(k)) throw new Error(`Unknown SBA 504 job parameter "${String(k).slice(0, 40)}". The parameters are: ${JOB_PARAM_KEYS.join(', ')}.`);
+  if (p.force !== undefined && typeof p.force !== 'boolean') throw new Error('The SBA 504 job parameter force must be true or false.');
+  const filters = parseFilters(p.filters);
+  if (p.name !== undefined && p.name !== null) { if (typeof p.name !== 'string') throw new Error('The saved search name must be text.'); safeId(p.name); }
+  const searching = Object.keys(filters).length > 0;
+  if (searching && !p.name) throw new Error('A search with filters needs a name to be stored under (lowercase letters, digits, hyphens and underscores).');
+  if (!searching && p.name) throw new Error('A name is for a search with filters; with no filters the job refreshes the standing view.');
+  if (rules && searching) resolveFilters(filters, rules);
+  return { ...(p.force ? { force: true } : {}), ...(searching ? { filters, name: p.name } : {}) };
+}
+
+export { sourceBlock };

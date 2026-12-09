@@ -34,6 +34,7 @@ Start with `docs/prd-signal-pipeline.md` for the pipeline, and `docs/research-ag
     - the first real county, Caldwell County, TX (its posted notices of trustee's sale, read weekly on a principal's decision of 2026-11-18, each notice's OCR text read with `pdftotext` from poppler-utils), and the weekly worker job `loans.watch`, whose migration is written but not applied.
 
     No other county adapter exists yet;
+  - SBA 504 first mortgages (`docs/sba-504.md`, `outbound sources run sba504`, `outbound sba504 ...`): built. The SBA's quarterly file of every 504 loan, kept for hotels in the six metros as a holdings census: one file per bank, the quarter's change, saved ad hoc searches. Context for principals only; its worker job `sources.sba504` has a migration that is written but not applied;
   - servicers as scored candidates (E4-S3);
   - a contact-data vendor's API (E7-S2 tests a vendor's exported results; no vendor is wired in);
   - deploying the platform (E12-S7);

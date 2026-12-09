@@ -54,11 +54,12 @@
     "cmbsReportingDay": 15
   },
   "health": {
-    "_note": "System health: failed or suspect source runs in the window, and stale sources. A source is stale when its last ok run is older than staleDays (scoring: the last scoring run). PLACEHOLDERS, matched to the worker schedule: FDIC weekly, CMBS monthly, SEC filings daily on weekdays.",
+    "_note": "System health: failed or suspect source runs in the window, and stale sources. A source is stale when its last ok run is older than staleDays (scoring: the last scoring run). PLACEHOLDERS, matched to the worker schedule: FDIC weekly, CMBS monthly, SEC filings daily on weekdays, SBA 504 monthly (a check is one small request between the SBA's quarterly files).",
     "staleDays": {
       "fdic": 8,
       "edgar": 35,
       "filings": 4,
+      "sba504": 45,
       "scoring": 8
     }
   }

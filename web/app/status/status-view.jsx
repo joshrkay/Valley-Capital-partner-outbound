@@ -5,7 +5,7 @@ import { when, period } from '../../lib/format.mjs';
 import { healthSummary, sendingLine, jobLabel, jobResultLine, sourceLabel, QUEUE_HELP } from '../../lib/status-view.mjs';
 import { Icon, Tile } from '../icons.jsx';
 import { PageHead, Note, Chip, Disclosure } from '../ui.jsx';
-import { queueSourcesAction, queueScoreAction, queueEdgarAction } from './actions.js';
+import { queueSourcesAction, queueScoreAction, queueEdgarAction, queueSba504Action } from './actions.js';
 
 const STATUS_CHIP = { done: ['done', 'Done'], failed: ['stop', 'Failed'], running: ['back', 'Running'], queued: ['', 'Waiting'] };
 
@@ -30,6 +30,7 @@ export default function StatusView({ s, cov, covError, reminders = [], counties 
           <div className="card-body refresh">
             <form action={queueSourcesAction}><button type="submit" className="btn">Queue FDIC pull</button><p className="small muted">{QUEUE_HELP.fdic}</p></form>
             <form action={queueEdgarAction}><button type="submit" className="btn">Queue CMBS pull (SEC EDGAR)</button><p className="small muted">{QUEUE_HELP.edgar}</p></form>
+            <form action={queueSba504Action}><button type="submit" className="btn">Queue SBA 504 pull</button><label className="check small"><input type="checkbox" name="force" /> Download again even if the SBA's date has not changed</label><p className="small muted">{QUEUE_HELP.sba504}</p></form>
             <form action={queueScoreAction}><button type="submit" className="btn">Queue scoring</button><label className="check small"><input type="checkbox" name="draftBuybox" /> With the draft buy box (the list is then marked not final)</label><p className="small muted">{QUEUE_HELP.score}</p></form>
           </div>
         </section>

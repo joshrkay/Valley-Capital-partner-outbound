@@ -10,5 +10,6 @@ async function queue(fn, ok) {
   redirect('/status');
 }
 export const queueEdgarAction = async () => queue((ctx) => ops.queueEdgar(ctx.client), 'CMBS (SEC EDGAR) pull queued.');
+export const queueSba504Action = async (fd) => queue((ctx) => ops.queueSba504(ctx.client, { force: fd.get('force') === 'on' }), 'SBA 504 pull queued.');
 export const queueSourcesAction = async () => queue((ctx) => ops.queueSources(ctx.client), 'FDIC pull queued.');
 export const queueScoreAction = async (fd) => queue((ctx) => ops.queueScore(ctx.client, { draftBuybox: fd.get('draftBuybox') === 'on' }), 'Scoring queued.');

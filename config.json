@@ -64,6 +64,28 @@
     "minIntervalMs": 1000,
     "minRowsPerWeek": 5
   },
+  "sba504": {
+    "_note": "SBA 504 first mortgages (docs/sba-504.md, outbound sources run sba504). A holdings census, context for principals only: never scored, never given to a model, never in a message. The SBA's quarterly public file of every 504 loan names the bank that made the first mortgage and its size. The files are found in the catalogue (catalogueUrl, the dataset datasetId, the distributions whose title matches filePattern), never by file name, because the names change every quarter. The pull reads the catalogue first and does nothing more when its as-of date is the one stored, unless forced. sectors: the buy-box sector to NAICS prefixes; ONLY hospitality is mapped, because a 504 borrower must occupy the property, so a NAICS code cannot tell an investor-owned apartment building or shopping centre from an owner's own premises. Adding a sector is a change to this map and nothing else. activeStatuses: the statuses that count as active, with the SBA data dictionary's wording (checked 2026-12-09; the 504 sheet gives EXEMPT as 'The status of loans that have been disbursed but have not been cancelled, paid in full, or charged off are exempt from disclosure under FOIA Exemption 4'; it lists NOT FUNDED as 'Undisbursed' and does not define COMMIT, which the 7(a) sheet gives as 'Undisbursed'; the files carry both, and the principal's decision of 2026-12-09 counts COMMIT as active and NOT FUNDED as not). statusGroups: the other groups a search may ask for. The size bounds come from buybox.json loanSize and the metros from metros.json. maxSearchLoans: a saved search holding more loans than this is not stored. minIntervalMs: at least this long between requests (robots.txt sets no Crawl-delay). maxBytes and timeoutMs: the largest file read and the longest one request may take. userAgent names the firm and its web site, with no person and no email address.",
+    "userAgent": "Valley Capital Partners (public-data research; https://valleycapitalpartner.com)",
+    "catalogueUrl": "https://data.sba.gov/data.json",
+    "datasetId": "SBA-OHA-2016-08-001",
+    "filePattern": "^FOIA - 504\\b",
+    "hosts": ["data.sba.gov"],
+    "minIntervalMs": 5000,
+    "maxBytes": 300000000,
+    "timeoutMs": 900000,
+    "maxSearchLoans": 3000,
+    "sectors": { "hospitality": ["7211"] },
+    "activeStatuses": {
+      "EXEMPT": "Disbursed and not cancelled, paid in full or charged off. SBA data dictionary: 'The status of loans that have been disbursed but have not been cancelled, paid in full, or charged off are exempt from disclosure under FOIA Exemption 4'. The SBA withholds the detailed status.",
+      "COMMIT": "Approved and not yet disbursed. SBA data dictionary (7(a) sheet): 'COMMIT = Undisbursed'; the 504 sheet does not list COMMIT."
+    },
+    "statusGroups": {
+      "paid-in-full": ["PIF"],
+      "charged-off": ["CHGOFF"],
+      "cancelled": ["CANCLD", "NOT FUNDED"]
+    }
+  },
   "counties": {
     "_note": "County records watchers (docs/county-loans.md; county-data-build-vs-buy 3.4 and 5.2, component 9). Each county's adapter is registered in src/counties.mjs; a county is watched once a principal lists its source id in watch, after its robots.txt and terms are read and dated (D-B8) and its decision is recorded in sources.json. Caldwell County, TX (tx-caldwell-notices-of-sale) is watched from 2026-11-18, on a principal's decision of that date; the worker reads every watched county each Monday (job loans.watch). userAgent: the firm's name and a monitored business contact, sent with every request. minIntervalMs: at least this long between requests to a county host (the county playbook's 3 a minute); a source's own pacing (Caldwell: 21 seconds) or a longer Crawl-delay in robots.txt wins. maxBytes: the most of one list page read. maxDocumentBytes: the most of one linked document (a scanned notice) read. maxDocumentsPerRun: the most linked documents fetched in one run; the rest wait for the next. backfillDays: on a source's first run, only documents its list dates within this many days are read; older ones are recorded as history and never fetched. freshDays: the verify check fails when a source's last good run is older. PLACEHOLDERS for a principal to review.",
     "userAgent": "Valley Capital Partners josh@valleycapitalpartner.com",
