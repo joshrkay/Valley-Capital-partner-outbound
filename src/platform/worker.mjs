@@ -15,6 +15,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
+import { runSweep, sweepSummary } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -27,7 +28,7 @@ import { buildCmbsLinks } from '../cmbslinks.mjs';
 import { lookupParcels } from '../parcels.mjs';
 import { realSleep } from '../sources/http.mjs';
 
-export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
+export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CHANNELS = ['email', 'letter', 'call', 'linkedin_note'];
 
@@ -152,6 +153,12 @@ export async function runJob({ client, job, rules, deps = {} }) {
       const now = deps.now?.() ?? new Date();
       const { result } = await client.unitOfWork(triageLoads(ymd(now)), (dir) => runTriage({ dir, rules: rules.triage, metros: rules.metros, scoring: rules.scoring, buybox: rules.buybox, since: p.since, now }));
       return { ok: true, summary: triageSummary(result) };
+    }
+    case 'sweep.run': {   // the disclosure sweep: internal, for the principals; its result holds counts, verdict counts and cost, never names
+      const env = deps.env ?? process.env;
+      if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
+      const { result } = await client.unitOfWork(LOADS.sweep, (dir) => runSweep({ dir, models: rules.models, buybox: rules.buybox, params: p, env, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), { retries: 0 });
+      return { ok: !!result.ok, summary: sweepSummary(result) };
     }
     case 'research.run': {
       const model = deps.makeModelClient ? await deps.makeModelClient({ timeout: rules.models.research.timeoutMs }) : null;

@@ -52,6 +52,10 @@ export const LOADS = Object.freeze({
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
   // scoring.
   cmbs: ['loans/docs/', 'loans/parcels/', 'loans/cmbs.json', 'sources/edgar/trusts.json', 'sources/edgar/loans.json', 'sources/edgar/state.json'],
+  // The disclosure sweep (src/sweep.mjs): the candidate list, its decisions and aliases, the suppression list, the FDIC institution list (the
+  // bank's own website host) and its own folder. Internal, for principals only: no model-facing action (research, draft, approve, call prep,
+  // call notes, the call desk) loads sweeps/, and neither does scoring (test/sweep-handoff.test.mjs).
+  sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sweeps/'],
   sales: ['sources/', 'sales/', 'intermediaries/'],   // next-five E19-S1: the intermediary registry is rebuilt with the ledger
   // Intermediaries (next-five E19): the registry, a principal's records and registrations; the ledger and CMBS loans it is built from;
   // the suppression list (an NDA under an advisor's agreement goes there). No model-facing action loads intermediaries/.
