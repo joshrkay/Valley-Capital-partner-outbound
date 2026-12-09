@@ -38,22 +38,14 @@ import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mj
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
 import { loadRules } from './rules.mjs';
-import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed } from './sweep.mjs';
+import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 const lower = (v) => str(v).toLowerCase();
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// A bank's name for comparing: `norm`, a leading "The" and trailing legal suffixes dropped (N.A., National Association, Inc, Corp,
-// Corporation, Co, Company). Anything else, "& Trust" included, stays: "Bank" and "Bank & Trust" are not the same bank.
-const LEGAL_SUFFIX = [['national', 'association'], ['n', 'a'], ['na'], ['incorporated'], ['inc'], ['corporation'], ['corp'], ['company'], ['co']];
-export function canonBank(name) {
-  let t = norm(name).split(' ').filter(Boolean);
-  if (t[0] === 'the') t = t.slice(1);
-  for (let again = true; again;) { again = false; for (const suf of LEGAL_SUFFIX) if (t.length > suf.length && suf.every((w, i) => t.at(-suf.length + i) === w)) { t = t.slice(0, -suf.length); again = true; } }
-  return t.join(' ');
-}
+export { canonBank };
 const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', phoneType: '', timezone: '', mailingAddress: '' });
 
 // ---- Finding a person in text ---------------------------------------------------------------------------------------------------
@@ -293,6 +285,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   // redacted; the verdicts, the basis and the counts are recomputed from the facts that remain. Counted per document changed, and the
   // count is reported only when it is not zero.
   let sweepsChanged = 0;
+  const bankNames = new Set();   // the key and names the sweeps of their own bank use, so the next sweep's check meets the entry
   const bankAliases = readJson(join(dir, 'candidates', 'aliases.json'), {});
   const acctNames = [acct.name, ...(acct.aliases ?? [])].map(canonBank).filter(Boolean);
   // The same bank: its key, a candidate alias of the sweep's bank that is one of the account's names, or the same name once legal suffixes
@@ -310,6 +303,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     if (!doc || typeof doc !== 'object' || !Array.isArray(doc.facts)) continue;
     const lv = sameBank(doc) ? 'strong' : 'contact';
     const strong = lv === 'strong';
+    if (strong) for (const n of [doc.key, doc.name, ...(Array.isArray(bankAliases[doc.key]) ? bankAliases[doc.key] : [])]) if (typeof n === 'string' && n) bankNames.add(n);
     const text = (x) => [x.statement, x.quote, x.sourceUrl, x.personName, x.personTitle].map((v) => String(v ?? '')).join(' \n ');
     const names = (x) => (x?.topic === 'person' && typeof x.personName === 'string' && (m.isName(x.personName, lv) || (strong && akin(x.personName))))
       || m.mentions(text(x), lv)
@@ -339,7 +333,10 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     return e;
   });
   if (target.email && !suppressedEmail(entries, target.email)) entries.push({ type: 'email', hashes: emailHashes(target.email), reason: 'deletion_request', added: ymd(at) });
-  if (target.name && !suppressedPerson(entries, target.name, instNames)) entries.push({ type: 'person', hashes: personHashes(target.name, instNames), reason: 'deletion_request', added: ymd(at) });
+  // The institution names the entry is hashed at: the account's, each with its legal suffixes stripped (canonBank), and the key and names
+  // the sweeps of this bank use (with theirs stripped), so "Zephyr Test Bank, N.A." and "Zephyr Test Bank" meet in both directions.
+  const supNames = [...new Set([...instNames, ...bankNames].flatMap((n) => [n, canonBank(n)]).filter(Boolean))];
+  if (target.name && !suppressedPerson(entries, target.name, supNames)) entries.push({ type: 'person', hashes: personHashes(target.name, supNames), reason: 'deletion_request', added: ymd(at) });
   write('suppression', supPath, sup, { ...sup, entries });
 
   for (const a of accounts) write('accounts', join(dir, 'accounts', `${a.id}.json`), a, nextAccounts.get(a.id));

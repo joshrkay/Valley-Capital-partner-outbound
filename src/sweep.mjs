@@ -78,6 +78,15 @@ export const sweepRel = (key) => {
 export const sweepPath = (dir, key) => join(dir, sweepRel(key));
 export const readSweep = ({ dir, key }) => readJson(sweepPath(dir, key), null);
 
+// A bank's name for comparing: `norm`, a leading "The" and trailing legal suffixes dropped (N.A., National Association, Inc, Corp,
+// Corporation, Co, Company). Anything else, "& Trust" included, stays: "Bank" and "Bank & Trust" are not the same bank.
+const LEGAL_SUFFIX = [['national', 'association'], ['n', 'a'], ['na'], ['incorporated'], ['inc'], ['corporation'], ['corp'], ['company'], ['co']];
+export function canonBank(name) {
+  let t = norm(name).split(' ').filter(Boolean);
+  if (t[0] === 'the') t = t.slice(1);
+  for (let again = true; again;) { again = false; for (const suf of LEGAL_SUFFIX) if (t.length > suf.length && suf.every((w, i) => t.at(-suf.length + i) === w)) { t = t.slice(0, -suf.length); again = true; } }
+  return t.join(' ');
+}
 // ---- The rules -------------------------------------------------------------------------------------------------------------------
 export function sweepConfig(models = {}) {
   const c = models.sweep ?? {};
@@ -220,7 +229,11 @@ export function nameForms(words) {
 export function mentionsSuppressed(entries, texts, institutions = [], urls = []) {
   if (!entries.some((e) => e?.type === 'person')) return false;
   const tried = new Set();
-  const hit = (ws) => { const k = ws.join(' '); if (tried.has(k)) return false; tried.add(k); return !!suppressedPerson(entries, k, institutions); };
+  // A found "Patricia Sample" is also tried as "Pat Sample" (each prefix of its first word of three or more letters, same last name), as
+  // forget's scrub treats a longer first name as the same person. The reverse (a suppressed long form, a found short form) cannot be
+  // matched from a hash. Over-dropping a different person with a similar name is the accepted cost.
+  const one = (k) => { if (tried.has(k)) return false; tried.add(k); return !!suppressedPerson(entries, k, institutions); };
+  const hit = (ws) => { if (one(ws.join(' '))) return true; if (ws.length === 2) for (let k = 3; k < ws[0].length; k++) if (one(`${ws[0].slice(0, k)} ${ws[1]}`)) return true; return false; };
   const scan = (words) => { for (let n = 2; n <= 4; n++) for (let i = 0; i + n <= words.length; i++) if (nameForms(words.slice(i, i + n)).some(hit)) return true; return false; };
   for (const t of texts) if (scan(norm(t).split(' ').filter((w) => w.length > 1))) return true;   // initials are dropped, as in a name's match
   for (const u of urls) {
@@ -275,25 +288,53 @@ export function priceRelation(f, cfg) {
 // The labels the model puts on a fact (scope, amount, property type) are not trusted. "yes" needs a VERIFIED quote that itself carries the
 // fact's amount and reads as one loan, not a category total. A fact labelled as a loan in the box that fails any of these is "possible".
 const UNITS = { thousand: 1e3, k: 1e3, million: 1e6, mm: 1e6, m: 1e6, billion: 1e9, bn: 1e9, b: 1e9 };
-export function amountsIn(text) {
+export function amountMatches(text) {
   const out = [];
   for (const m of String(text ?? '').matchAll(/\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|mm|bn|k|m|b)?\b/gi)) {
     const n = Number(m[1].replace(/,/g, ''));
-    if (Number.isFinite(n)) out.push(n * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1));
+    if (Number.isFinite(n)) out.push({ value: n * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1), start: m.index, end: m.index + m[0].length });
   }
   return out;
 }
-const SINGLE_LOAN = /\b(?:one|a|an|the|this|that|single|each)\s+(?:[a-z-]+\s+){0,3}?(?:loan|relationship|credit|note)\b|\bloan relationship\b/i;
+export const amountsIn = (text) => amountMatches(text).map((m) => m.value);
+
+// "yes" needs the fact's amount and a SINGULAR loan noun in one clause, in a single-loan construction, and nothing in that clause that makes
+// the amount a total. The totals check always runs and always wins; when in doubt the answer is "possible".
+//   before the amount:  "a/one/the (adjectives) loan|relationship|credit facility|note (of|for|totaling|was ...) $6.2 million"
+//   after the amount:   "a/the $6.2 million (adjectives) loan|relationship|credit facility|note"
+const DET = '(?:a|an|one|the|this|that|single|each)';
+const NOUN = '(?:loan|relationship|credit\\s+facility|note)';
+const ADJ = '(?:(?!loans\\b|notes\\b|credits\\b|relationships\\b)[a-z-]+\\s+){0,3}?';
+const BEFORE = new RegExp(`\\b${DET}\\s+${ADJ}${NOUN}\\s+((?:[a-z-]+\\s+){0,4}?)$`, 'i');
+const AFTER = new RegExp(`^\\s*${ADJ}${NOUN}\\b`, 'i');
+const AFTER_DET = new RegExp(`\\b${DET}\\s*$`, 'i');
+const TOTALISH = /\b(?:loans|credits|notes|relationships|portfolio|aggregate|category|segment|overall|in total|totaled|totalled|increased|decreased|rose|fell|declined|grew|were)\b/i;
 const CATEGORY_WORDS = /\b(?:portfolio|aggregate|category|segment|in total|overall)\b/i;
 const LOANS_TOTAL = /\bloans\b.{0,80}\b(?:increased|decreased|totaled|totalled|were|rose|fell|declined|grew)\b/i;
+const clauseAt = (q, start, end) => {
+  const cuts = [0, ...[...q.matchAll(/;|,\s|\.\s|\.{3}|…|\s[-—]\s|[()]/g)].map((m) => m.index + m[0].length)];
+  const ends = [...q.matchAll(/;|,\s|\.\s|\.{3}|…|\s[-—]\s|[()]/g)].map((m) => m.index);
+  const from = Math.max(...cuts.filter((c) => c <= start));
+  const to = Math.min(q.length, ...ends.filter((e) => e >= end));
+  return { text: q.slice(from, to), start: start - from, end: end - from };
+};
 export function quoteReadsAsLoan(fact) {
   const q = String(fact.quote ?? '');
   const failed = [];
   if (fact.quoteCheck !== 'verified') failed.push('quote_not_verified');
-  if (!amountsIn(q).some((v) => Number.isFinite(fact.amountUsd) && Math.abs(v - fact.amountUsd) <= fact.amountUsd * 0.01)) failed.push('amount_not_in_quote');
-  const cue = SINGLE_LOAN.test(q);
-  if (!cue) failed.push('no_single_loan_cue');
-  if (CATEGORY_WORDS.test(q) || (!cue && LOANS_TOTAL.test(q))) failed.push('reads_as_category_total');
+  const occ = Number.isFinite(fact.amountUsd) ? amountMatches(q).filter((m) => Math.abs(m.value - fact.amountUsd) <= fact.amountUsd * 0.01) : [];
+  if (!occ.length) { failed.push('amount_not_in_quote', 'no_single_loan_cue'); if (CATEGORY_WORDS.test(q) || LOANS_TOTAL.test(q)) failed.push('reads_as_category_total'); return failed; }
+  let construct = false, total = false;
+  for (const o of occ) {
+    const c = clauseAt(q, o.start, o.end);
+    const left = c.text.slice(0, c.start), right = c.text.slice(c.end);
+    const bm = BEFORE.exec(left);
+    const single = (bm && !TOTALISH.test(bm[1])) || (AFTER_DET.test(left) && AFTER.test(right));
+    if (single) construct = true;
+    if (TOTALISH.test(c.text)) total = true;
+  }
+  if (!construct) failed.push('no_single_loan_cue');
+  if (total) failed.push('reads_as_category_total');
   return failed;
 }
 
@@ -409,7 +450,7 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
   const suppression = readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? [];
   const items = Array.isArray(latest.items) ? latest.items : [];
   const small = (it) => ({ key: it.key, cert: String(it.cert), name: it.name, city: it.city ?? '', state: it.state ?? '', site: bankHost(it.website ?? institutions?.[String(it.cert)]?.WEBADDR),
-    institutions: [it.name, ...(aliases[it.key] ?? []), it.key].filter(Boolean), suppression });
+    institutions: [...new Set([it.name, ...(aliases[it.key] ?? []), it.key].flatMap((n) => (n ? [n, canonBank(n)] : [])).filter(Boolean))], suppression });
   if (params.candidate) {
     const it = items.find((i) => i.key === params.candidate);
     if (!it) throw new Error(`No candidate "${params.candidate}" in the latest list.`);
