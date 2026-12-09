@@ -57,14 +57,14 @@ test('the prompt names the bank by name, city, state and certificate, asks for f
 
 test('a fact whose URL the response did not return is dropped and counted; a returned URL matches by canonical form', () => {
   const results = [{ url: 'https://WWW.Zephyr1.test/a/', snippet: 'x' }];
-  const { kept, dropped } = checkFacts({ cfg, results, facts: [fact({ sourceUrl: 'https://zephyr1.test/a' }), fact({ sourceUrl: 'https://zephyr1.test/invented' })] });
+  const { kept, dropped } = checkFacts({ now: NOW, cfg, results, facts: [fact({ sourceUrl: 'https://zephyr1.test/a' }), fact({ sourceUrl: 'https://zephyr1.test/invented' })] });
   assert.equal(kept.length, 1); assert.equal(dropped.notReturned, 1);
 });
 
 test('blocked and unparseable hosts are dropped and counted even when the response returned them; malformed facts are counted', () => {
   const urls = ['https://uk.linkedin.com/in/x', 'https://www.bankregreports.com/p', 'not a url', 'ftp://zephyr1.test/a'];
   const results = urls.map((url) => ({ url, snippet: 'x' }));
-  const { kept, dropped } = checkFacts({ cfg, results, facts: [...urls.map((sourceUrl) => fact({ sourceUrl })), { topic: 'nonsense' }, null] });
+  const { kept, dropped } = checkFacts({ now: NOW, cfg, results, facts: [...urls.map((sourceUrl) => fact({ sourceUrl })), { topic: 'nonsense' }, null] });
   assert.equal(kept.length, 0);
   assert.deepEqual([dropped.blocked, dropped.unparseable, dropped.malformed], [2, 2, 2]);
   assert.ok(sweepConfig({ ...M(), sweep: { ...M().sweep, excludeDomains: ['extra.test'] } }).blocked.includes('extra.test'));
@@ -72,14 +72,14 @@ test('blocked and unparseable hosts are dropped and counted even when the respon
 
 test('quote check: verified when it is in a snippet returned for that URL, else unchecked and still kept', () => {
   const results = [{ url: SEC, snippet: SNIP }];
-  const { kept } = checkFacts({ cfg, results, facts: [fact(), fact({ quote: 'a sentence the page never said at all' }), fact({ quote: 'short' }), fact({ quote: 'the hotel loan was placed ... non-accrual status' })] });
+  const { kept } = checkFacts({ now: NOW, cfg, results, facts: [fact(), fact({ quote: 'a sentence the page never said at all' }), fact({ quote: 'short' }), fact({ quote: 'the hotel loan was placed ... non-accrual status' })] });
   assert.deepEqual(kept.map((f) => f.quoteCheck), ['verified', 'unchecked', 'unchecked', 'verified']);
   assert.equal(quoteCheck('', [SNIP]), 'unchecked');
 });
 
 test('primary flag: sec.gov, any fdic.gov host and the bank\'s own site; not a look-alike or a news site', () => {
   const urls = ['https://www.sec.gov/a', 'https://efr.fdic.gov/b', 'https://www.zephyrbank.test/c', 'https://news.test/d?zephyrbank.test', 'https://notsec.gov.example.test/e', 'https://evil-sec.gov/f'];
-  const { kept } = checkFacts({ cfg, bankSite: bankHost('https://www.zephyrbank.test/home'), results: urls.map((url) => ({ url, snippet: '' })), facts: urls.map((sourceUrl) => fact({ sourceUrl })) });
+  const { kept } = checkFacts({ now: NOW, cfg, bankSite: bankHost('https://www.zephyrbank.test/home'), results: urls.map((url) => ({ url, snippet: '' })), facts: urls.map((sourceUrl) => fact({ sourceUrl })) });
   assert.deepEqual(kept.map((f) => f.primary), [true, true, true, false, false, false]);
   assert.equal(bankHost('www.Example.test'), 'example.test'); assert.equal(bankHost(''), null);
 });
@@ -87,12 +87,12 @@ test('primary flag: sec.gov, any fdic.gov host and the bank\'s own site; not a l
 test('contact details and suppressed people are dropped; a person is stored by name and title only', () => {
   const results = [{ url: SEC, snippet: '' }];
   const person = (over) => fact({ topic: 'person', scope: 'category', statement: 'Pat Sample is the chief credit officer.', personName: 'Pat Sample', personTitle: 'Chief Credit Officer', amountUsd: null, propertyType: null, ...over });
-  const { kept, dropped } = checkFacts({ cfg, results, suppression: [{ type: 'person', value: 'Sam Optout' }], facts: [person(), person({ statement: 'Reach Pat at pat@zephyr.test' }), person({ quote: 'call 303-555-0100' }), person({ personName: 'Sam Optout' })] });
+  const { kept, dropped } = checkFacts({ now: NOW, cfg, results, suppression: [{ type: 'person', value: 'Sam Optout' }], facts: [person(), person({ statement: 'Reach Pat at pat@zephyr.test' }), person({ quote: 'call 303-555-0100' }), person({ personName: 'Sam Optout' })] });
   assert.equal(kept.length, 1); assert.deepEqual([dropped.contactDetails, dropped.suppressedPerson], [2, 1]);
   assert.equal(kept[0].personName, 'Pat Sample');
 });
 
-const K = (over) => checkFacts({ cfg, results: [{ url: SEC, snippet: '' }], facts: [fact(over)] }).kept;
+const K = (over) => checkFacts({ now: NOW, cfg, results: [{ url: SEC, snippet: '' }], facts: [fact(over)] }).kept;
 const verdicts = (facts) => computeVerdicts({ facts, buybox, cfg }).verdicts;
 
 test('inBox: yes only for a loan or relationship of a buy-box type inside the size range; a category total never counts', () => {
@@ -127,11 +127,11 @@ test('decisionMaker needs a credit or special assets title from a primary source
   assert.equal(verdicts(person({ personTitle: 'Chief Lending Officer' })).decisionMaker, true);
   assert.equal(verdicts(person({ personTitle: 'Chief Executive Officer' })).decisionMaker, false);
   assert.equal(verdicts(person({ sourceUrl: 'https://news.test/a' })).decisionMaker, false, 'not primary (and not returned)');
-  const secondary = checkFacts({ cfg, results: [{ url: 'https://news.test/a', snippet: '' }], facts: [fact({ topic: 'person', personName: 'Pat Sample', personTitle: 'Chief Credit Officer', sourceUrl: 'https://news.test/a' })] }).kept;
+  const secondary = checkFacts({ now: NOW, cfg, results: [{ url: 'https://news.test/a', snippet: '' }], facts: [fact({ topic: 'person', personName: 'Pat Sample', personTitle: 'Chief Credit Officer', sourceUrl: 'https://news.test/a' })] }).kept;
   assert.equal(verdicts(secondary).decisionMaker, false);
   assert.equal(verdicts(K({})).publishesFilings, true);
   assert.equal(verdicts(K({ sourceUrl: SEC })).publishesFilings, true);
-  const other = checkFacts({ cfg, results: [{ url: 'https://news.test/a', snippet: '' }], facts: [fact({ sourceUrl: 'https://news.test/a' })] }).kept;
+  const other = checkFacts({ now: NOW, cfg, results: [{ url: 'https://news.test/a', snippet: '' }], facts: [fact({ sourceUrl: 'https://news.test/a' })] }).kept;
   assert.equal(verdicts(other).publishesFilings, false);
 });
 

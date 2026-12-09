@@ -15,7 +15,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
-import { runSweep, sweepSummary } from '../sweep.mjs';
+import { runSweepOn, sweepSummary } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -157,7 +157,9 @@ export async function runJob({ client, job, rules, deps = {} }) {
     case 'sweep.run': {   // the disclosure sweep: internal, for the principals; its result holds counts, verdict counts and cost, never names
       const env = deps.env ?? process.env;
       if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
-      const { result } = await client.unitOfWork(LOADS.sweep, (dir) => runSweep({ dir, models: rules.models, buybox: rules.buybox, params: p, env, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), { retries: 0 });
+      // Not one big unit of work: the banks are chosen in a read-only one, each paid call is made outside any, and each bank is written in its
+      // own unit of work over its one document (src/sweep.mjs runSweepOn), so a crash or a conflict never loses a result already paid for.
+      const result = await runSweepOn({ client, models: rules.models, buybox: rules.buybox, params: p, env, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
       return { ok: !!result.ok, summary: sweepSummary(result) };
     }
     case 'research.run': {

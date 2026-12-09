@@ -27,7 +27,10 @@ test('LOADS.sweep names sweeps/ and no other list covers it, the drafter\'s and 
   assert.deepEqual(LOADS.sweep, ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sweeps/']);
   assert.deepEqual(sweepLoads(), LOADS.sweep);
   for (const [kind, list] of Object.entries(MODEL_FACING())) for (const p of PATHS) assert.ok(!list.some((x) => covers(x, p)), `${kind} covers ${p}`);
-  for (const [kind, list] of Object.entries(LOADS)) if (kind !== 'sweep') for (const p of PATHS) assert.ok(!list.some((x) => covers(x, p) && x !== ''), `${kind} covers ${p}`);
+  // Only the sweep's own lists, and a deletion request (src/forget.mjs scrubs a person out of sweeps/), may cover it.
+  for (const [kind, list] of Object.entries(LOADS)) if (!['sweep', 'forget'].includes(kind)) for (const p of PATHS) assert.ok(!list.some((x) => covers(x, p) && x !== ''), `${kind} covers ${p}`);
+  assert.ok(LOADS.forget.includes('sweeps/'));
+  assert.deepEqual(LOADS.sweepSelect, ['candidates/', 'suppression.json', 'sources/fdic/institutions.json']);
   assert.equal(sweepRel('fdic:99999'), 'sweeps/fdic-99999.json');
   assert.match(INTERNAL_NOTE, /principals only/);
   assert.doesNotMatch(JSON.stringify(rules.scoring.signals ?? []), /sweep|disclos/i, 'scoring\'s rules name no sweep signal');

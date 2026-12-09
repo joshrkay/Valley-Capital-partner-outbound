@@ -14,6 +14,10 @@ export const EFFORTS = Object.freeze(['low', 'medium']);
 const MAX_DOMAIN_FILTER = 20;
 
 const fail = (reason, detail = '') => ({ ok: false, reason, ...(detail ? { detail } : {}) });
+// A failure after the request may have reached the server: the call may have been billed, and its cost is not known.
+const maybeBilled = (reason, detail = '') => ({ ...fail(reason, detail), costKnown: false });
+// Connection errors that prove nothing was sent (the connection was never made), so a second attempt cannot be paid for twice.
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ERR_INVALID_URL']);
 const clampInt = (v, lo, hi, dflt) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,22 +50,23 @@ async function attempt({ body, apiKey, fetchImpl, timeoutMs }) {
   try {
     res = await fetchImpl(PERPLEXITY_AGENT_URL, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
-    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return fail('timeout');
-    return { ...fail('network', String(e?.cause?.code ?? e?.code ?? e?.name ?? 'error').slice(0, 60)), retry: true };
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return maybeBilled('timeout');
+    const code = String(e?.cause?.code ?? e?.code ?? e?.name ?? 'error').slice(0, 60);
+    return NOT_SENT.has(code) ? { ...fail('network', code), retry: true } : maybeBilled('network', code);   // only a failure that proves nothing was sent is retried
   }
   const status = res?.status;
   if (status === 401 || status === 403) return fail('auth', String(status));
-  if (status === 429) return fail('rate_limited', String(status));
+  if (status === 429) return { ...fail('rate_limited', String(status)), retry: true };
   if (status >= 500) return { ...fail('server_error', String(status)), retry: true };
   let text;
-  try { text = await res.text(); } catch { return { ...fail('network', 'body'), retry: true }; }
+  try { text = await res.text(); } catch { return maybeBilled('network', 'body'); }   // the answer may have been billed: never retried
   let j;
-  try { j = JSON.parse(text); } catch { return fail(status >= 200 && status < 300 ? 'invalid_json' : 'bad_request', String(status)); }
+  try { j = JSON.parse(text); } catch { return status >= 200 && status < 300 ? maybeBilled('invalid_json', String(status)) : fail('bad_request', String(status)); }
   if (!(status >= 200 && status < 300)) {
     const msg = typeof j?.error === 'string' ? j.error : j?.error?.message ?? '';
     return fail('bad_request', `${status} ${String(msg).slice(0, 160)}`.trim());
   }
-  if (!j || typeof j !== 'object' || Array.isArray(j) || !Array.isArray(j.output)) return fail('invalid_json', 'no output array');
+  if (!j || typeof j !== 'object' || Array.isArray(j) || !Array.isArray(j.output)) return maybeBilled('invalid_json', 'no output array');
   const total = Number(j.usage?.cost?.total_cost);
   const costKnown = Number.isFinite(total) && total >= 0;
   const costUsd = costKnown ? total : 0;
@@ -76,7 +81,9 @@ async function attempt({ body, apiKey, fetchImpl, timeoutMs }) {
 }
 
 // effort: "low" | "medium". schema: an optional JSON schema; sent as response_format. excludeDomains becomes the web_search tool's deny
-// list (a leading "-" excludes). One retry after a network drop or a 5xx; nothing else is retried, because a retry can be paid for twice.
+// list (a leading "-" excludes). One retry, only after an HTTP 429 or 5xx (the call was refused, not run) or a connection error that
+// proves nothing was sent (refused, DNS). A dropped connection, a failed body read or a timeout is NOT retried: the call may have run
+// and been billed, so a retry can be paid for twice. Those failures carry costKnown: false.
 export async function callAgent({ input, effort = 'low', maxSteps = 6, schema = null, name = 'result', excludeDomains = [], model, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 180000, sleep = realSleep, retryDelayMs = 2000 } = {}) {
   const prompt = String(input ?? '').trim();
   if (!prompt) return fail('bad_request', 'no input');

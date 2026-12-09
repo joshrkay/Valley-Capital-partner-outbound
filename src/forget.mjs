@@ -16,6 +16,10 @@
 //                   or phone anywhere) is removed, with every route and choice that used it (src/routes.mjs dropNetworkEntries).
 //   routes/         a routes file that names them (a target, the direct route's person or candidates, a reasoning line, a checklist) is
 //                   rebuilt from the scrubbed research and network (src/routes.mjs buildRoutes); a choice whose route named them goes.
+//   sweeps/         the disclosure sweep's documents (src/sweep.mjs): in the sweep of their own institution (the account's institution key,
+//                   or a bank the account's names match), a person fact naming them, and any fact whose statement, quote or source link
+//                   mentions them, are removed; other facts are redacted; the verdicts and counts are recomputed from what is left. In another
+//                   institution's sweep only their address and phone are looked for.
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -34,6 +38,7 @@ import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mj
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
 import { loadRules } from './rules.mjs';
+import { computeVerdicts, sweepConfig, factCounts } from './sweep.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -272,6 +277,29 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   }
   for (const f of listFiles(join(dir, 'contacts', 'vendor-tests'), '.json')) { const p = join(dir, 'contacts', 'vendor-tests', f); const v = readJson(p, null); if (v !== null) write('contacts', p, v, scrub(v, m, 'strong')); }
   for (const f of listFiles(join(dir, 'contacts', 'vendor-tests'), '.md')) { const p = join(dir, 'contacts', 'vendor-tests', f); const t = readText(p, null); if (t !== null) write('contacts', p, t, m.redact(t, 'strong'), true); }
+
+  // The disclosure sweep (src/sweep.mjs): internal documents that name the people who decide on credit at a bank, so they are scrubbed like
+  // any other store. Strong at the account's own institution (its key, or its name or an alias), contact details only elsewhere. A fact
+  // that names them (a person fact, or any fact whose statement, quote or source link mentions them) is removed with its id; the rest is
+  // redacted; the verdicts, the basis and the counts are recomputed from the facts that remain. Counted per document changed, and the
+  // count is reported only when it is not zero.
+  let sweepsChanged = 0;
+  for (const f of listFiles(join(dir, 'sweeps'), '.json')) {
+    const p = join(dir, 'sweeps', f);
+    const doc = readJson(p, null);
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.facts)) continue;
+    const lv = (!!acct.institutionKey && doc.key === acct.institutionKey) || instSet.has(norm(doc.name)) ? 'strong' : 'contact';
+    const text = (x) => [x.statement, x.quote, x.sourceUrl, x.personName, x.personTitle].map((v) => String(v ?? '')).join(' \n ');
+    const gone = new Set(doc.facts.filter((x) => (x?.topic === 'person' && typeof x.personName === 'string' && m.isName(x.personName, lv)) || m.mentions(text(x), lv)).map((x) => x.id));
+    if (!gone.size && !mentionsDeep(doc.facts, m, lv)) continue;
+    const rules2 = routeRules();
+    const cfg = sweepConfig(rules2.models);
+    const facts = doc.facts.filter((x) => !gone.has(x.id)).map((x) => ({ ...x, statement: m.redact(x.statement ?? '', lv), quote: m.redact(x.quote ?? '', lv) }));
+    const { verdicts, basis } = computeVerdicts({ facts, buybox: rules2.buybox, cfg });
+    const next = { ...doc, facts, verdicts, basis, checks: { ...doc.checks, ...factCounts(facts) } };
+    if (!same(doc, next)) { writeJson(p, next); sweepsChanged++; }
+  }
+  if (sweepsChanged) counts.sweeps = sweepsChanged;
 
   // The logs. A line of their own account: weak; their institution: strong; elsewhere: contact details only.
   const lineLevel = (l) => (l?.accountId === id ? 'weak' : byId.has(l?.accountId) ? level(l.accountId) : l && instSet.has(norm(l.institution)) ? 'strong' : 'contact');

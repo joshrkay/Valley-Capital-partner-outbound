@@ -46,21 +46,34 @@ test('errors map to reasons, nothing throws, and the key is never echoed', async
   for (const x of [res(401, {}), res(503, 'down'), new Error('x')]) assert.doesNotMatch(JSON.stringify(await run(x)), /secret-key-value/);
 });
 
-test('one retry after a network drop or a 5xx, then the failure; a timeout, auth or rate limit is not retried', async () => {
+test('one retry only after a 429, a 5xx or a connection error that proves nothing was sent; a drop, a body failure or a timeout is never retried', async () => {
+  const refused = Object.assign(new Error('refused'), { cause: { code: 'ECONNREFUSED' } });
+  const dns = Object.assign(new Error('dns'), { cause: { code: 'ENOTFOUND' } });
   const drop = Object.assign(new Error('closed'), { cause: { code: 'UND_ERR_SOCKET' } });
-  let f = script(drop, res(200, OK()));
+  for (const first of [res(503, 'down'), res(429, {}), refused, dns]) {
+    const f = script(first, res(200, OK()));
+    const r = await callAgent({ ...base, fetchImpl: f });
+    assert.deepEqual([r.ok, r.attempts, f.seen.length], [true, 2, 2]);
+  }
+  let f = script(refused, refused, res(200, OK()));
   let r = await callAgent({ ...base, fetchImpl: f });
-  assert.equal(r.ok, true); assert.equal(r.attempts, 2); assert.equal(f.seen.length, 2);
-  f = script(res(503, 'down'), res(200, OK()));
-  r = await callAgent({ ...base, fetchImpl: f });
-  assert.equal(r.ok, true); assert.equal(f.seen.length, 2);
-  f = script(drop, drop, res(200, OK()));
-  r = await callAgent({ ...base, fetchImpl: f });
-  assert.deepEqual([r.ok, r.reason, r.detail, f.seen.length, r.attempts], [false, 'network', 'UND_ERR_SOCKET', 2, 2]);
+  assert.deepEqual([r.ok, r.reason, r.detail, f.seen.length, r.attempts], [false, 'network', 'ECONNREFUSED', 2, 2]);
+  assert.notEqual(r.costKnown, false, 'a connection that was never made cost nothing');
   f = script(res(500, 'a'), res(502, 'b'));
   r = await callAgent({ ...base, fetchImpl: f });
   assert.deepEqual([r.reason, f.seen.length], ['server_error', 2]);
-  for (const x of [Object.assign(new Error('t'), { name: 'TimeoutError' }), res(429, {}), res(401, {})]) { f = script(x, res(200, OK())); await callAgent({ ...base, fetchImpl: f }); assert.equal(f.seen.length, 1); }
+  // Never retried: the request may have run and been billed.
+  f = script(drop, res(200, OK()));
+  r = await callAgent({ ...base, fetchImpl: f });
+  assert.deepEqual([r.reason, r.costKnown, f.seen.length], ['network', false, 1]);
+  const bodyFail = { status: 200, text: async () => { throw new Error('reset'); } };
+  f = script(bodyFail, res(200, OK()));
+  r = await callAgent({ ...base, fetchImpl: f });
+  assert.deepEqual([r.reason, r.costKnown, f.seen.length], ['network', false, 1]);
+  f = script(Object.assign(new Error('t'), { name: 'TimeoutError' }), res(200, OK()));
+  r = await callAgent({ ...base, fetchImpl: f });
+  assert.deepEqual([r.reason, r.costKnown, f.seen.length], ['timeout', false, 1]);
+  for (const x of [res(401, {}), res(400, {})]) { f = script(x, res(200, OK())); r = await callAgent({ ...base, fetchImpl: f }); assert.deepEqual([f.seen.length, r.costKnown], [1, undefined]); }
 });
 
 test('cost passthrough: an absent cost is reported as unknown, not guessed', async () => {

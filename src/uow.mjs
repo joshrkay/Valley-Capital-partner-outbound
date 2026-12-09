@@ -55,7 +55,9 @@ export const LOADS = Object.freeze({
   // The disclosure sweep (src/sweep.mjs): the candidate list, its decisions and aliases, the suppression list, the FDIC institution list (the
   // bank's own website host) and its own folder. Internal, for principals only: no model-facing action (research, draft, approve, call prep,
   // call notes, the call desk) loads sweeps/, and neither does scoring (test/sweep-handoff.test.mjs).
+  // sweepSelect is the read-only choice of banks (no sweeps/); a bank's document is written in a unit of work over its own path alone.
   sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sweeps/'],
+  sweepSelect: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json'],
   sales: ['sources/', 'sales/', 'intermediaries/'],   // next-five E19-S1: the intermediary registry is rebuilt with the ledger
   // Intermediaries (next-five E19): the registry, a principal's records and registrations; the ledger and CMBS loans it is built from;
   // the suppression list (an NDA under an advisor's agreement goes there). No model-facing action loads intermediaries/.
@@ -91,7 +93,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sales/ledger.json', ...GUARD, 'outcomes.jsonl'],
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'sales/ledger.json', ...GUARD, 'outcomes.jsonl'],
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],
