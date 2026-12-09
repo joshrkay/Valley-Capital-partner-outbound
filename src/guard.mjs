@@ -14,19 +14,45 @@ const addDays = (d, n) => new Date((dayNum(d) + n) * DAY).toISOString().slice(0,
 const emailParts = (e) => { const m = String(e ?? '').toLowerCase().match(/^([^@\s]+)@([^@\s]+)$/); return m ? { local: m[1], domain: m[2] } : null; };
 const phrase = (haystackNorm, needle) => { const n = norm(needle); return n.length > 1 && ` ${haystackNorm} `.includes(` ${n} `); };
 
-// A person's name for matching: lower case, punctuation, initials, honorifics and suffixes dropped ("Dr. Jordan A. Sample, Jr." and
-// "jordan sample" are the same name).
+// A person's name for matching: NFKD with Latin accents folded, lower case, any script, "Last, First" read as "First Last", initials,
+// honorifics and suffixes dropped ("Dr. Jordan A. Sample, Jr.", "Sample, Jordan" and "jordan sample" are the same name; "José Sample" and
+// "Jose Sample" too; "Léa" and "Léo" are two). A name in another script is a name: the old form turned every run outside a-z0-9 into a
+// space, so such a name came out empty and matched every other one. Institutions keep `norm`.
+// Stored suppression hashes were made with the old form (legacyNormName), so nameHashes and personHashes return both wherever they
+// differ, and no entry stored before stops matching.
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
-export const nameTokens = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t));
+const LETTER_FOLD = { ø: 'o', ł: 'l', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i' };
+const foldName = (s) => String(s ?? '').normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(/[øłđðßæœþı]/g, (c) => LETTER_FOLD[c]).replace(/&/g, ' and ');
+const tokensOf = (s) => foldName(s).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
+const initialOrHonorific = (t) => /^[a-z0-9]$/.test(t) || HONORIFICS.has(t);   // a single non-Latin character can be a whole name, so it stays
+export function nameTokens(name) {
+  const parts = String(name ?? '').split(',');
+  if (parts.length === 2) {   // "Sample, Jordan": one comma, a name on both sides, the right not made only of suffixes
+    const left = tokensOf(parts[0]).filter((t) => !initialOrHonorific(t));
+    const right = tokensOf(parts[1]).filter((t) => !initialOrHonorific(t));
+    if (left.length && right.length) return [...right, ...left];
+  }
+  return tokensOf(name).filter((t) => !initialOrHonorific(t));
+}
 export const normName = (name) => nameTokens(name).join(' ');
+// The words of a text, folded the same way (honorifics kept, no reordering, initials dropped): to look for a suppressed name in a page.
+export const nameWords = (text) => tokensOf(text).filter((t) => !/^[a-z0-9]$/.test(t));
+const legacyNormName = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t)).join(' ');
+const nameForms = (name) => [...new Set([normName(name), legacyNormName(name)].filter(Boolean))];
+const ascii = (s) => !/[^\x00-\x7f]/.test(String(s ?? ''));
 
 // Suppression without plain text (PRD E7-S3): a forgotten person stays suppressed as hashes, so the list never holds their name or
 // address, and the guard still matches them. An address is hashed alone; a person with each name the institution goes by (its name,
 // aliases and key), so the same name at another bank is someone else. A plain person entry, hashed, matches the name anywhere, as before.
 const H = (s) => `sha256:${createHash('sha256').update(`valley-outbound|${s}`).digest('hex')}`;
 export const emailHashes = (email) => { const e = String(email ?? '').trim().toLowerCase(); return e ? [H(`email|${e}`)] : []; };
-export const nameHashes = (name) => { const n = normName(name); return n ? [H(`person|${n}`)] : []; };
-export const personHashes = (name, institutions = []) => { const n = normName(name); return n ? [...new Set(institutions.map(norm).filter(Boolean))].map((i) => H(`person-at|${n}|${i}`)) : []; };
+const instsOf = (institutions) => [...new Set(institutions.map(norm).filter(Boolean))];
+// To MATCH: both forms. To STORE a new entry: the new form only, so an entry for "Léa Sample" does not also suppress "Léo Sample" (the old
+// form of both is "sample").
+export const nameHashes = (name) => nameForms(name).map((n) => H(`person|${n}`));
+export const personHashes = (name, institutions = []) => nameForms(name).flatMap((n) => instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)));
+export const nameHashesStored = (name) => { const n = normName(name); return n ? [H(`person|${n}`)] : []; };
+export const personHashesStored = (name, institutions = []) => { const n = normName(name); return n ? instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)) : []; };
 const hit = (e, hashes) => Array.isArray(e.hashes) && hashes.some((h) => e.hashes.includes(h));
 
 // Which suppression entry, if any, covers this address or this person at this institution. Shared by the guard and by the functions
@@ -39,7 +65,8 @@ export function suppressedEmail(entries, email) {
 export function suppressedPerson(entries, name, institutions = []) {
   if (!normName(name)) return null;
   const hs = [...nameHashes(name), ...personHashes(name, institutions)];
-  return entries.find((x) => x?.type === 'person' && ((x.value && norm(x.value) === norm(name)) || hit(x, hs))) ?? null;
+  const plain = (v) => (ascii(v) && ascii(name) ? norm(v) === norm(name) : normName(v) === normName(name));   // an ASCII pair is compared as before
+  return entries.find((x) => x?.type === 'person' && ((x.value && plain(x.value)) || hit(x, hs))) ?? null;
 }
 
 // The kill switch outside config.json: a KILL file (on the platform, a KILL document) or OUTBOUND_KILL=1. checkTouch adds config.killSwitch.

@@ -17,7 +17,7 @@ import { canonUrl, hostBlocked, normText } from './model.mjs';
 import { suppressedBy } from './candidates.mjs';
 import { loadFilers } from './sources/filers.mjs';
 import { norm } from './guard.mjs';
-import { suppressedPerson } from './guard.mjs';
+import { suppressedPerson, nameWords } from './guard.mjs';
 import { callAgent, EFFORTS } from './retrieval/perplexity-agent.mjs';
 
 export const INTERNAL_NOTE = 'Internal: for the firm\'s principals only. It is never sent to anyone and never given to the drafter or the briefer. These are leads found on public pages by a search agent, not verified findings: a principal reads the source before relying on any of them. The verdicts are computed in code from the kept facts, never taken from the model.';
@@ -240,11 +240,11 @@ export function mentionsSuppressed(entries, texts, institutions = [], urls = [])
   const one = (k) => { if (tried.has(k)) return false; tried.add(k); return !!suppressedPerson(entries, k, institutions); };
   const hit = (ws) => { if (one(ws.join(' '))) return true; if (ws.length === 2) for (let k = 3; k < ws[0].length; k++) if (one(`${ws[0].slice(0, k)} ${ws[1]}`)) return true; return false; };
   const scan = (words) => { for (let n = 2; n <= 4; n++) for (let i = 0; i + n <= words.length; i++) if (nameForms(words.slice(i, i + n)).some(hit)) return true; return false; };
-  for (const t of texts) if (scan(norm(t).split(' ').filter((w) => w.length > 1))) return true;   // initials are dropped, as in a name's match
+  for (const t of texts) if (scan(nameWords(t))) return true;   // initials are dropped, as in a name's match
   for (const u of urls) {
     let path = '';
     try { path = decodeURIComponent(new URL(String(u).trim()).pathname); } catch { path = String(u ?? ''); }
-    if (scan(path.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 1))) return true;
+    if (scan(nameWords(path.replace(/[0-9]+/g, ' ')))) return true;
   }
   return false;
 }
