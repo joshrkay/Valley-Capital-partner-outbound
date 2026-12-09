@@ -38,13 +38,22 @@ import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mj
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
 import { loadRules } from './rules.mjs';
-import { computeVerdicts, sweepConfig, factCounts } from './sweep.mjs';
+import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed } from './sweep.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 const lower = (v) => str(v).toLowerCase();
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A bank's name for comparing: `norm`, a leading "The" and trailing legal suffixes dropped (N.A., National Association, Inc, Corp,
+// Corporation, Co, Company). Anything else, "& Trust" included, stays: "Bank" and "Bank & Trust" are not the same bank.
+const LEGAL_SUFFIX = [['national', 'association'], ['n', 'a'], ['na'], ['incorporated'], ['inc'], ['corporation'], ['corp'], ['company'], ['co']];
+export function canonBank(name) {
+  let t = norm(name).split(' ').filter(Boolean);
+  if (t[0] === 'the') t = t.slice(1);
+  for (let again = true; again;) { again = false; for (const suf of LEGAL_SUFFIX) if (t.length > suf.length && suf.every((w, i) => t.at(-suf.length + i) === w)) { t = t.slice(0, -suf.length); again = true; } }
+  return t.join(' ');
+}
 const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', phoneType: '', timezone: '', mailingAddress: '' });
 
 // ---- Finding a person in text ---------------------------------------------------------------------------------------------------
@@ -284,18 +293,33 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   // redacted; the verdicts, the basis and the counts are recomputed from the facts that remain. Counted per document changed, and the
   // count is reported only when it is not zero.
   let sweepsChanged = 0;
+  const bankAliases = readJson(join(dir, 'candidates', 'aliases.json'), {});
+  const acctNames = [acct.name, ...(acct.aliases ?? [])].map(canonBank).filter(Boolean);
+  // The same bank: its key, a candidate alias of the sweep's bank that is one of the account's names, or the same name once legal suffixes
+  // ("N.A.", "Inc", "The") are stripped. "Bank" and "Bank & Trust" are different banks.
+  const sameBank = (doc) => (!!acct.institutionKey && doc.key === acct.institutionKey)
+    || [doc.name, ...(Array.isArray(bankAliases[doc.key]) ? bankAliases[doc.key] : [])].map(canonBank).some((n) => n && acctNames.includes(n));
+  // Beyond the matcher's own forms (full name, "Sample, Jordan"): a middle name, a link that names them, and the same last name with a first
+  // name that is a nickname or a longer form (Pat, Patrick). Over-removes toward deletion, only in their own bank's sweep.
+  const targetToks = nameTokens(target.name);
+  const nameEntry = target.name ? [{ type: 'person', hashes: [...nameHashes(target.name), ...personHashes(target.name, instNames)] }] : [];
+  const akin = (n) => { const t = nameTokens(n); return targetToks.length >= 2 && t.length >= 2 && t.at(-1) === targetToks.at(-1) && (t[0].startsWith(targetToks[0]) || targetToks[0].startsWith(t[0])) && Math.min(t[0].length, targetToks[0].length) >= 3; };
   for (const f of listFiles(join(dir, 'sweeps'), '.json')) {
     const p = join(dir, 'sweeps', f);
     const doc = readJson(p, null);
     if (!doc || typeof doc !== 'object' || !Array.isArray(doc.facts)) continue;
-    const lv = (!!acct.institutionKey && doc.key === acct.institutionKey) || instSet.has(norm(doc.name)) ? 'strong' : 'contact';
+    const lv = sameBank(doc) ? 'strong' : 'contact';
+    const strong = lv === 'strong';
     const text = (x) => [x.statement, x.quote, x.sourceUrl, x.personName, x.personTitle].map((v) => String(v ?? '')).join(' \n ');
-    const gone = new Set(doc.facts.filter((x) => (x?.topic === 'person' && typeof x.personName === 'string' && m.isName(x.personName, lv)) || m.mentions(text(x), lv)).map((x) => x.id));
+    const names = (x) => (x?.topic === 'person' && typeof x.personName === 'string' && (m.isName(x.personName, lv) || (strong && akin(x.personName))))
+      || m.mentions(text(x), lv)
+      || (strong && mentionsSuppressed(nameEntry, [x.statement, x.quote, x.personName, x.personTitle].filter(Boolean), instNames, [x.sourceUrl]));
+    const gone = new Set(doc.facts.filter(names).map((x) => x.id));
     if (!gone.size && !mentionsDeep(doc.facts, m, lv)) continue;
     const rules2 = routeRules();
     const cfg = sweepConfig(rules2.models);
     const facts = doc.facts.filter((x) => !gone.has(x.id)).map((x) => ({ ...x, statement: m.redact(x.statement ?? '', lv), quote: m.redact(x.quote ?? '', lv) }));
-    const { verdicts, basis } = computeVerdicts({ facts, buybox: rules2.buybox, cfg });
+    const { verdicts, basis } = computeVerdicts({ facts, buybox: rules2.buybox, cfg, now });
     const next = { ...doc, facts, verdicts, basis, checks: { ...doc.checks, ...factCounts(facts) } };
     if (!same(doc, next)) { writeJson(p, next); sweepsChanged++; }
   }

@@ -20,8 +20,8 @@ const KEY = { PERPLEXITY_API_KEY: 'test-key' };
 const SEC = 'https://www.sec.gov/Archives/edgar/data/1/zephyr-10k.htm';
 const SITE = 'https://www.zephyr101.test/leadership';
 const NEWS = 'https://news.example.test/story';
-const SNIP = 'In the second quarter, the hotel loan was placed on non-accrual status. Pat Sample was named chief credit officer.';
-const fact = (over = {}) => ({ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan was placed on non-accrual.', sourceUrl: SEC, sourceDate: '2026-08-01', quote: 'the hotel loan was placed on non-accrual status', amountUsd: 6000000, propertyType: 'hospitality', ...over });
+const SNIP = 'In the second quarter, the hotel loan of $6.0 million was placed on non-accrual status. Pat Sample was named chief credit officer.';
+const fact = (over = {}) => ({ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan was placed on non-accrual.', sourceUrl: SEC, sourceDate: '2026-08-01', quote: 'the hotel loan of $6.0 million was placed on non-accrual status', amountUsd: 6000000, propertyType: 'hospitality', ...over });
 const person = (over = {}) => fact({ topic: 'person', scope: 'category', statement: 'Pat Sample is the chief credit officer.', sourceUrl: SITE, quote: 'Pat Sample, Chief Credit Officer', personName: 'Pat Sample', personTitle: 'Chief Credit Officer', amountUsd: null, propertyType: null, ...over });
 const results = [{ url: SEC, snippet: SNIP }, { url: SITE, snippet: 'Pat Sample, Chief Credit Officer' }, { url: NEWS, snippet: SNIP }];
 const check = (facts, extra = {}) => checkFacts({ facts, results, cfg, now: NOW, bankSite: 'zephyr101.test', ...extra });
@@ -85,7 +85,7 @@ test('suppression is matched over a fact\'s statement and quote, by plain or has
   const sup = [{ type: 'person', value: 'Pat Sample' }];
   const r = check([ev, fact()], { suppression: sup });
   assert.deepEqual([r.kept.length, r.dropped.suppressedPerson], [1, 1]);
-  assert.equal(check([fact({ quote: 'the hotel loan was placed on non-accrual status; Pat Q. Sample signed' })], { suppression: sup }).dropped.suppressedPerson, 1);
+  assert.equal(check([fact({ quote: 'the hotel loan of $6.0 million was placed on non-accrual status; Pat Q. Sample signed' })], { suppression: sup }).dropped.suppressedPerson, 1);
   assert.equal(mentionsSuppressed(sup, ['no one here'], []), false);
   assert.equal(mentionsSuppressed([{ type: 'institution', value: 'Pat Sample' }], ['Pat Sample'], []), false);
 });
@@ -100,7 +100,7 @@ test('a call whose cost is unknown counts at the assumed ceiling toward the cap,
   assert.equal(sweepSummary(r).costAssumed, 2);
 });
 
-test('a timeout and a dropped connection are failures at the assumed cost and are not retried; a 429 and a 5xx are retried once; the run goes on', async () => {
+test('a timeout, a dropped connection and a 5xx are failures at the assumed cost and are not retried; a 429 is retried once; the run goes on', async () => {
   const drop = Object.assign(new Error('closed'), { cause: { code: 'UND_ERR_SOCKET' } });
   const timeout = Object.assign(new Error('t'), { name: 'TimeoutError' });
   const dir = world();
@@ -111,7 +111,7 @@ test('a timeout and a dropped connection are failures at the assumed cost and ar
   const d2 = world({ items: [bank(101), bank(102)] });
   const f2 = fake((b, n) => (n === 1 ? { status: 429, text: async () => '{}' } : n === 3 ? { status: 503, text: async () => 'x' } : agentOut({ facts: [fact()] })));
   const r2 = await run(d2, {}, f2);
-  assert.deepEqual([f2.calls.length, r2.swept, r2.failed, r2.costUsd], [4, 2, 0, 0.02]);
+  assert.deepEqual([f2.calls.length, r2.swept, r2.failed, r2.failures, r2.costUsd], [3, 1, 1, { server_error: 1 }, 0.16]);
 });
 
 // ---- 5: nothing paid for is lost -------------------------------------------------------------------------------------------------------
@@ -144,7 +144,7 @@ test('on the platform: banks are chosen read-only, every paid call is outside a 
   const f = fake(() => { assert.equal(inside, 0, 'a paid call inside a unit of work'); return agentOut({ facts: [fact()] }); });
   const r = await runSweepOn({ client, models: M(), buybox, env: KEY, fetchImpl: f.fetchImpl, now: NOW, sleep: async () => {} });
   assert.deepEqual([r.swept, r.writeFailed, f.calls.length, r.ok], [3, 0, 3, true]);
-  assert.deepEqual(units.map((u) => u.load), [LOADS.sweepSelect, ['sweeps/fdic-101.json'], ['sweeps/fdic-102.json'], ['sweeps/fdic-103.json']]);
+  assert.deepEqual(units.map((u) => u.load), [LOADS.sweepSelect, ['sweeps/fdic-101.json', 'suppression.json'], ['sweeps/fdic-102.json', 'suppression.json'], ['sweeps/fdic-103.json', 'suppression.json']]);
   assert.deepEqual(units.slice(1).map((u) => u.o), [{ retries: 1 }, { retries: 1 }, { retries: 1 }]);
   for (const k of ['101', '102', '103']) assert.equal(fakePg.docs.get(`sweeps/fdic-${k}.json`).body.key, `fdic:${k}`);
   assert.deepEqual(fakePg.docs.get('sweeps/fdic-103.json').body.history, [], 'a corrupt prior document is replaced');
@@ -177,14 +177,17 @@ test('facts dated outside the window (with a grace), undated and future-dated ar
 
 test('inBox yes and discount need a verified quote or a primary source', () => {
   const press = (over) => fact({ sourceUrl: NEWS, ...over });
-  assert.equal(verdicts(kept([press({ quote: 'a quote the page never carried at all' })])).inBox, 'unclear');
+  assert.equal(verdicts(kept([press({ quote: 'a quote the page never carried at all' })])).inBox, 'possible');
   assert.equal(verdicts(kept([press({})])).inBox, 'yes', 'verified quote from a press page');
-  assert.equal(verdicts(kept([fact({ quote: 'never said anywhere in the page text' })])).inBox, 'yes', 'primary source, quote unchecked');
+  assert.equal(verdicts(kept([fact({ quote: 'never said anywhere in the page text' })])).inBox, 'possible', 'a primary source alone is no longer enough for yes');
+  assert.equal(verdicts(kept([fact({ quote: 'never said anywhere in the page text', amountUsd: 600 })])).inBox, 'unclear', 'out of the size range');
   const sale = (over) => fact({ topic: 'sale', scope: 'category', propertyType: null, amountUsd: 10000000, priceUsd: 8000000, ...over });
   assert.equal(verdicts(kept([sale({ sourceUrl: NEWS, quote: 'not on the page whatsoever here' })])).sellerBehavior, 'none_seen');
   assert.equal(verdicts(kept([sale({ sourceUrl: NEWS, quote: 'not on the page whatsoever here' }), sale({ priceUsd: 10000000 })])).sellerBehavior, 'par');
   assert.equal(verdicts(kept([sale({ sourceUrl: NEWS, quote: 'not on the page whatsoever here' }), sale({ priceUsd: 8000000 })])).sellerBehavior, 'discount');
   assert.equal(verdicts(kept([sale({})])).sellerBehavior, 'discount');
+  assert.equal(verdicts(kept([sale({ sourceUrl: NEWS, quote: 'not on the page whatsoever here', priceUsd: 10000000 })])).sellerBehavior, 'none_seen', 'par needs the same trust as discount');
+  assert.equal(verdicts(kept([sale({ priceUsd: 10000000 })])).sellerBehavior, 'par');
 });
 
 test('the price relation is computed only when price / amount is between 0.2 and 1.5; outside it, the relation is not stated', () => {

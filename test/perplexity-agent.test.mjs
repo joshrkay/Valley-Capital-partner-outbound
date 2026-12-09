@@ -46,11 +46,11 @@ test('errors map to reasons, nothing throws, and the key is never echoed', async
   for (const x of [res(401, {}), res(503, 'down'), new Error('x')]) assert.doesNotMatch(JSON.stringify(await run(x)), /secret-key-value/);
 });
 
-test('one retry only after a 429, a 5xx or a connection error that proves nothing was sent; a drop, a body failure or a timeout is never retried', async () => {
+test('one retry only after a 429 or a connection error that proves nothing was sent; a drop, a body failure or a timeout is never retried', async () => {
   const refused = Object.assign(new Error('refused'), { cause: { code: 'ECONNREFUSED' } });
   const dns = Object.assign(new Error('dns'), { cause: { code: 'ENOTFOUND' } });
   const drop = Object.assign(new Error('closed'), { cause: { code: 'UND_ERR_SOCKET' } });
-  for (const first of [res(503, 'down'), res(429, {}), refused, dns]) {
+  for (const first of [res(429, {}), refused, dns]) {
     const f = script(first, res(200, OK()));
     const r = await callAgent({ ...base, fetchImpl: f });
     assert.deepEqual([r.ok, r.attempts, f.seen.length], [true, 2, 2]);
@@ -59,9 +59,15 @@ test('one retry only after a 429, a 5xx or a connection error that proves nothin
   let r = await callAgent({ ...base, fetchImpl: f });
   assert.deepEqual([r.ok, r.reason, r.detail, f.seen.length, r.attempts], [false, 'network', 'ECONNREFUSED', 2, 2]);
   assert.notEqual(r.costKnown, false, 'a connection that was never made cost nothing');
-  f = script(res(500, 'a'), res(502, 'b'));
+  // Any 5xx may be a gateway answering for a call that ran and was billed: never retried, cost unknown.
+  for (const code of [500, 502, 503, 504]) {
+    f = script(res(code, 'x'), res(200, OK()));
+    r = await callAgent({ ...base, fetchImpl: f });
+    assert.deepEqual([r.reason, r.costKnown, f.seen.length], ['server_error', false, 1], String(code));
+  }
+  f = script(res(429, {}), res(429, {}), res(200, OK()));
   r = await callAgent({ ...base, fetchImpl: f });
-  assert.deepEqual([r.reason, f.seen.length], ['server_error', 2]);
+  assert.deepEqual([r.reason, f.seen.length], ['rate_limited', 2]);
   // Never retried: the request may have run and been billed.
   f = script(drop, res(200, OK()));
   r = await callAgent({ ...base, fetchImpl: f });

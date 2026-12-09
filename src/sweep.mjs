@@ -206,13 +206,27 @@ export function dateStatus(date, now, cfg) {
   return end >= from && start <= new Date(now).getTime() ? 'ok' : 'outOfWindow';
 }
 
-// Does any name in a text belong to a suppressed person? Suppression entries may be hashes (a deletion request keeps no name), so the text
-// is read the way the guard reads a name: every run of two to four consecutive words is tried as a name, at each of the bank's names.
-export function mentionsSuppressed(entries, texts, institutions = []) {
+// Does any name in a text, or in the path of a link, belong to a suppressed person? Suppression entries may be hashes (a deletion request
+// keeps no name), so the text is read the way the guard reads a name: every run of two to four consecutive words is tried as a name (at
+// each of the bank's names), and also in the other forms a page writes it: last name first ("Sample, Pat"), first and last word of a run
+// of three or four ("Pat Jordan Sample" for "Pat Sample"), and both orders of two adjacent words in a link path ("/leadership/pat-sample").
+// The cost is a rare false drop (a suppressed "Grant Price" drops a fact that says "grant price concessions"): it errs toward dropping.
+export function nameForms(words) {
+  const n = words.length, forms = [words];
+  if (n === 2) forms.push([words[1], words[0]]);
+  if (n >= 3) { const rot = [...words.slice(1), words[0]]; forms.push(rot, [words[0], words[n - 1]], [words[n - 1], words[0]], [rot[0], rot[n - 1]]); }
+  return forms;
+}
+export function mentionsSuppressed(entries, texts, institutions = [], urls = []) {
   if (!entries.some((e) => e?.type === 'person')) return false;
-  for (const t of texts) {
-    const words = norm(t).split(' ').filter((w) => w.length > 1);   // initials are dropped, as in a name's match
-    for (let n = 2; n <= 4; n++) for (let i = 0; i + n <= words.length; i++) if (suppressedPerson(entries, words.slice(i, i + n).join(' '), institutions)) return true;
+  const tried = new Set();
+  const hit = (ws) => { const k = ws.join(' '); if (tried.has(k)) return false; tried.add(k); return !!suppressedPerson(entries, k, institutions); };
+  const scan = (words) => { for (let n = 2; n <= 4; n++) for (let i = 0; i + n <= words.length; i++) if (nameForms(words.slice(i, i + n)).some(hit)) return true; return false; };
+  for (const t of texts) if (scan(norm(t).split(' ').filter((w) => w.length > 1))) return true;   // initials are dropped, as in a name's match
+  for (const u of urls) {
+    let path = '';
+    try { path = decodeURIComponent(new URL(String(u).trim()).pathname); } catch { path = String(u ?? ''); }
+    if (scan(path.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 1))) return true;
   }
   return false;
 }
@@ -233,7 +247,7 @@ export function checkFacts({ facts, results, cfg, bankSite = null, suppression =
     if (!returned.has(canonUrl(f.sourceUrl))) { dropped.notReturned++; continue; }
     const texts = [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean);
     if (texts.some((x) => EMAIL.test(x) || hasPhone(x))) { dropped.contactDetails++; continue; }
-    if (mentionsSuppressed(suppression, texts, institutions)) { dropped.suppressedPerson++; continue; }
+    if (mentionsSuppressed(suppression, texts, institutions, [f.sourceUrl])) { dropped.suppressedPerson++; continue; }
     const host = hostOf(f.sourceUrl);
     const primary = hostIn(host, SEC_HOST) || hostIn(host, FDIC_HOST) || (bankSite ? hostIn(host, bankSite) : false);
     if (f.topic === 'person' && !primary) { dropped.personNotPrimary++; continue; }   // a person is named only from the bank's own site or a filing
@@ -257,24 +271,54 @@ export function priceRelation(f, cfg) {
   return f.priceRelativeToBalance;
 }
 
-export function computeVerdicts({ facts: all, buybox = {}, cfg }) {
-  const facts = all.filter((f) => f.dateStatus === undefined || f.dateStatus === 'ok');   // out-of-window and undated facts are stored, never counted
+// ---- inBox: what the quote itself says -----------------------------------------------------------------------------------------------
+// The labels the model puts on a fact (scope, amount, property type) are not trusted. "yes" needs a VERIFIED quote that itself carries the
+// fact's amount and reads as one loan, not a category total. A fact labelled as a loan in the box that fails any of these is "possible".
+const UNITS = { thousand: 1e3, k: 1e3, million: 1e6, mm: 1e6, m: 1e6, billion: 1e9, bn: 1e9, b: 1e9 };
+export function amountsIn(text) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(/\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|mm|bn|k|m|b)?\b/gi)) {
+    const n = Number(m[1].replace(/,/g, ''));
+    if (Number.isFinite(n)) out.push(n * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1));
+  }
+  return out;
+}
+const SINGLE_LOAN = /\b(?:one|a|an|the|this|that|single|each)\s+(?:[a-z-]+\s+){0,3}?(?:loan|relationship|credit|note)\b|\bloan relationship\b/i;
+const CATEGORY_WORDS = /\b(?:portfolio|aggregate|category|segment|in total|overall)\b/i;
+const LOANS_TOTAL = /\bloans\b.{0,80}\b(?:increased|decreased|totaled|totalled|were|rose|fell|declined|grew)\b/i;
+export function quoteReadsAsLoan(fact) {
+  const q = String(fact.quote ?? '');
+  const failed = [];
+  if (fact.quoteCheck !== 'verified') failed.push('quote_not_verified');
+  if (!amountsIn(q).some((v) => Number.isFinite(fact.amountUsd) && Math.abs(v - fact.amountUsd) <= fact.amountUsd * 0.01)) failed.push('amount_not_in_quote');
+  const cue = SINGLE_LOAN.test(q);
+  if (!cue) failed.push('no_single_loan_cue');
+  if (CATEGORY_WORDS.test(q) || (!cue && LOANS_TOTAL.test(q))) failed.push('reads_as_category_total');
+  return failed;
+}
+
+// `now` dates a fact that has no stored dateStatus (a document from before it was kept): never treated as in the window by default.
+export function computeVerdicts({ facts: all, buybox = {}, cfg, now = new Date() }) {
+  const facts = all.filter((f) => (f.dateStatus ?? dateStatus(f.sourceDate, now, cfg)) === 'ok');   // out-of-window and undated facts are stored, never counted
   const sectors = (buybox.sectors?.include ?? []).map((s) => String(s).toLowerCase());
   const { minUsd, maxUsd } = buybox.loanSize ?? {};
-  const inBox = facts.filter((f) => f.topic === 'problem_loan' && (f.scope === 'loan' || f.scope === 'relationship') && sectors.includes(f.propertyType ?? '') && inRange(f.amountUsd, minUsd, maxUsd) && trusted(f));
+  const labelled = facts.filter((f) => f.topic === 'problem_loan' && (f.scope === 'loan' || f.scope === 'relationship') && sectors.includes(f.propertyType ?? '') && inRange(f.amountUsd, minUsd, maxUsd));
+  const rules = Object.fromEntries(labelled.map((f) => [f.id, quoteReadsAsLoan(f)]));
+  const inBoxYes = labelled.filter((f) => rules[f.id].length === 0);
   const sales = facts.filter((f) => f.topic === 'sale');
   const discount = sales.filter((f) => priceRelation(f, cfg) === 'below_balance' && trusted(f));
-  const par = sales.filter((f) => ['at_balance', 'above_balance'].includes(priceRelation(f, cfg)));
+  const par = sales.filter((f) => ['at_balance', 'above_balance'].includes(priceRelation(f, cfg)) && trusted(f));
   const decider = facts.filter((f) => f.topic === 'person' && f.primary && f.personName && decisionTitle(f.personTitle));
   const filers = facts.filter((f) => cfg.filingHosts.some((d) => hostIn(f.host, d)));
   return {
-    verdicts: { inBox: inBox.length ? 'yes' : 'unclear', sellerBehavior: discount.length ? 'discount' : par.length ? 'par' : 'none_seen', decisionMaker: decider.length > 0, publishesFilings: filers.length > 0 },
-    basis: { inBox: inBox.map((f) => f.id), sellerBehavior: (discount.length ? discount : par).map((f) => f.id), decisionMaker: decider.map((f) => f.id), publishesFilings: filers.map((f) => f.id) },
+    verdicts: { inBox: inBoxYes.length ? 'yes' : labelled.length ? 'possible' : 'unclear', sellerBehavior: discount.length ? 'discount' : par.length ? 'par' : 'none_seen', decisionMaker: decider.length > 0, publishesFilings: filers.length > 0 },
+    basis: { inBox: (inBoxYes.length ? inBoxYes : labelled).map((f) => f.id), inBoxRules: Object.fromEntries(Object.entries(rules).map(([id, failed]) => [id, failed.length ? failed : 'verified_quote_amount_single_loan'])),
+      sellerBehavior: (discount.length ? discount : par).map((f) => f.id), decisionMaker: decider.map((f) => f.id), publishesFilings: filers.map((f) => f.id) },
   };
 }
 
 export const EMPTY_VERDICTS = Object.freeze({ inBox: 'unclear', sellerBehavior: 'none_seen', decisionMaker: false, publishesFilings: false });
-const EMPTY_BASIS = () => ({ inBox: [], sellerBehavior: [], decisionMaker: [], publishesFilings: [] });
+const EMPTY_BASIS = () => ({ inBox: [], inBoxRules: {}, sellerBehavior: [], decisionMaker: [], publishesFilings: [] });
 
 // The counts a stored document reports about its facts.
 export const factCounts = (facts) => ({ kept: facts.length, verified: facts.filter((f) => f.quoteCheck === 'verified').length, unchecked: facts.filter((f) => f.quoteCheck === 'unchecked').length,
@@ -302,7 +346,7 @@ export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fe
 
 // The stored document for one bank, from this run and the one it replaces (kept short in `history`: date, effort, verdicts).
 export function buildRecord({ candidate, run, calls, buybox, cfg, now, prior = null }) {
-  const { verdicts, basis } = run.status === 'ok' ? computeVerdicts({ facts: run.facts, buybox, cfg }) : { verdicts: { ...EMPTY_VERDICTS }, basis: EMPTY_BASIS() };
+  const { verdicts, basis } = run.status === 'ok' ? computeVerdicts({ facts: run.facts, buybox, cfg, now }) : { verdicts: { ...EMPTY_VERDICTS }, basis: EMPTY_BASIS() };
   const history = [...(prior && typeof prior === 'object' && prior.date ? [{ date: prior.date, effort: prior.effort, verdicts: prior.verdicts }] : []), ...(Array.isArray(prior?.history) ? prior.history : [])].slice(0, HISTORY_MAX);
   const costUsd = Math.round(calls.reduce((s, c) => s + c.costUsd, 0) * 1e6) / 1e6;
   return {
@@ -315,12 +359,20 @@ export function buildRecord({ candidate, run, calls, buybox, cfg, now, prior = n
   };
 }
 
-// Writes one bank's document, merging history from the stored one. No paid call here, so the platform may retry it on a conflict.
-// A stored document that is not usable (corrupt) is replaced and its history starts over.
+// Writes one bank's document, merging history from the stored one. No paid call here, so the platform may retry it on a conflict. The
+// suppression list is read again HERE, not taken from the start of the run: a person deleted while the run was in flight is dropped from
+// what is about to be stored, and the verdicts and counts are recomputed. A stored document that is not usable (corrupt) is replaced and
+// its history starts over.
 export function storeBank({ dir, candidate, run, calls, buybox, cfg, now }) {
   let prior = null;
   try { prior = readSweep({ dir, key: candidate.key }); } catch { prior = null; }
-  const rec = buildRecord({ candidate, run, calls, buybox, cfg, now, prior });
+  const suppression = readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? [];
+  let fresh = run;
+  if (run.status === 'ok' && suppression.some((e) => e?.type === 'person')) {
+    const facts = run.facts.filter((f) => !mentionsSuppressed(suppression, [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean), candidate.institutions ?? [candidate.name, candidate.key], [f.sourceUrl]));
+    if (facts.length !== run.facts.length) fresh = { ...run, facts, dropped: { ...run.dropped, suppressedPerson: (run.dropped.suppressedPerson ?? 0) + run.facts.length - facts.length } };
+  }
+  const rec = buildRecord({ candidate, run: fresh, calls, buybox, cfg, now, prior });
   writeJson(sweepPath(dir, candidate.key), rec);
   audit(dir, { type: 'sweep_bank', key: candidate.key, status: rec.status, kept: rec.checks.kept, effort: rec.effort, costUsd: rec.costUsd });
   return rec;
@@ -377,7 +429,8 @@ const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 // The run, for any store. `select()` returns the banks (a read, no spend); `write(key, fn)` runs fn(dir) where one bank's document may be
-// written (the CLI: the data folder; the platform: one unit of work over that one path). Each bank is paid for, then written at once, so a
+// written (the CLI: the data folder; the platform: one unit of work over that one path and the suppression list). The cap is checked before
+// each call, so a run can exceed maxCostUsd by at most one call. Each bank is paid for, then written at once, so a
 // failure later in the run never loses a bank already paid for; one bank's failure (a call, a corrupt prior document, a write conflict)
 // is counted and the run goes on. Never throws once the options are valid and the banks selected. A missing key returns at once.
 export async function sweepRun({ select, write, models, buybox, params = {}, env = process.env, fetchImpl = globalThis.fetch, now = new Date(), sleep, dryRun = false }) {
@@ -403,7 +456,7 @@ export async function sweepRun({ select, write, models, buybox, params = {}, env
       let run = await call(effort);
       calls.push({ effort, costUsd: run.costUsd, costAssumed: run.costAssumed }); res.costUsd += run.costUsd; if (run.costAssumed) res.costAssumed++;
       if (!run.ok) { res.failed++; bump(res.failures, run.reason); continue; }
-      if (p.escalate && effort === 'low' && run.status === 'ok' && computeVerdicts({ facts: run.facts, buybox, cfg }).verdicts.publishesFilings) {
+      if (p.escalate && effort === 'low' && run.status === 'ok' && computeVerdicts({ facts: run.facts, buybox, cfg, now }).verdicts.publishesFilings) {
         if (spent()) res.stoppedForCost = true;
         else {
           const second = await call('medium');
@@ -427,10 +480,11 @@ export async function sweepRun({ select, write, models, buybox, params = {}, env
 export const runSweep = (o) => sweepRun({ ...o, select: (a) => selectBanks({ dir: o.dir, ...a }), write: async (key, fn) => fn(o.dir) });
 
 // The platform's run: the banks are chosen in a read-only unit of work, every paid call is made outside any unit of work, and each bank
-// is written in its own unit of work over its one document (no paid call inside, so a conflict may be retried once).
+// is written in its own unit of work over its one document and the suppression list, read afresh there (no paid call inside, so a
+// conflict may be retried once).
 export const runSweepOn = ({ client, ...o }) => sweepRun({ ...o,
   select: async (a) => (await client.unitOfWork(LOADS.sweepSelect, (dir) => selectBanks({ dir, ...a }), { retries: 1 })).result,
-  write: async (key, fn) => (await client.unitOfWork([sweepRel(key)], (dir) => fn(dir), { retries: 1 })).result });
+  write: async (key, fn) => (await client.unitOfWork([sweepRel(key), 'suppression.json'], (dir) => fn(dir), { retries: 1 })).result });
 
 // A job's stored result: counts, verdict counts and cost. No bank name, key, certificate number or fact.
 export const sweepSummary = (r) => (r.reason ? { reason: r.reason } : { selected: r.selected, swept: r.swept, ambiguous: r.ambiguous, failed: r.failed, writeFailed: r.writeFailed, escalated: r.escalated, stoppedForCost: r.stoppedForCost, notRun: r.notRun,
@@ -441,7 +495,7 @@ export function renderSweep(rec) {
   const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost $${rec.costUsd.toFixed(4)}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
   if (rec.status === 'ambiguous') return [...L, 'The agent could not tell this bank apart from another of the same name, and stopped. No facts.'].join('\n');
   const v = rec.verdicts;
-  L.push(`In the buy box: ${v.inBox}. Seller behavior: ${v.sellerBehavior}. Decision maker named from a primary source: ${v.decisionMaker ? 'yes' : 'no'}. Publishes securities filings: ${v.publishesFilings ? 'yes' : 'no'}.`);
+  L.push(`In the buy box: ${v.inBox}${v.inBox === 'possible' ? ' (labelled so, but no verified quote shows one loan and its amount)' : ''}. Seller behavior: ${v.sellerBehavior}. Decision maker named from a primary source: ${v.decisionMaker ? 'yes' : 'no'}. Publishes securities filings: ${v.publishesFilings ? 'yes' : 'no'}.`);
   L.push(`Facts kept ${rec.checks.kept} of ${rec.checks.returned} (${rec.checks.verified} quotes verified, ${rec.checks.unchecked} unchecked, ${rec.checks.primary} from primary sources, ${rec.checks.outOfWindow ?? 0} out of the window, ${rec.checks.undated ?? 0} undated: those count toward no verdict). Dropped: ${Object.entries(rec.checks.dropped).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}.`, '');
   for (const f of rec.facts) L.push(`${f.id} [${f.topic}/${f.scope}] ${f.statement}${f.amountUsd ? ` ($${f.amountUsd.toLocaleString('en-US')})` : ''}${f.personName ? ` (${f.personName}, ${f.personTitle ?? ''})` : ''}\n    ${f.sourceDate || 'undated'}${f.dateStatus && f.dateStatus !== 'ok' ? ` (${f.dateStatus})` : ''} ${f.primary ? 'PRIMARY' : 'secondary'} quote ${f.quoteCheck}: ${f.sourceUrl}`);
   if (rec.notFound.length) L.push('', `Not found: ${rec.notFound.join(', ')}.`);

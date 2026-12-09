@@ -25,8 +25,8 @@ function world({ items = [bank(101), bank(102), bank(103)], provisional = false,
 }
 const PAGE = (cert, p) => `https://www.zephyr${cert}.test/${p}`;
 const SEC = 'https://www.sec.gov/Archives/edgar/data/1/zephyr-10k.htm';
-const fact = (over = {}) => ({ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan was placed on non-accrual.', sourceUrl: SEC, sourceDate: '2026-08-01', quote: 'the hotel loan was placed on non-accrual status', amountUsd: 6000000, propertyType: 'hospitality', ...over });
-const SNIP = 'In the second quarter, the hotel loan was placed on non-accrual status. A chief credit officer joined.';
+const fact = (over = {}) => ({ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan was placed on non-accrual.', sourceUrl: SEC, sourceDate: '2026-08-01', quote: 'the hotel loan of $6.0 million was placed on non-accrual status', amountUsd: 6000000, propertyType: 'hospitality', ...over });
+const SNIP = 'In the second quarter, the hotel loan of $6.0 million was placed on non-accrual status. A chief credit officer joined.';
 const agentOut = ({ facts = [], identity = 'identified', results, cost = 0.01, extra = {} } = {}) => ({ status: 'completed', model: 'vendor/model-x', error: null, usage: { cost: { total_cost: cost } },
   output: [{ type: 'search_results', results: results ?? [{ id: 1, url: SEC, title: 't', snippet: SNIP, last_updated: '2026-08-01' }] }, { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ identity, facts, notFound: [], ...extra }) }] }] });
 // A fake that answers by the certificate number in the prompt, recording every request.
@@ -72,7 +72,7 @@ test('blocked and unparseable hosts are dropped and counted even when the respon
 
 test('quote check: verified when it is in a snippet returned for that URL, else unchecked and still kept', () => {
   const results = [{ url: SEC, snippet: SNIP }];
-  const { kept } = checkFacts({ now: NOW, cfg, results, facts: [fact(), fact({ quote: 'a sentence the page never said at all' }), fact({ quote: 'short' }), fact({ quote: 'the hotel loan was placed ... non-accrual status' })] });
+  const { kept } = checkFacts({ now: NOW, cfg, results, facts: [fact(), fact({ quote: 'a sentence the page never said at all' }), fact({ quote: 'short' }), fact({ quote: 'the hotel loan of $6.0 million ... non-accrual status' })] });
   assert.deepEqual(kept.map((f) => f.quoteCheck), ['verified', 'unchecked', 'unchecked', 'verified']);
   assert.equal(quoteCheck('', [SNIP]), 'unchecked');
 });
@@ -92,7 +92,8 @@ test('contact details and suppressed people are dropped; a person is stored by n
   assert.equal(kept[0].personName, 'Pat Sample');
 });
 
-const K = (over) => checkFacts({ now: NOW, cfg, results: [{ url: SEC, snippet: '' }], facts: [fact(over)] }).kept;
+// A fact whose quote is on the page and carries its own amount, as a real single-loan disclosure does.
+const K = (over = {}) => { const q = over.quote ?? (Number.isFinite(over.amountUsd) ? `the hotel loan of $${over.amountUsd.toLocaleString('en-US')} was placed on non-accrual status` : fact().quote); return checkFacts({ now: NOW, cfg, results: [{ url: SEC, snippet: q }], facts: [fact({ ...over, quote: q })] }).kept; };
 const verdicts = (facts) => computeVerdicts({ facts, buybox, cfg }).verdicts;
 
 test('inBox: yes only for a loan or relationship of a buy-box type inside the size range; a category total never counts', () => {
@@ -106,6 +107,7 @@ test('inBox: yes only for a loan or relationship of a buy-box type inside the si
   assert.equal(verdicts(K({ amountUsd: null })).inBox, 'unclear');
   assert.equal(verdicts(K({ topic: 'charge_off' })).inBox, 'unclear');
   assert.equal(verdicts(K({ amountUsd: 1000000 })).inBox, 'yes', 'the bounds are inside');
+  assert.equal(verdicts(K({ quote: 'the hotel loan was placed on non-accrual status' })).inBox, 'possible', 'the amount is not in the quote');
   assert.equal(verdicts([]).inBox, 'unclear');
 });
 

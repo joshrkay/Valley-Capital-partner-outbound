@@ -57,7 +57,8 @@ async function attempt({ body, apiKey, fetchImpl, timeoutMs }) {
   const status = res?.status;
   if (status === 401 || status === 403) return fail('auth', String(status));
   if (status === 429) return { ...fail('rate_limited', String(status)), retry: true };
-  if (status >= 500) return { ...fail('server_error', String(status)), retry: true };
+  // Any 5xx may be a gateway answering for a call that ran (13 to 169 seconds) and was billed: never retried, and counted at the assumed cost.
+  if (status >= 500) return maybeBilled('server_error', String(status));
   let text;
   try { text = await res.text(); } catch { return maybeBilled('network', 'body'); }   // the answer may have been billed: never retried
   let j;
@@ -81,8 +82,8 @@ async function attempt({ body, apiKey, fetchImpl, timeoutMs }) {
 }
 
 // effort: "low" | "medium". schema: an optional JSON schema; sent as response_format. excludeDomains becomes the web_search tool's deny
-// list (a leading "-" excludes). One retry, only after an HTTP 429 or 5xx (the call was refused, not run) or a connection error that
-// proves nothing was sent (refused, DNS). A dropped connection, a failed body read or a timeout is NOT retried: the call may have run
+// list (a leading "-" excludes). One retry, only after an HTTP 429 (the call was refused, not run) or a connection error that
+// proves nothing was sent (refused, DNS). A 5xx, a dropped connection, a failed body read or a timeout is NOT retried: the call may have run
 // and been billed, so a retry can be paid for twice. Those failures carry costKnown: false.
 export async function callAgent({ input, effort = 'low', maxSteps = 6, schema = null, name = 'result', excludeDomains = [], model, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 180000, sleep = realSleep, retryDelayMs = 2000 } = {}) {
   const prompt = String(input ?? '').trim();
