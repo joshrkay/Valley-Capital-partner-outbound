@@ -24,7 +24,7 @@
 //                   their bank, whether or not they are still the account's person; a book whose account holds them also loses what has
 //                   no stamp; what remains is redacted as in the calls. A book keeps its id counter and the dates of removals (src/contactbook.mjs).
 //   people/         the people directory (src/people.mjs). At their own bank (the account's, and a bank the account's institution matches) the record
-//                   with their key, its sources and their key on the rejected list go; a source whose name, title, quote or address mentions
+//                   with their key, its sources and their key on the rejected list go; a source whose name, title or address mentions
 //                   them goes whole (nothing is half redacted: a record whose name is theirs in any form goes, and so does one left with no
 //                   source). At every other bank only contact details are looked for, no record is removed and no rejected list is touched; a
 //                   record there with the same name key is reported for a principal to look at (peopleReview), because it may be them. A
@@ -50,7 +50,7 @@ import { removePerson, stampKind, carriesCurrent } from './contactbook.mjs';
 import { redactPersonInBook } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
-import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey } from './people.mjs';
+import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, looseKey } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -384,10 +384,13 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   }
   if (booksChanged) counts.contactbook = booksChanged;
 
-  // The people directory (src/people.mjs), one document per bank. At their own bank their record, its sources and its rejected entry go; at any
-  // other bank nothing is removed (a name there may be someone else) and only a record with the same name key is reported. A source that
-  // mentions them in any field goes whole, so no text is half redacted. This store can never block the request: a file that cannot be read is
-  // replaced, the rules are read only if a directory exists and fall back to built-in ones, and a record that cannot be derived again goes.
+  // The people directory (src/people.mjs), one document per bank. At their own bank (the same test as the sweep's: the institution key, a name match,
+  // or an old certificate in candidates/aliases.json) their record, its sources and their keys on the rejected list go, in every form of the name
+  // the guard knows (forgetting "Jordan Sample II" also removes "Jordan Sample Jr." there, on purpose); at any other bank nothing is removed (a name
+  // there may be someone else) and only a record with the same name key is reported. A source that mentions them in any field goes whole. This
+  // store can never block the request. A document that cannot be read is never rewritten when it is another bank's (it is reported); at their own
+  // bank it is replaced by an empty one that carries over a readable rejected list, and no copy of the bad file is kept (it may hold them). The
+  // rules are read only if a directory exists and fall back to built-in ones, and a record that cannot be derived again goes.
   let peopleChanged = 0;
   const peopleReview = [];
   const peopleDamaged = [];
@@ -403,18 +406,21 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       try { doc = readJson(p, null); } catch { unreadable = true; }
       if (!unreadable && doc === null) continue;
       const cert = (f.match(/^fdic-(\d{1,10})\.json$/) ?? [])[1];
-      if (unreadable || !doc || typeof doc !== 'object' || !Array.isArray(doc.people)) {
-        writeJson(p, { institutionKey: cert ? `fdic:${cert}` : null, bankName: '', builtAt: null, people: [], rejected: [], damaged: ymd(at) });
+      const readable = !unreadable && doc && typeof doc === 'object' && Array.isArray(doc.people);
+      const ik = readable && typeof doc.institutionKey === 'string' ? doc.institutionKey : cert ? `fdic:${cert}` : null;
+      const own = !!ik && (sameBank({ key: ik, name: readable && typeof doc.bankName === 'string' ? doc.bankName : '' }) || accounts.some((a) => a.institutionKey === ik && sameInst(a)));
+      const mine = ik ? personKeys(target.name, ik) : [];   // every form of their key: a rejected hash in any form goes
+      if (!readable) {
+        if (!own) { peopleDamaged.push(`people/${f}`); continue; }
+        const carried = doc && typeof doc === 'object' && Array.isArray(doc.rejected) ? doc.rejected.filter((h) => typeof h === 'string' && /^sha256:[0-9a-f]{64}$/.test(h) && !mine.includes(h)) : [];
+        writeJson(p, { institutionKey: ik, bankName: '', builtAt: null, people: [], rejected: carried, damaged: ymd(at) });
         peopleDamaged.push(`people/${f}`); peopleChanged++;
         continue;
       }
       if (doc.damaged && !doc.people.length) continue;
-      const ik = typeof doc.institutionKey === 'string' ? doc.institutionKey : null;
-      const own = !!ik && (ik === acct.institutionKey || accounts.some((a) => a.institutionKey === ik && sameInst(a)));
       const lv = own ? 'strong' : 'contact';
-      const mine = ik ? personKeys(target.name, ik) : [];   // every form of their key: a rejected hash in any form goes
-      const theirs = ik ? personKey(target.name, ik) : null;   // the one key a record is stored under
-      const isThem = (x) => !!theirs && (String(x.key) === theirs || personKey(x.name, ik) === theirs || (!x.name && mine.includes(String(x.key))));
+      const theirs = ik ? looseKey(target.name, ik) : null;   // the guard's key for their name: every written form of it
+      const isThem = (x) => !!theirs && (String(x.key) === theirs || (typeof x.name === 'string' && looseKey(x.name, ik) === theirs) || (!x.name && mine.includes(String(x.key))));
       if (!own && doc.people.some((x) => x && isThem(x))) peopleReview.push(ik);
       const hit = (v) => m.mentions(String(v ?? ''), lv);
       const people = [];
@@ -422,13 +428,14 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
         if (!x || typeof x !== 'object') continue;
         if ((own && isThem(x)) || hit(x.name)) continue;
         const all = Array.isArray(x.sources) ? x.sources : [];
-        const srcs = all.filter((s) => !['name', 'title', 'quote', 'url', 'host', 'ref'].some((k) => hit(s?.[k])));
+        const srcs = all.filter((s) => !['name', 'title', 'url', 'host', 'ref'].some((k) => hit(s?.[k]))).map(({ quote, ...rest }) => rest);   // an old document's quote goes
         if (!srcs.length) continue;
-        if (srcs.length === all.length) { people.push(x); continue; }
+        if (srcs.length === all.length && all.every((s) => !('quote' in (s ?? {})))) { people.push(x); continue; }
         try { people.push(rederive({ ...x, sources: srcs })); } catch { /* it cannot be derived again: it goes, and a build brings back what is still allowed */ }
       }
       const rejected = Array.isArray(doc.rejected) ? doc.rejected : [];
-      const next = { ...doc, people, rejected: own ? rejected.filter((h) => !mine.includes(h)) : rejected, ...(Array.isArray(doc.refusedHosts) ? { refusedHosts: doc.refusedHosts.filter((r) => !hit(r?.host)) } : {}) };
+      const { refusedHosts, ...kept } = doc;   // no host that was refused is kept
+      const next = { ...kept, people, rejected: own ? rejected.filter((h) => !mine.includes(h)) : rejected };
       if (!same(doc, next)) { writeJson(p, next); peopleChanged++; }
     }
   }

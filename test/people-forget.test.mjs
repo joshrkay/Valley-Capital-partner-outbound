@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { makeDir, put } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { personHashes } from '../src/guard.mjs';
@@ -68,25 +68,24 @@ test('a record with the same name at another bank is left, and reported for a pr
   assert.doesNotMatch(log, /Jordan|Sample|sha256/, 'the audit log holds counts only');
 });
 
-test('nothing is half redacted: a source that mentions them goes whole, a record whose name is theirs in any written form goes, and no "[removed]" is left', () => {
+test('nothing is half redacted: a source whose address names them goes whole, a record whose name is theirs in any written form goes, and no "[removed]" is left', () => {
   const dir = seed();
   const before = JSON.stringify(doc(dir));
   assert.match(before, /Sample, Jordan/);
   assert.match(before, /Sample-Smith/);
-  assert.match(before, /works with Jordan Sample on funding/);
+  assert.match(before, /jordan-sample-profile/);
+  assert.doesNotMatch(before, /"quote"/, 'no quote is stored, so no partial reference sits in one');
   forget(dir);
   const after = doc(dir);
   const text = JSON.stringify(after);
-  assert.doesNotMatch(text, /Jordan|Sample/, 'no part of the name is left, in any form');
+  assert.doesNotMatch(text, /Jordan|Sample|jordan/, 'no part of the name is left, in any form');
   assert.doesNotMatch(text, /\[removed\]/);
   assert.deepEqual(names(after), ['Lee Newcomer', 'Pat Example', 'Robin Lee', 'Sam Example']);
   const lee = after.people.find((p) => p.name === 'Lee Newcomer');
-  assert.ok(lee.sources.length >= 1 && !lee.sources.some((s) => /Jordan|jordan/.test(`${s.quote} ${s.url}`)), 'the sources that named them are gone, the others stay');
+  assert.ok(lee.sources.length >= 1 && !lee.sources.some((s) => /jordan/i.test(s.url)), 'the page whose address named them is gone, the others stay');
   assert.equal(lee.title, 'Chief Financial Officer');
   assert.equal(lee.seat, 'chief_financial_officer', 'derived again from what is left');
-  const pat = after.people.find((p) => p.name === 'Pat Example');
-  assert.ok(!pat.sources.some((s) => /pat-moves/.test(s.url)), 'the page that said "reports to" them is dropped, not rewritten');
-  assert.ok(pat.sources.length >= 1);
+  assert.ok(after.people.find((p) => p.name === 'Pat Example').sources.length >= 1);
 });
 
 test('suppression blocks a later build from writing them: not at their own bank, not from a brief or a sweep that still names them', () => {
@@ -118,22 +117,40 @@ test('a request again for the same person changes nothing, and a world with no d
   assert.equal(forget(world({ sweep: false })).counts.people ?? 0, 0);
 });
 
-test('a directory file that cannot be read does not stop the request: it is replaced by an empty one marked damaged, and the result names the file', () => {
+test('a damaged directory file: another bank\'s is never rewritten (it is reported); at the person\'s own bank it is replaced by an empty one that keeps a readable rejected list, with no copy of the bad file', () => {
   const dir = seed();
-  const p = join(dir, 'people/fdic-99999.json');
-  writeFileSync(p, readFileSync(p, 'utf8').slice(0, 200));
+  const own = join(dir, 'people/fdic-99999.json');
+  const rejectedHash = personHashes('Kim Example', [KEY])[0];
+  put(dir, 'people/fdic-99999.json', { institutionKey: KEY, people: 'not a list', rejected: [rejectedHash, jordan(KEY), 'junk', 7] });
+  const bad = join(dir, 'people/fdic-11111.json');
+  writeFileSync(bad, readFileSync(bad, 'utf8').slice(0, 200));
+  const badText = readFileSync(bad, 'utf8');
   const r = forget(dir);
-  assert.deepEqual(r.peopleDamaged, ['people/fdic-99999.json']);
-  assert.deepEqual(doc(dir), { institutionKey: 'fdic:99999', bankName: '', builtAt: null, people: [], rejected: [], damaged: '2026-12-09' });
-  put(dir, 'people/fdic-11111.json', { notADirectory: true });
-  assert.deepEqual(forget(dir, { name: 'Jordan Sample' }).peopleDamaged, ['people/fdic-11111.json']);
-  assert.equal(forget(dir, { name: 'Jordan Sample' }).peopleDamaged, undefined, 'a marked file is left alone the next time');
-  // A build refuses to start from a file it cannot read (the rejected list is only in it), in words; reading it says there is no directory.
-  const bad = seed();
-  writeFileSync(join(bad, 'people/fdic-99999.json'), '{"people": [');
-  assert.throws(() => buildPeople({ dir: bad, institutionKey: KEY, rules: R, now: NOW }), /cannot be read, and the people a principal rejected are kept only in it/);
-  assert.equal(seatTable({ dir: bad, institutionKey: KEY, rules: R, today: '2026-12-09' }).damaged, true);
-  assert.throws(() => rejectPerson({ dir: bad, institutionKey: KEY, key: jordan(KEY), by: 'Pat Example' }), /cannot be read/);
+  assert.deepEqual(r.peopleDamaged, ['people/fdic-11111.json', 'people/fdic-99999.json']);
+  assert.equal(readFileSync(bad, 'utf8'), badText, 'another bank\'s damaged file is skipped, byte for byte');
+  assert.deepEqual(readJson(own), { institutionKey: KEY, bankName: '', builtAt: null, people: [], rejected: [rejectedHash], damaged: '2026-12-09' }, 'the readable rejected list is carried over, without their hash');
+  assert.deepEqual(readdirSync(join(dir, 'people')).sort(), ['fdic-11111.json', 'fdic-99999.json'], 'no copy of a bad file is kept');
+  // An unreadable file at the own bank loses its (unreadable) rejected list but never blocks the request.
+  writeFileSync(own, '{"people": [');
+  assert.deepEqual(forget(dir, { name: 'Jordan Sample' }).peopleDamaged, ['people/fdic-11111.json', 'people/fdic-99999.json']);
+  assert.deepEqual(readJson(own).rejected, []);
+  assert.equal(forget(dir, { name: 'Jordan Sample' }).peopleDamaged.includes('people/fdic-99999.json'), false, 'a marked file is left alone the next time');
+  // A bank matched by an old certificate in the aliases counts as the own bank, though its key differs.
+  const d3 = seed();
+  put(d3, 'candidates/aliases.json', { 'fdic:11111': ['Acme Community Bank'] });
+  put(d3, 'people/fdic-11111.json', { institutionKey: 'fdic:11111', people: 5, rejected: [] });
+  assert.deepEqual(forget(d3).peopleDamaged, ['people/fdic-11111.json']);
+  assert.equal(readJson(join(d3, 'people/fdic-11111.json')).damaged, '2026-12-09', 'replaced: it is the own bank by its alias');
+  // A build refuses to overwrite a file it cannot read, in words that name the file, and keeps a readable rejected list.
+  const b2 = seed();
+  writeFileSync(join(b2, 'people/fdic-99999.json'), '{"people": [');
+  assert.throws(() => buildPeople({ dir: b2, institutionKey: KEY, rules: R, now: NOW }), /The directory file people\/fdic-99999\.json cannot be read, so it was not overwritten/);
+  assert.equal(readFileSync(join(b2, 'people/fdic-99999.json'), 'utf8'), '{"people": [');
+  const b3 = seed();
+  put(b3, 'people/fdic-99999.json', { institutionKey: KEY, people: {}, rejected: [rejectedHash] });
+  assert.throws(() => buildPeople({ dir: b3, institutionKey: KEY, rules: R, now: NOW }), /people\/fdic-99999\.json cannot be read/);
+  assert.deepEqual(readJson(join(b3, 'people/fdic-99999.json')).rejected, [rejectedHash], 'the readable rejected list was not lost');
+  assert.throws(() => rejectPerson({ dir: b2, institutionKey: KEY, key: jordan(KEY), by: 'Pat Example' }), /cannot be read/);
 });
 
 test('a broken people.json never stops a request, and is not read when there is no directory', () => {

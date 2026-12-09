@@ -388,8 +388,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   A name, a title, a seat and its sources; never a profile, an address or a number. Nothing is drafted or sent.
   outbound people build --bank KEY | --all        build the directory of one bank (fdic:<CERT>), or of every bank that has an account;
                                                   a person once seen stays and goes stale, a suppressed or rejected person is never written
-  outbound people show --bank KEY [--quotes]      the seats of the bank, each with its people, state, and the host and date of each source
-                                                  (the quotes too with --quotes)
+  outbound people show --bank KEY                 the seats of the bank, each with its people, state, and the host and date of each source
+                                                  (no quote is stored; people on the suppression list are hidden)
   outbound people reject --bank KEY --person KEY --by NAME     a person is wrong: the record goes and the bank's later builds never
                                                   propose them again (the key is the one "people show" prints)
 
@@ -1248,7 +1248,9 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const refused = Object.entries(r.dropped).filter(([k, n]) => n && k !== 'rejected' && k !== 'suppressed');
       const extra = [r.dropped.suppressed ? `${r.dropped.suppressed} left out for a suppressed person.` : '', r.dropped.rejected ? `${r.dropped.rejected} left out for a rejected person.` : '',
         refused.length ? `Refused: ${refused.map(([k, n]) => `${n} ${reasonWords(k)}`).join('; ')}.` : ''].filter(Boolean);
-      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}`;
+      // The hosts the closed lists refused are shown once, here, to the person running the build: they are not stored and not logged.
+      const hosts = r.refusedHosts.length ? `\n  Hosts refused (shown once, not stored): ${r.refusedHosts.map((h) => `${h.host} ${h.count} (${reasonWords(h.reason)})`).join('; ')}` : '';
+      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}`;
     };
     if (sub === 'build' && flags.all) {
       const keys = bankKeysWithAccounts(dir);
@@ -1262,7 +1264,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       return out(built(buildPeople({ dir, institutionKey: key, rules: peopleRules }).summary));
     }
     if (!key) throw new Error('--bank KEY (a bank key such as fdic:12345) is required.');
-    if (sub === 'show') return out(renderPeople(seatTable({ dir, institutionKey: key, rules: peopleRules, today: today() }), { quotes: !!flags.quotes }));
+    if (sub === 'show') return out(renderPeople(seatTable({ dir, institutionKey: key, rules: peopleRules, today: today() })));
     const r = rejectPerson({ dir, institutionKey: key, key: need(flags, 'person'), by: need(flags, 'by') });
     return out(`Rejected. The directory for ${r.institutionKey} will not propose that person again (${r.rejected} rejected in all).`);
   }

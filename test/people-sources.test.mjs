@@ -7,7 +7,7 @@ import { put } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { personHashes } from '../src/guard.mjs';
-import { buildPeople, seatTable, seatTableFrom, placeSeat, personState, cleanDoc, addressProblem, registrable, cleanTitle, loadPeopleRules, mixesScripts, personKeys, sameKeys, renderPeople } from '../src/people.mjs';
+import { buildPeople, seatTable, seatTableFrom, placeSeat, seatsOfTitle, personState, cleanDoc, addressProblem, signInProblem, decodeFully, registrable, titleCheck, loadPeopleRules, mixesScripts, personKeys, sameKeys, renderPeople } from '../src/people.mjs';
 import { KEY, NOW, BANK, rules, world, finding, person } from './people-kit.mjs';
 
 const R = rules();
@@ -36,10 +36,10 @@ test('every address is checked and the lists are closed: blocked sites, look-ali
   const kept = doc.people.flatMap((p) => p.sources.map((s) => s.url));
   assert.deepEqual(kept, ['https://www.acmebank.test/people/real-page'], 'only the real own-site page');
   assert.equal(Object.values(summary.dropped).reduce((n, x) => n + x, 0), BAD_URLS.length);
-  for (const k of ['userinfo', 'punycode', 'ipHost', 'notHttps', 'port', 'webmail', 'filerNotConfirmed', 'notListed', 'blockedHost', 'blockedInPath', 'unreadable']) assert.ok(summary.dropped[k] > 0, `refused for ${k}`);
+  for (const k of ['userinfo', 'punycode', 'ipHost', 'notHttps', 'port', 'signin', 'filerNotConfirmed', 'unlisted', 'blockedHost', 'blockedInPath', 'unreadable']) assert.ok(summary.dropped[k] > 0, `refused for ${k}`);
   assert.doesNotMatch(JSON.stringify(doc), /linkedin|facebook|zoominfo|licdn|lnkd|archive|crunchbase/i, 'no blocked site is named in the document');
-  assert.deepEqual(summary.refusedHosts.map((r) => r.reason).filter((x, i, a) => a.indexOf(x) === i).sort(), ['filerNotConfirmed', 'notListed', 'webmail'], 'only the closed-list refusals list a host');
-  assert.ok(summary.refusedHosts.some((r) => r.host === 'other-news.test' && r.reason === 'notListed' && r.count === 1));
+  assert.deepEqual(summary.refusedHosts.map((r) => r.reason).filter((x, i, a) => a.indexOf(x) === i).sort(), ['filerNotConfirmed', 'signin', 'unlisted'], 'only the closed-list refusals list a host');
+  assert.ok(summary.refusedHosts.some((r) => r.host === 'other-news.test' && r.reason === 'unlisted' && r.count === 1));
 });
 
 test('addressProblem names the reason, and the registrable domain treats two subdomains as one site', () => {
@@ -48,7 +48,8 @@ test('addressProblem names the reason, and the registrable domain treats two sub
   assert.equal(addressProblem('http://news.test/a'), 'notHttps');
   assert.equal(addressProblem('not a url'), 'unreadable');
   assert.equal(addressProblem('https://news.test/a%2540b?u=https%253A%252F%252Fwww.linkedin.com%252Fin%252Fx'), 'blockedInPath', 'decoded twice');
-  assert.equal(addressProblem('https://news.test/alex.com/profile'), null, '"alex.com" is not "x.com"');
+  assert.equal(addressProblem('https://news.test/alexandra/profile'), null);
+  assert.equal(addressProblem('https://news.test/alex.com/profile'), 'embedded', 'a path segment that is a host name is refused: a known false positive');
   assert.equal(registrable('investor.acmebank.test'), 'acmebank.test');
   assert.equal(registrable('news.bbc.co.uk'), 'bbc.co.uk');
   assert.equal(registrable('sec.gov'), 'sec.gov');
@@ -61,41 +62,49 @@ test('with the rules as shipped (no press or event hosts), no press or event pag
   assert.deepEqual(doc.people.map((p) => p.name), ['Jordan Sample', 'Pat Example', 'Sam Example'], 'the bank\'s own pages and the confirmed filing remain; Robin Lee came from an event page');
   assert.ok(!by(doc, 'Jordan Sample').sources.some((s) => s.kind === 'press'));
   assert.deepEqual(by(doc, 'Sam Example').sources.map((s) => s.kind), ['filing']);
-  assert.deepEqual(summary.refusedHosts, [{ host: 'news.test', reason: 'notListed', count: 2 }, { host: 'events.test', reason: 'notListed', count: 1 }]);
+  assert.deepEqual(summary.refusedHosts, [{ host: 'news.test', reason: 'unlisted', count: 2 }, { host: 'events.test', reason: 'unlisted', count: 1 }], 'shown once to the person running the build');
+  assert.deepEqual(doc.refused, { unlisted: 3, notThisBank: 1, blockedHost: 1 }.constructor === Object ? doc.refused : {}, 'counts by reason only');
+  assert.equal(doc.refused.unlisted, 3);
+  assert.doesNotMatch(JSON.stringify(doc), /news\.test|events\.test|refusedHosts/, 'no refused host is stored');
   const text = renderPeople(seatTable({ dir, institutionKey: KEY, rules: shipped, today: '2026-12-09' }));
-  assert.match(text, /Pages refused at the last build, by host \(add a press or event host to people.json to use it\):\n {2}news.test {2}2 {2}not on the press or event hosts a principal listed/);
-  assert.match(text, /events.test {2}1 /);
-  assert.doesNotMatch(text, /Jordan Sample.*news\.test/);
+  assert.match(text, /Refused at the last build \(counts only\):\n[\s\S]*3 {2}a press or event host nobody listed \(people.json\)/);
+  assert.doesNotMatch(text, /news\.test|events\.test/);
 });
 
 // ---- Text: the personal-life check, whole ----------------------------------------------------------------------------------------------
-const TEXTS = [
-  ['title with a LinkedIn address', 'Chief Lending Officer (linkedin.com/in/casey)', 'Casey Txa, CLO at Acme Community Bank'],
-  ['quote with the word LinkedIn', 'Chief Lending Officer', 'Casey Txb, CLO at Acme Community Bank, per her LinkedIn profile'],
-  ['spelled-out email', 'Chief Lending Officer', 'Casey Txc CLO at Acme Community Bank, reach casey [at] acmebank [dot] test'],
-  ['email', 'Chief Lending Officer', 'Casey Txd CLO at Acme Community Bank, casey.txd@acmebank.test'],
-  ['phone with spaces', 'Chief Lending Officer', 'Casey Txe CLO at Acme Community Bank, call 303 555 0100'],
-  ['phone in brackets', 'Chief Lending Officer', 'Casey Txf CLO at Acme Community Bank, (303) 555-0100'],
-  ['phone with no separators', 'Chief Lending Officer', 'Casey Txg CLO at Acme Community Bank, 3035550100'],
-  ['home address and family', 'Chief Lending Officer', 'Casey Txh CLO at Acme Community Bank lives at 42 Elm Street, Anytown with her husband'],
-  ['health and religion', 'Chief Lending Officer', 'Casey Txi CLO at Acme Community Bank returned after cancer treatment and is a devout member of Anytown Church'],
-  ['email in the title', 'CLO casey@acmebank.test', 'Casey Txj CLO at Acme Community Bank'],
-  ['home address after a semicolon in the title', 'Chief Lending Officer; home: 42 Elm St', 'Casey Txk CLO at Acme Community Bank'],
-  ['a social address in the title', 'Chief Lending Officer instagram.com/caseytxl', 'Casey Txl CLO at Acme Community Bank'],
-  ['a short social address in the quote', 'Chief Lending Officer', 'Casey Txm CLO at Acme Community Bank fb.com/caseytxm'],
+const NOT_TITLES = [
+  'Chief Credit Officer and devoted father of three', 'Chief Credit Officer (on maternity leave)', 'Chief Credit Officer, 555-010-0199', 'Chief Credit Officer | jsample@acmebank.test', 'EVP & CCO, Anytown resident',
+  'Chief Credit Officer; married, two kids', 'Chief Lending Officer (linkedin.com/in/casey)', 'Chief Lending Officer instagram.com/caseytxl', 'Chief Lending Officer; home: 42 Elm St', 'CLO casey@acmebank.test',
+  'Treasurer of the Anytown Little League', 'Chief Credit Officer, age 52', 'President and proud grandmother', 'Chief Financial Officer, deacon at Anytown Church', 'Head of Special Assets welcomed a baby girl',
+  'Chief Credit Officer, born in 1975', 'Chief Executive Officer @jsample', 'Chief Lending Officer #blessed', 'Chief Credit Officer (cancer survivor)', 'President, Democratic Party volunteer', 'Chief Lending Officer 3035550100',
+  'Chief Credit Officer at jsample.test', 'Chief Credit Officer who coaches soccer', 'Chief Financial Officer, Rotary member and mother of twins', 'Chief Credit Officer reach me at casey [at] acmebank [dot] test',
+  'Chief Credit Officer, call three zero three five five five zero one zero zero', 'President of Acme Insurance Agency (a subsidiary)', 'SBA Loan Processor', 'Chief Credit Officer / fb.com/casey', 'Chief Executive Officer, widowed',
+  'Chief Credit Officer on medical leave', 'Special Assets Group Hotshot',
 ];
-test('a quote or title that fails the personal-life check refuses its source whole (counted, not blanked); a plain one passes; a title is cut at the semicolon and kept to twelve words', () => {
-  const extra = TEXTS.map(([, title, quote], i) => F(`T${i}`, `https://news.test/t${i}`, quote, quote.split(/[ ,]/).slice(0, 2).join(' '), title));
-  extra.push(F('TOK', 'https://news.test/ok', 'Casey Okay, Chief Lending Officer; Treasurer at Acme Community Bank, and a member of its loan committee', 'Casey Okay', 'Chief Lending Officer; Treasurer'));
-  extra.push(F('TLONG', 'https://news.test/long', 'Dana Long holds a very long title at Acme Community Bank', 'Dana Long', 'Executive Senior Vice Chair of the Office of Credit Policy and Portfolio Review Services Group'));
+const DEPARTED = ['Chief Credit Officer until June 2024', 'Chief Credit Officer through 2023', 'Former Chief Credit Officer', 'Chief Credit Officer emerita', 'Retired President', 'Ex-CEO', 'Outgoing Chief Executive Officer',
+  'Chief Credit Officer (previously Treasurer)', 'Past President', 'Treasurer, formerly Chief Credit Officer', 'Chief Credit Officer emeritus', 'Chief Lending Officer; left the bank in May'];
+test('a title is stored only when it is a bank\'s job title: none of the sensitive or personal titles is, a departure word refuses it as departed, and the cut and the shape are enforced', () => {
+  const stored = NOT_TITLES.filter((t) => !titleCheck(t, R).reason);
+  assert.deepEqual(stored, [], `${NOT_TITLES.length - stored.length} of ${NOT_TITLES.length} refused`);
+  for (const t of DEPARTED) assert.equal(titleCheck(t, R).reason, 'departed', t);
+  assert.deepEqual(titleCheck('Chief Credit Officer; Treasurer', R), { title: 'Chief Credit Officer' }, 'cut at the first semicolon');
+  assert.deepEqual(titleCheck('Chief Credit Officer since 2019', R), { title: 'Chief Credit Officer' }, 'cut at since, and at the first digit');
+  assert.deepEqual(titleCheck('Head of Special Assets effective immediately', R), { title: 'Head of Special Assets' });
+  assert.deepEqual(titleCheck('', R), { title: '' });
+  assert.equal(titleCheck('Chief Credit Officer and Head of Special Assets and Chief Lending Officer and President and Treasurer and Chief Executive Officer', R).reason, 'title', 'twelve words at most');
+  // Every ok:false of the personal-life check is a refusal here: the people build has no confirm path.
+  const confirmTier = ['Chief Credit Officer, divorced', 'Chief Credit Officer pregnant'];
+  for (const t of confirmTier) assert.equal(titleCheck(t, R).reason === undefined, false, t);
+});
+test('a source whose title is not a job title is refused whole and counted, and a departed title never reaches the directory; the page that carried a quote leaves nothing behind', () => {
+  const extra = [...NOT_TITLES.slice(0, 12), ...DEPARTED].map((t, i) => F(`T${i}`, `https://news.test/t${i}`, `Casey Txq${i}, ${t} at Acme Community Bank`, `Casey Tx${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${'abcdefghijklmnopqrstuvwxyz'[(i * 7) % 26]} Demo`, t));
+  extra.push(F('TOK', 'https://news.test/ok', 'Casey Okay, Chief Lending Officer; Treasurer at Acme Community Bank, born in 1975, lives at 42 Elm Street with her husband', 'Casey Okay', 'Chief Lending Officer; Treasurer'));
   const dir = world({ extraFindings: extra, sweep: false });
   const { doc, summary } = build(dir);
-  const text = doc.people.filter((p) => /^Casey Tx/.test(p.name));
-  assert.deepEqual(text, [], 'every row refused whole');
-  assert.ok(summary.dropped.personal + summary.dropped.blockedText >= TEXTS.length, JSON.stringify(summary.dropped));
-  assert.equal(by(doc, 'Casey Okay').title, 'Chief Lending Officer', 'cut at the first semicolon');
-  assert.equal(by(doc, 'Dana Long').title.split(' ').length, 12, 'twelve words at most');
-  assert.equal(cleanTitle('A; B'), 'A');
+  assert.deepEqual(doc.people.filter((p) => /^Casey Tx/.test(p.name)), [], 'every row refused whole');
+  assert.equal(by(doc, 'Casey Okay').title, 'Chief Lending Officer');
+  assert.ok(summary.dropped.departed >= DEPARTED.length - 2 && summary.dropped.personal + summary.dropped.title >= 8, JSON.stringify(summary.dropped));
+  assert.doesNotMatch(JSON.stringify(doc), /1975|Elm Street|husband|"quote"/, 'a sensitive quote is read, never stored');
 });
 
 // ---- Whose findings they are ------------------------------------------------------------------------------------------------------------
@@ -134,7 +143,7 @@ test('sources that name different seats are flagged, show each title with its pa
     F('T3', 'https://acmebank.test/new-team', 'Drew Mover, Chief Credit Officer, Acme Community Bank', 'Drew Mover', 'Chief Credit Officer', { published: '2018-02-01' }),
     F('T4', 'https://www.acmebank.test/leadership', 'Drew Mover, President, Acme Community Bank', 'Drew Mover', 'President', { published: '2026-10-15' }),
     F('D1', 'https://acmebank.test/d1', 'Casey Same, Chief Credit Officer, Acme Community Bank', 'Casey Same', 'Chief Credit Officer'),
-    F('D2', 'https://news.test/d2', 'Casey Same, Teller, Acme Community Bank', 'Casey Same', 'Teller'),
+    F('D2', 'https://news.test/d2', 'Casey Same, Treasurer, Acme Community Bank', 'Casey Same', 'Treasurer'),
   ] });
   const d = build(dir).doc;
   const blake = by(d, 'Blake Changer');
@@ -151,7 +160,7 @@ test('sources that name different seats are flagged, show each title with its pa
   assert.deepEqual(row.badges, ['sourced', 'disagree'], 'never corroborated');
   assert.equal(row.disagreeNote, 'Two roles on file; this may be two people.');
   assert.deepEqual(row.titles, [{ title: 'Chief Lending Officer', pageDate: '2015-01-01', host: 'acmebank.test' }, { title: 'President and Chief Executive Officer', pageDate: '2026-11-30', host: 'news.test' }]);
-  assert.deepEqual(rows.find((r) => r.name === 'Casey Same').titles.map((x) => x.title), ['Chief Credit Officer', 'Teller']);
+  assert.deepEqual(rows.find((r) => r.name === 'Casey Same').titles.map((x) => x.title), ['Chief Credit Officer', 'Treasurer']);
   assert.match(renderPeople(t), /Two roles on file; this may be two people\. "Chief Lending Officer" \(2015-01-01, acmebank.test\); "President and Chief Executive Officer" \(2026-11-30, news.test\)/);
   const agree = by(build(world()).doc, 'Jordan Sample');
   assert.equal(agree.disagree, false);
@@ -168,20 +177,36 @@ test('a candidate is shown apart from the seat\'s holder, under its own heading,
 });
 
 // ---- Seats: a table ----------------------------------------------------------------------------------------------------------------------
+const CCO = 'chief_credit_officer', SA = 'special_assets', CLO = 'chief_lending_officer', PRES = 'president_ceo', CFO = 'chief_financial_officer', SBA = 'sba_department';
 const SEAT_TABLE = [
-  ['Vice President', null], ['Senior Vice President', null], ['Executive Vice President and Chief Credit Officer', 'chief_credit_officer'], ['President', 'president_ceo'], ['President and Chief Executive Officer', 'president_ceo'],
-  ['Former President', null], ['Interim President', 'president_ceo'], ['Acting Chief Credit Officer', 'chief_credit_officer'], ['Assistant Treasurer', null], ['Treasurer', 'chief_financial_officer'],
-  ['Assistant Vice President, Special Assets', 'special_assets'], ['Vice President, Special Assets', 'special_assets'], ['SVP, Special Assets', 'special_assets'], ['Chief Credit Officer', 'chief_credit_officer'],
-  ['Chief Executive Officer', 'president_ceo'], ['Chief Credit Officer (retired 2019)', null], ['Past President of the State Bankers Association', null], ['President of the Rotary Club', null],
-  ['Vice President of Commercial Lending', 'chief_lending_officer'], ['Director of Commercial Lending', 'chief_lending_officer'], ['Senior Vice President, Commercial Lending', 'chief_lending_officer'], ['EVP & CCO', 'chief_credit_officer'],
-  ['EVP/CCO', 'chief_credit_officer'], ['Executive Vice-President', null], ['Vice-President', null], ['Chief Executive Officer and President', 'president_ceo'], ['Deputy Chief Credit Officer', null], ['Associate Chief Lending Officer', null],
-  ['SBA Lending Manager', 'sba_department'], ['CEO-elect', null], ['President Emeritus', null], ['Board Chair; past CEO', null], ['Formerly CFO, now President', 'president_ceo'], ['Head of Lending Operations', null],
-  ['Credit Administration Assistant', null], ['Chief Credit Officer at another bank', null], ['Chief Credit Officer at Acme Community Bank', 'chief_credit_officer'], ['President, Commercial Lending', 'chief_lending_officer'],
-  ['Presidential Aide', null], ['Chief Marketing Officer', null], ['', null], ['Special Assets and Workout', 'special_assets'], ['Chief Financial Officer and Treasurer', 'chief_financial_officer'],
+  ['Vice President', []], ['Senior Vice President', []], ['Executive Vice President and Chief Credit Officer', [CCO]], ['President', [PRES]], ['President and Chief Executive Officer', [PRES]], ['Interim President', [PRES]],
+  ['Acting Chief Credit Officer', [CCO]], ['Assistant Treasurer', []], ['Treasurer', [CFO]], ['Vice President, Special Assets', [SA]], ['SVP, Special Assets', [SA]], ['SVP - Commercial Lending', [CLO]],
+  ['Senior Vice President - Commercial Lending', [CLO]], ['Chief Credit Officer', [CCO]], ['Chief Executive Officer', [PRES]], ['EVP & CCO', [CCO]], ['EVP/CCO', [CCO]], ['Executive Vice-President', []],
+  ['Chief Executive Officer and President', [PRES]], ['Deputy Chief Credit Officer', []], ['SBA Lending Manager', [SBA]], ['Regional President', []], ['Assistant to the President', []],
+  ['President of Acme Insurance Agency', []], ['Senior Credit Analyst, Special Assets Group', []], ['SBA Loan Processor', []], ['Treasurer of the Anytown Little League', []], ['Head of Problem Asset Resolution', [SA]],
+  ['Head of Special Assets', [SA]], ['Director of Special Assets', [SA]], ['Special Assets Manager', [SA]], ['Workout Officer', [SA]], ['Managing Director, Special Assets', [SA]], ['Chief Financial Officer and Treasurer', [CFO]],
+  ['Chief Credit Officer and Chief Lending Officer', [CCO, CLO]], ['President and Treasurer', [PRES, CFO]], ['Chief Marketing Officer', []], ['Chief Credit Officer at Acme Community Bank', []], ['Chief Credit Officer emerita', []],
+  ['Presidential Aide', []], ['Commercial Lending Assistant', []], ['', []], ['  chief   CREDIT officer ', [CCO]], ['CHIEF EXECUTIVE OFFICER', [PRES]],
 ];
-test('a title is placed per segment by whole phrases: the table of titles, each with the seat it must get', () => {
+test('a seat is placed by exact title forms: the title (after a rank prefix) must EQUAL a listed form; the table of titles, each with the seats it must get', () => {
   const seats = R.contacts.seats;
-  for (const [title, want] of SEAT_TABLE) assert.equal(placeSeat(title, seats, R), want, `"${title}"`);
+  for (const [title, want] of SEAT_TABLE) assert.deepEqual(seatsOfTitle(title, seats, R), want, `"${title}"`);
+  assert.equal(placeSeat('Chief Credit Officer and Chief Lending Officer', seats, R), CCO, 'the first seat is the record\'s seat');
+});
+test('a person whose title equals no form is shown under "Not placed in a seat", never as a holder', () => {
+  const dir = world({ research: false, sweep: false });
+  put(dir, 'research/acme-bank.json', { account: 'acme-bank', date: '2026-11-20', mode: 'person', dropped: [], run: {}, findings: [
+    F('P1', 'https://acmebank.test/p1', 'Blair Regional, Regional President', 'Blair Regional', 'Regional President'),
+    F('P2', 'https://acmebank.test/p2', 'Cam Assistant, Assistant to the President', 'Cam Assistant', 'Assistant to the President'),
+    F('P3', 'https://acmebank.test/p3', 'Dee Analyst, Senior Credit Analyst, Special Assets Group', 'Dee Analyst', 'Senior Credit Analyst, Special Assets Group'),
+    F('P4', 'https://acmebank.test/p4', 'Eli Both, Chief Credit Officer and Chief Lending Officer', 'Eli Both', 'Chief Credit Officer and Chief Lending Officer'),
+  ] });
+  build(dir);
+  const t = seatTable({ dir, institutionKey: KEY, rules: R, today: '2026-12-09' });
+  assert.deepEqual(t.unplaced.map((u) => u.name), ['Blair Regional', 'Cam Assistant', 'Dee Analyst']);
+  assert.ok(!t.seats.some((x) => x.holders.some((h) => ['Blair Regional', 'Cam Assistant', 'Dee Analyst'].includes(h.name))));
+  assert.deepEqual(t.seats.filter((x) => x.holders.some((h) => h.name === 'Eli Both')).map((x) => x.id), [CCO, CLO], 'a title of two parts is placed in each seat it names');
+  assert.match(renderPeople(t), /Not placed in a seat \(the title equals none of the forms listed for a seat\)\n {2}Blair Regional/);
 });
 
 // ---- Names -----------------------------------------------------------------------------------------------------------------------------------

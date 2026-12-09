@@ -5,30 +5,29 @@
 // action loads people/ (src/uow.mjs, test/people-handoff.test.mjs).
 //
 // What a record holds (docs/listening-sources.md B.6.5 item 2): the person key, the name, the title as the best source writes it, the seat,
-// and its sources (page, quote, dates). No biography, history, education, social link, address, number, photo or notes.
+// and its sources (page, kind, dates). NO QUOTE is stored (it stays where it already lives, in the finding or fact the source's ref points
+// to), no biography, history, education, social link, address, number, photo or notes, and no host that was refused.
 //
-// Sources are a CLOSED list, not a block list. A page is kept only when it is a page of the bank's own site (not webmail, an intranet or a
-// sign-in page), a filing under a filer a principal confirmed for the bank, a page on a listed regulator host, or a press or event page on a host a
-// principal listed in people.json (both lists ship empty). Everything else is refused and counted by reason; `people show` lists the refused hosts.
-// A quote or title that fails the contact book's personal-life check (an address, a number, a person's life) refuses its source whole.
+// Sources are a CLOSED list: the bank's own site, a filing under a confirmed filer, listed regulator hosts, and press and event hosts a principal
+// listed in people.json (both ship empty). A title is stored only when it is a bank's job title: no departure word, nothing personal, the contact
+// book's closed vocabulary. A seat is placed only when the title EQUALS a form listed for the seat in people.json (after a rank prefix).
 //
-// The person key is the guard's own hash (src/guard.mjs personHashes) of the name at the bank's key. Every comparison of names goes through the
-// two helpers below (personKeys gives every key a name may have, sameKeys asks whether two sets share one), so a change in how the guard
-// folds a name changes it here too. The state of a person (candidate, sourced, corroborated, on an account, stale) is computed on read.
+// Identity. A record is stored under a strict key (strictForm: the guard's folded name, generational suffix and apostrophe kept), so two people are
+// one record only when their strict forms are equal. Suppression, rejection and deletion use the guard's generous forms and fail towards removing.
+// The state of a person (candidate, sourced, corroborated, on an account, stale) is computed on read, and so is suppression.
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
 import { REPO } from './paths.mjs';
-import { norm, nameTokens, personHashes, personHashesStored, suppressedEmail } from './guard.mjs';
+import { norm, nameTokens, normName, nameWords, personHashes, personHashesStored, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { hostBlocked, canonUrl } from './model.mjs';
 import { ciksInUrl, canonBank, mentionsSuppressed, bankHost, sweepRel } from './sweep.mjs';
-import { personalCheck } from './contactbook.mjs';
+import { personalCheck, titleProblem } from './contactcheck.mjs';
 import { FORUM_QUESTION } from './events.mjs';
 import { LOADS } from './uow.mjs';
 
 const DAY = 86400000;
 const MAX_SOURCES = 12;
-const MAX_TITLE_WORDS = 12;
 const str = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
@@ -46,15 +45,29 @@ const TRUSTED = STRONG;                                         // and the pages
 // redirectors, archives and caches (a page they hold is a copy of something else), people-search sites and data brokers.
 export const FLOOR_BLOCKED = Object.freeze([
   'linkedin.com', 'lnkd.in', 'licdn.com', 'facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'x.com', 'twitter.com', 't.co', 'threads.net', 'bsky.app', 'tiktok.com', 'youtube.com', 'youtu.be', 'github.com',
-  'web.archive.org', 'archive.org', 'archive.ph', 'archive.is', 'webcache.googleusercontent.com', 'googleusercontent.com', 'bit.ly', 'tinyurl.com', 'ow.ly',
-  'whitepages.com', 'spokeo.com', 'truepeoplesearch.com', 'beenverified.com', 'crunchbase.com', 'zoominfo.com', 'rocketreach.co', 'contactout.com', 'leadiq.com', 'apollo.io', 'signalhire.com', 'lusha.com',
+  'web.archive.org', 'archive.org', 'archive.ph', 'archive.is', 'webcache.googleusercontent.com', 'googleusercontent.com', 'bit.ly', 'tinyurl.com', 'ow.ly', 'bit.us',
+  'whitepages.com', 'spokeo.com', 'truepeoplesearch.com', 'beenverified.com', 'radaris.com', 'mylife.com', 'crunchbase.com', 'zoominfo.com', 'rocketreach.co', 'contactout.com', 'leadiq.com', 'apollo.io', 'signalhire.com', 'lusha.com',
 ]);
 
 // ---- Names: the only place a name is turned into a key or compared ------------------------------------------------------------------
-// Every key a name may have at a bank (the guard may give more than one where an old and a newer form differ; the first is the newest form).
+// Every key a name may have at a bank in the guard's own forms (the guard may give more than one where an old and a newer form differ). These are
+// the GENEROUS keys: used to check suppression, rejection and deletion, where a wrong match removes a person rather than keeping one.
 export const personKeys = (name, institutionKey) => (nameTokens(name).length ? [...new Set(personHashes(str(name), [institutionKey]))] : []);
-// The key a record is stored under: the one canonical (newest-form) hash. Checks use personKeys, which also holds the older forms.
-export const personKey = (name, institutionKey) => (nameTokens(name).length ? personHashesStored(str(name), [institutionKey])[0] ?? null : null);
+// The guard's newest-form key for a name: what a rejected entry is stored as.
+export const looseKey = (name, institutionKey) => (nameTokens(name).length ? personHashesStored(str(name), [institutionKey])[0] ?? null : null);
+// The STRICT form of a name, for the record key: the guard's folded name in its canonical order ("Last, First" read as "First Last", honorifics
+// and trailing credentials dropped), with an apostrophe between letters kept inside the word (O'Sample is osample, D'Sample is dsample) and a
+// generational suffix kept (jr, sr, ii, iii, iv). Built from the guard's own helpers: its fold table is not copied.
+const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
+export function strictForm(name) {
+  const s = str(name).replace(/(?<=\p{L})['’`](?=\p{L})/gu, '');
+  const base = normName(s);
+  if (!base) return '';
+  const suffix = nameWords(s).filter((t) => SUFFIXES.has(t)).at(-1);
+  return suffix ? `${base} gen${suffix}` : base;
+}
+// The key a record is stored under: the guard's hash scheme over the strict form.
+export const personKey = (name, institutionKey) => { const f = strictForm(name); return f ? personHashesStored(f, [institutionKey])[0] ?? null : null; };
 // Are these the same person? Any shared key says so.
 export const sameKeys = (a, b) => { const set = new Set(b); return a.some((k) => set.has(k)); };
 // A name that mixes scripts inside one word (a Latin name with one Cyrillic letter) is a look-alike, not a name.
@@ -76,10 +89,11 @@ const KEY_FORM = /^sha256:[0-9a-f]{64}$/;
 // list, the confirmed filers, the aliases, the directory); the briefs and the bank's sweep are added here, narrowed to one bank where the stores
 // allow it. Which accounts are at a bank is known only from the accounts themselves, so without `accountIds` accounts/ and research/ are loaded
 // whole; with them (accountsAt, from a first read of accounts/) each is one document. The bank list (sources/fdic/institutions.json), the
-// confirmed filers and the aliases are one document each for every bank: they cannot be narrowed.
+// confirmed filers and the aliases are one document each for every bank: they cannot be narrowed. Showing reads the bank's one document and the
+// suppression list (a person suppressed after a build is hidden on read).
 export function peopleLoads(kind, institutionKey, accountIds = null) {
   const rel = peopleRel(institutionKey);
-  if (kind === 'show') return [rel];
+  if (kind === 'show') return [rel, 'suppression.json'];
   if (kind !== 'build') throw new Error(`Unknown people action "${kind}".`);
   const rest = LOADS.peopleBuild.filter((p) => p !== 'people/' && p !== 'accounts/');
   const ids = Array.isArray(accountIds) ? accountIds.map(safeId) : null;
@@ -88,13 +102,14 @@ export function peopleLoads(kind, institutionKey, accountIds = null) {
 
 // ---- The rules (people.json), checked where they are used ----------------------------------------------------------------------------
 const HOST_FORM = /^(?=.{3,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const WORD_FORM = /^[a-z][a-z0-9_-]*$/;
 const WORDS = /^[a-z]+$/;
 export function validatePeopleRules(r) {
   if (!isObj(r)) return ['people.json is not an object'];
   const e = [];
   if (!str(r._note)) e.push('_note is required (it says every value is a placeholder)');
   if (!Number.isInteger(r.refreshDays) || r.refreshDays < 1 || r.refreshDays > 3650) e.push('refreshDays must be a whole number of days from 1 to 3650');
-  if (!Number.isInteger(r.maxQuoteWords) || r.maxQuoteWords < 5 || r.maxQuoteWords > 200) e.push('maxQuoteWords must be a whole number from 5 to 200');
+  if (r.maxQuoteWords !== undefined) e.push('maxQuoteWords is gone: the directory stores no quote');
   const k = r.sourceKinds;
   if (!isObj(k)) e.push('sourceKinds is required');
   else {
@@ -112,13 +127,25 @@ export function validatePeopleRules(r) {
       } else if (s.hosts !== undefined) e.push(`sourceKinds.${name} has hosts, but only regulator does`);
     }
     for (const strong of ['own_site', 'filing']) for (const weak of ['press', 'event']) {
-      if (Number.isInteger(k[strong]?.rank) && Number.isInteger(k[weak]?.rank) && k[strong].rank >= k[weak].rank) e.push(`${'sourceKinds.'}${strong} must outrank ${weak} (a lower rank is more trusted)`);
+      if (Number.isInteger(k[strong]?.rank) && Number.isInteger(k[weak]?.rank) && k[strong].rank >= k[weak].rank) e.push(`sourceKinds.${strong} must outrank ${weak} (a lower rank is more trusted)`);
     }
   }
   for (const f of ['pressHosts', 'eventHosts']) if (!Array.isArray(r[f]) || r[f].some((h) => !HOST_FORM.test(String(h)) || FLOOR_BLOCKED.includes(String(h)))) e.push(`${f} must be a list of host names (empty until a principal lists hosts; a blocked site cannot be listed)`);
-  const m = r.seatMatch;
-  if (!isObj(m)) e.push('seatMatch is required');
-  else for (const f of ['cancelNextTo', 'cancelInSegment', 'formerWords']) if (!Array.isArray(m[f]) || m[f].some((w) => !WORDS.test(String(w)))) e.push(`seatMatch.${f} must be a list of lower-case words`);
+  const t = r.titleRules;
+  if (!isObj(t)) e.push('titleRules is required');
+  else {
+    if (!Number.isInteger(t.maxWords) || t.maxWords < 2 || t.maxWords > 30) e.push('titleRules.maxWords must be a whole number from 2 to 30');
+    for (const f of ['cutWords', 'departedWords']) if (!Array.isArray(t[f]) || !t[f].length || t[f].some((w) => !WORDS.test(String(w)))) e.push(`titleRules.${f} must be a list of lower-case words`);
+  }
+  if (!Array.isArray(r.signInWords) || !r.signInWords.length || r.signInWords.some((w) => !WORD_FORM.test(String(w)))) e.push('signInWords must be a list of lower-case words (sign-in and private areas)');
+  if (!Array.isArray(r.rankPrefixes) || r.rankPrefixes.some((w) => !/^[a-z ]+$/.test(String(w)))) e.push('rankPrefixes must be a list of lower-case phrases');
+  const s = r.seatTitles;
+  if (!isObj(s)) e.push('seatTitles is required (a list of title forms for each seat)');
+  else for (const [id, forms] of Object.entries(s)) {
+    if (id.startsWith('_')) continue;
+    if (!/^[a-z][a-z0-9_]{0,40}$/.test(id)) e.push(`seatTitles.${id} is not a seat id`);
+    else if (!Array.isArray(forms) || forms.some((f) => !/^[a-z][a-z .,&'/-]*$/.test(String(f).toLowerCase()) || !norm(f))) e.push(`seatTitles.${id} must be a list of title forms (letters and spaces)`);
+  }
   return e;
 }
 export function loadPeopleRules(root = REPO) {
@@ -130,10 +157,10 @@ export function loadPeopleRules(root = REPO) {
 }
 // Built-in rules, for a deletion request: it must never wait on a rule file (src/forget.mjs).
 export const defaultPeopleRules = () => ({
-  _note: 'Built-in defaults, used only when people.json cannot be read.', refreshDays: 90, maxQuoteWords: 40,
+  _note: 'Built-in defaults, used only when people.json cannot be read.', refreshDays: 90,
   sourceKinds: { own_site: { rank: 1, label: 'The bank\'s own site' }, filing: { rank: 2, label: 'A filing under a confirmed filer' }, regulator: { rank: 3, label: 'A regulator\'s page', hosts: ['fdic.gov', 'federalreserve.gov', 'occ.gov', 'occ.treas.gov', 'ncua.gov'] }, press: { rank: 4, label: 'A press article' }, event: { rank: 5, label: 'An event page (a speaker list)' } },
-  pressHosts: [], eventHosts: [],
-  seatMatch: { cancelNextTo: ['vice', 'assistant', 'associate', 'deputy', 'emeritus', 'elect', 'designate', 'operations', 'trainee', 'intern'], cancelInSegment: ['club', 'rotary', 'chamber', 'foundation', 'society', 'council', 'committee', 'auxiliary', 'another'], formerWords: ['former', 'formerly', 'retired', 'past', 'ex', 'previous', 'prior'] },
+  pressHosts: [], eventHosts: [], titleRules: { maxWords: 12, cutWords: ['since', 'from', 'effective'], departedWords: ['until', 'through', 'thru', 'former', 'formerly', 'retired', 'emeritus', 'emerita', 'ex', 'previously', 'past', 'outgoing', 'late', 'prior'] },
+  signInWords: ['login', 'signin', 'sign-in', 'sso', 'owa', 'webmail', 'mail', 'intranet', 'portal', 'staff', 'employees', 'secure', 'account', 'accounts'], rankPrefixes: [], seatTitles: {},   // no seat forms: a record derived again under these is placed by the next build
 });
 // `rules` is loadRules() (with `people` when the caller has loaded people.json), the people rules themselves, or nothing: the shipped file.
 function peopleRulesOf(rules) {
@@ -143,8 +170,9 @@ function peopleRulesOf(rules) {
   if (errs.length) throw new Error(`people.json has errors:\n  ${errs.join('\n  ')}`);
   return r;
 }
+const contactsOf = (rules) => (isObj(rules?.contacts) ? rules.contacts : rules);
 function seatsOf(rules) {
-  const seats = (rules?.contacts ?? rules)?.seats;
+  const seats = contactsOf(rules)?.seats;
   if (!Array.isArray(seats) || !seats.length || seats.some((s) => !isObj(s) || !str(s.id) || !Array.isArray(s.titleKeywords))) throw new Error('contacts.json has no list of seats, so a person cannot be placed in one.');
   return seats;
 }
@@ -159,11 +187,36 @@ const cikNum = (v) => { const d = String(v ?? '').replace(/\D/g, '').replace(/^0
 // A blocked domain written out in a text, as a whole domain: "alex.com" is not "x.com". A dot before it is allowed (a subdomain).
 const namesBlocked = (text, blocked) => blocked.some((d) => new RegExp(`(?<![a-z0-9-])${esc(d)}(?![a-z0-9-])`, 'i').test(text));
 const LINKEDIN_TEXT = /linkedin|lnkd\.in|licdn/i;
-const decodeTwice = (s) => { let u = String(s ?? ''); const seen = [u]; for (let i = 0; i < 2; i++) { try { u = decodeURIComponent(u); } catch { break; } seen.push(u); } return seen; };
-// Only a page refused by the closed lists has its host listed for a principal (a blocked site is never written into the document).
-const HOST_LISTED = new Set(['notListed', 'filerNotConfirmed', 'webmail']);
-const WEBMAIL_HOST = /^(mail|webmail|intranet|portal|login|sso|owa)\./;
-const SIGNIN_PATH = /(^|\/)(owa|login|signin|sign-in|wp-admin|account)(\/|$)/i;
+// Percent-decoding until the string stops changing; still changing after five passes is refused.
+export function decodeFully(s) {
+  let u = String(s ?? '');
+  for (let i = 0; i < 6; i++) {
+    let n;
+    try { n = decodeURIComponent(u); } catch { n = u.replace(/%[0-9a-f]{2}/gi, (m) => { try { return decodeURIComponent(m); } catch { return m; } }); }
+    if (n === u) return { value: u, stable: true };
+    if (i === 5) return { value: n, stable: false };
+    u = n;
+  }
+  return { value: u, stable: false };
+}
+// A path segment or query value that is itself an address: "://", "www.", or a host-like token (a dotted name ending in a common suffix, followed by
+// a slash or the end). Known false positives: a segment or value that is a file or page name ending in one of these suffixes (acme.com, report.io, x.co).
+const HOSTLIKE = /(?<![a-z0-9-])[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|net|org|gov|edu|mil|info|biz|io|co|us|uk|de|ly|me|tv|app|dev|ai|xyz|online|site|link|page|cc|ws|to|gl|ink|rs|fm|so)(?=[/?#&=:;\s]|$)/i;
+const looksLikeAddress = (v) => /:\/\//.test(v) || /%3a%2f%2f/i.test(v) || /^www\./i.test(v) || HOSTLIKE.test(v);
+const b64text = (v) => { if (!/^[A-Za-z0-9+/_-]{16,}={0,2}$/.test(v)) return ''; try { return Buffer.from(v.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch { return ''; } };
+const WEBMAIL_MAIL = /^mail\d*$/;
+const segmentsOf = (decoded) => decoded.split(/[/;?&=#]/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+// A sign-in or private area: a host label or a path segment (a whole one, a file extension allowed) that is one of the words in people.json, mail
+// followed by digits, or a file name that starts with login. "/about/our-staff" passes; "/staff/" and "staff.bank.test" do not.
+export function signInProblem(url, words) {
+  let u;
+  try { u = new URL(String(url).trim()); } catch { return false; }
+  const set = new Set(words ?? []);
+  const bad = (seg) => { const base = seg.replace(/\.[a-z0-9]{1,5}$/, ''); return set.has(seg) || set.has(base) || WEBMAIL_MAIL.test(base) || base.startsWith('login') || base.startsWith('log-in') || base.startsWith('logon'); };
+  const labels = u.hostname.toLowerCase().replace(/\.$/, '').split('.').slice(0, -1);
+  if (labels.some((l) => set.has(l) || WEBMAIL_MAIL.test(l))) return true;
+  return segmentsOf(`${decodeFully(u.pathname).value}?${decodeFully(u.search.slice(1)).value}#${decodeFully(u.hash.slice(1)).value}`).some(bad);
+}
 
 // Why an address is refused, whatever the kind of page; null when it may be considered.
 export function addressProblem(url, blocked = FLOOR_BLOCKED) {
@@ -176,11 +229,16 @@ export function addressProblem(url, blocked = FLOOR_BLOCKED) {
   if (host.startsWith('[') || /^[\d.]+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return 'ipHost';
   if (host.split('.').some((l) => l.startsWith('xn--'))) return 'punycode';
   if (hostBlocked(url, blocked) || namesBlocked(host, blocked)) return 'blockedHost';
-  const rest = `${u.pathname}${u.search}${u.hash}`;
-  if (decodeTwice(rest).concat(decodeTwice(String(url))).some((v) => namesBlocked(v, blocked) || LINKEDIN_TEXT.test(v))) return 'blockedInPath';
+  const parts = [u.pathname, ...[...u.searchParams.values()], u.search, u.hash];
+  const decoded = [];
+  for (const p of parts) { const d = decodeFully(p); if (!d.stable) return 'undecodable'; decoded.push(d.value); }
+  if (decoded.some((v) => namesBlocked(v, blocked) || LINKEDIN_TEXT.test(v))) return 'blockedInPath';
+  const own = [...segmentsOf(decoded[0]), ...[...u.searchParams.values()].map((v) => decodeFully(v).value)];
+  if (own.some((v) => looksLikeAddress(v)) || looksLikeAddress(decodeFully(u.hash.slice(1)).value)) return 'embedded';
+  const cased = [...decoded[0].split(/[/;?&=#]/), ...[...u.searchParams.values()].flatMap((v) => decodeFully(v).value.split(/[/;?&=#]/))].map((x) => x.trim()).filter(Boolean);   // base64 is case sensitive
+  if (cased.some((v) => { const t = b64text(v); return t && (/:\/\//.test(t) || namesBlocked(t, blocked) || looksLikeAddress(t)); })) return 'embedded';
   return null;
 }
-const pathOf = (url) => { try { return decodeTwice(new URL(url).pathname).at(-1); } catch { return ''; } };
 
 // Two sources of one site are one source: the registrable domain, as near as a list of two-part endings allows.
 const SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac']);
@@ -208,113 +266,123 @@ const newestDated = (pr) => (a, b) => String(pageDay(b.pageDate)).localeCompare(
 // What kind of page this is, or why it is refused. A closed list: the bank's own hosts, a confirmed filer, the listed regulators, and the
 // press and event hosts a principal listed. `hint` 'event': the page came from the forum event list.
 function classify(url, host, c, hint) {
-  if (inList(host, c.bankHosts)) return WEBMAIL_HOST.test(host) || SIGNIN_PATH.test(pathOf(url)) ? { reason: 'webmail' } : { kind: 'own_site' };
+  if (inList(host, c.bankHosts)) return { kind: 'own_site' };
   if (hostIn(host, 'sec.gov')) { const ciks = ciksInUrl(url); return ciks.length && ciks.every((x) => c.ciks.has(x)) ? { kind: 'filing' } : { reason: 'filerNotConfirmed' }; }
   if (inList(host, c.regulatorHosts)) return { kind: 'regulator' };
-  if (hint === 'event') return inList(host, c.eventHosts) ? { kind: 'event' } : { reason: 'notListed' };
-  return inList(host, c.pressHosts) ? { kind: 'press' } : { reason: 'notListed' };
+  if (hint === 'event') return inList(host, c.eventHosts) ? { kind: 'event' } : { reason: 'unlisted' };
+  return inList(host, c.pressHosts) ? { kind: 'press' } : { reason: 'unlisted' };
 }
 
-// A quote to the most words the rules allow, around the name, with an ellipsis where it was cut. Already short: unchanged.
-export function trimQuote(quote, name, maxWords) {
-  const words = str(quote).split(' ').filter(Boolean);
-  if (words.length <= maxWords) return words.join(' ');
-  const first = norm(name).split(' ')[0];
-  let at = first ? words.findIndex((w) => norm(w).split(' ').includes(first)) : -1;
-  if (at < 0) at = 0;
-  const start = Math.max(0, Math.min(at - Math.floor(maxWords / 4), words.length - maxWords));
-  return `${start > 0 ? '…' : ''}${words.slice(start, start + maxWords).join(' ')}${start + maxWords < words.length ? '…' : ''}`;
+// ---- Titles ------------------------------------------------------------------------------------------------------------------------
+// A title is stored only when it is a bank's job title, as the source writes it: cut at the first semicolon, " since ", " from ", " effective " or
+// digit; a departure word in it or in the part cut off ("until", "former", "emerita", ...) refuses it ("departed": the directory lists people in a
+// seat now); letters, spaces and . , & / - ' ( ) only, within the word limit; nothing personal (personalCheck, every ok:false is a refusal: the
+// people build has no confirm path); and every word in the contact book's closed job-title vocabulary (titleProblem). Returns { title } or { reason }.
+export function titleCheck(raw, rules) {
+  const t0 = str(raw);
+  if (!t0) return { title: '' };
+  const pr = peopleRulesOf(rules);
+  const cuts = [t0.indexOf(';'), ...pr.titleRules.cutWords.map((w) => { const m = new RegExp(`\\s${w}\\s`, 'i').exec(t0); return m ? m.index : -1; }), t0.search(/\d/)].filter((i) => i >= 0);
+  const cut = cuts.length ? Math.min(...cuts) : t0.length;
+  const head = t0.slice(0, cut).trim(), tail = t0.slice(cut);
+  const words = `${head} ${tail}`.toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
+  if (words.some((w) => pr.titleRules.departedWords.includes(w))) return { reason: 'departed' };
+  if (!personalCheck(t0, contactsOf(rules)).ok) return { reason: 'personal' };
+  if (!head || !/^[\p{L} .,&/'’()-]+$/u.test(head) || head.split(' ').filter(Boolean).length > pr.titleRules.maxWords || /[@#]/.test(head)) return { reason: 'title' };
+  const k = contactsOf(rules)?.knowledge;
+  if (!k?.titleWords || titleProblem(head, { people: [], words: new Set() }, k, seatsOf(rules))) return { reason: 'title' };
+  return { title: str(head) };
 }
-// A title is cut at its first semicolon and kept to twelve words.
-export const cleanTitle = (t) => str(String(t ?? '').split(';')[0]).split(' ').filter(Boolean).slice(0, MAX_TITLE_WORDS).join(' ');
 
-// One source, cleaned and judged, or null (and `why` says which rule refused it, and for an address, which host). `raw` has url, name, title,
-// quote, pageDate, retrievedAt, quoteChecked, from, ref and, for a page from the forum event list, hint: 'event'.
+// ---- One source, cleaned and judged ------------------------------------------------------------------------------------------------
+// `raw` has url, name, title, quote (read here, never stored), pageDate, retrievedAt, quoteChecked, from, ref and, for a page from the forum event
+// list, hint: 'event'. Returns the source, or null (and `why` says which rule refused it, and for an address, which host).
 function cleanSource(raw, c, why) {
   const url = str(raw?.url).slice(0, 2000);
   const prob = addressProblem(url, c.blocked);
   if (prob) return why(prob, url);
+  if (signInProblem(url, c.signIn)) return why('signin', url);
   const name = str(raw.name).slice(0, 120);
   if (nameTokens(name).length < 2) return why('noName');
   if (mixesScripts(name)) return why('mixedScript');
   if (!personKey(name, c.institutionKey)) return why('noKey');
-  const rawTitle = str(raw.title), rawQuote = str(raw.quote);
-  const all = `${name} ${rawTitle} ${rawQuote}`;
+  const rawTitle = str(raw.title);
+  const all = `${name} ${rawTitle} ${str(raw.quote)}`;
   if (namesBlocked(all, c.blocked) || LINKEDIN_TEXT.test(all)) return why('blockedText');
   if (raw.quoteChecked !== true) return why('unchecked');
-  if (c.sup.length && mentionsSuppressed(c.sup, [name, rawTitle, rawQuote].filter(Boolean), c.inst, [url])) return why('suppressed');
-  if (!personalCheck(rawTitle, c.rules).ok || !personalCheck(rawQuote, c.rules).ok) return why('personal');
+  if (c.sup.length && mentionsSuppressed(c.sup, [name, rawTitle].filter(Boolean), c.inst, [url])) return why('suppressed');
+  const t = titleCheck(rawTitle, c.rules);
+  if (t.reason) return why(t.reason);
   const host = hostOf(url);
   const k = classify(url, host, c, raw.hint);
   if (k.reason) return why(k.reason, url);
+  const pd = /^\d{4}(-\d{2}(-\d{2})?)?$/.test(str(raw.pageDate)) ? str(raw.pageDate) : '';
   return {
-    url, host, kind: k.kind, name, title: cleanTitle(rawTitle), seat: null, quote: trimQuote(rawQuote, name, c.maxWords),
-    pageDate: /^\d{4}(-\d{2}(-\d{2})?)?$/.test(str(raw.pageDate)) ? str(raw.pageDate) : '', retrievedAt: day(raw.retrievedAt) || c.today, quoteChecked: true, from: raw.from === 'sweep' ? 'sweep' : 'brief', ref: str(raw.ref).slice(0, 120),
+    url, host, kind: k.kind, name, title: t.title, seat: null, pageDate: pd && pageDay(pd) && pageDay(pd) <= c.today ? pd : '',   // a date in the future is no date
+    retrievedAt: day(raw.retrievedAt) || c.today, quoteChecked: true, from: raw.from === 'sweep' ? 'sweep' : 'brief', ref: str(raw.ref).slice(0, 120),
   };
 }
+const pickSource = (s) => ({ url: s.url, host: s.host, kind: s.kind, name: s.name, title: s.title ?? '', seat: s.seat ?? null, pageDate: s.pageDate ?? '', retrievedAt: s.retrievedAt ?? '', quoteChecked: s.quoteChecked === true, from: s.from === 'sweep' ? 'sweep' : 'brief', ref: s.ref ?? '' });
 
 // ---- Seats -------------------------------------------------------------------------------------------------------------------------
-// The seat a title belongs to, or null. The title is cut into segments (commas, semicolons, slashes, ampersands, "and", "now"); a keyword
-// is a whole phrase inside one segment, case ignored; the phrase with the most words wins (then the longest, then the seat that comes first).
-// A match is cancelled by a seatMatch.cancelNextTo word right before or right after the phrase; a segment with a seatMatch.cancelInSegment
-// word or a seatMatch.formerWords word is placed nowhere, and only that segment.
-export function placeSeat(title, seats, rules) {
-  const sm = peopleRulesOf(rules).seatMatch;
-  let best = null;
-  for (const seg of String(title ?? '').split(/\s*[;,/&]\s*|\s+and\s+|\s+now\s+/i)) {
-    const words = norm(seg).split(' ').filter(Boolean);
-    if (!words.length || words.some((w) => sm.formerWords.includes(w) || sm.cancelInSegment.includes(w))) continue;
-    seats.forEach((seat, order) => {
-      for (const kw of seat.titleKeywords ?? []) {
-        const k = norm(kw).split(' ').filter(Boolean);
-        if (!k.length) continue;
-        for (let i = 0; i + k.length <= words.length; i++) {
-          if (!k.every((w, j) => words[i + j] === w)) continue;
-          if ((i > 0 && sm.cancelNextTo.includes(words[i - 1])) || (i + k.length < words.length && sm.cancelNextTo.includes(words[i + k.length]))) continue;
-          const cand = { id: seat.id, n: k.length, len: k.join(' ').length, order };
-          if (!best || cand.n > best.n || (cand.n === best.n && (cand.len > best.len || (cand.len === best.len && cand.order < best.order)))) best = cand;
-        }
-      }
-    });
-  }
-  return best?.id ?? null;
+// The seats a title belongs to ([] when none). A rank prefix (executive vice president, svp, ... and a joining "and") is stripped; what remains must
+// EQUAL, after case and spacing, one of the forms listed for a seat in people.json. A title of two parts joined by "and" or "&" is placed when
+// each part equals a form, in each seat it names. "Regional President", "Assistant to the President" and "Senior Credit Analyst, Special Assets
+// Group" equal no form and are placed nowhere.
+export function seatsOfTitle(title, seats, rules) {
+  const pr = peopleRulesOf(rules);
+  const ids = new Set(seats.map((s) => s.id));
+  const forms = new Map();
+  for (const [id, list] of Object.entries(pr.seatTitles)) if (ids.has(id)) for (const f of list) forms.set(norm(f), id);
+  const prefixes = [...pr.rankPrefixes].sort((a, b) => b.length - a.length);
+  const strip = (t) => { for (const p of prefixes) if (t === p || t.startsWith(`${p} `)) { t = t.slice(p.length).trim(); break; } return t.replace(/^and\s+/, ''); };
+  const t = strip(norm(title));
+  if (!t) return [];
+  if (forms.has(t)) return [forms.get(t)];
+  const parts = t.split(/\s+and\s+/).map((x) => strip(x.trim()));
+  if (parts.length > 1 && parts.every((x) => forms.has(x))) return [...new Set(parts.map((x) => forms.get(x)))];
+  return [];
 }
+export const placeSeat = (title, seats, rules) => seatsOfTitle(title, seats, rules)[0] ?? null;
 
 // ---- A person, derived from sources ------------------------------------------------------------------------------------------------
-// The name is the best source's (most trusted kind, then the newest page). The title and the seat are the newest dated page's among the bank's
-// own site, filings and regulators (press and event pages decide only when there is none of those). Each source carries the seat its own
-// title places; when they name different seats the record is flagged `disagree`. Used by the build and by a deletion request.
+// The name is the best source's (most trusted kind, then the newest page). The title and the seats are the newest dated page's among the bank's
+// own site, filings and regulators (press and event pages decide only when there is none of those). Each source carries the seat its own title
+// places; when they name different seats the record is flagged `disagree`. Used by the build, by a read and by a deletion request.
 export function refreshPerson(person, { rules, seats = null }) {
   const pr = peopleRulesOf(rules);
   const seatList = seats ?? seatsOf(rules);
-  const sources = [...person.sources].map((s) => ({ ...s, seat: s.title ? placeSeat(s.title, seatList, rules) : null })).sort(byTrust(pr)).slice(0, MAX_SOURCES);
-  const trusted = sources.filter((s) => TRUSTED.has(s.kind));
-  const pool = (trusted.length ? trusted : sources).filter((s) => s.title).sort(trusted.length ? newestDated(pr) : byTrust(pr));
+  const withSeats = person.sources.map((s) => { const of = s.title ? seatsOfTitle(s.title, seatList, rules) : []; return { ...pickSource(s), seat: of[0] ?? null, _all: of }; });
+  const sorted = withSeats.sort(byTrust(pr)).slice(0, MAX_SOURCES);
+  const trusted = sorted.filter((s) => TRUSTED.has(s.kind));
+  const pool = (trusted.length ? trusted : sorted).filter((s) => s.title).sort(trusted.length ? newestDated(pr) : byTrust(pr));
   const lead = pool[0];
-  const seats_ = new Set(sources.filter((s) => s.title).map((s) => s.seat ?? ''));
-  const seen = sources.map((s) => s.retrievedAt).filter(Boolean).sort();
+  const titled = new Set(sorted.filter((s) => s.title).map((s) => s._all.join('+')));
+  const seen = sorted.map((s) => s.retrievedAt).filter(Boolean).sort();
   return {
-    key: person.key, name: sources[0]?.name ?? person.name, title: lead?.title ?? '', seat: lead?.seat ?? null, disagree: seats_.size > 1,
-    sources,
+    key: person.key, name: sorted[0]?.name ?? person.name, title: lead?.title ?? '', seat: lead?._all[0] ?? null, seats: lead?._all ?? [], disagree: titled.size > 1,
+    sources: sorted.map(({ _all, ...s }) => s),
     firstSeen: [person.firstSeen, seen[0]].filter(Boolean).sort()[0] ?? '', lastSeen: seen.at(-1) ?? person.lastSeen ?? '',
     accountId: person.accountId ?? null,
   };
 }
 
 // ---- State, computed on read -------------------------------------------------------------------------------------------------------
-// candidate: no page of the bank's own site, no confirmed filing and no regulator page yet. sourced: one of those. corroborated: two sources on
-// different registrable domains that name the same seat, at least one of them of the bank's own site or a confirmed filing, and the sources do
-// not disagree about the seat. onAccount: an account at this bank has this person. stale: the newest page (its own date when it has one, else the
-// day it was read) is more than refreshDays old. `badges` lists every one that applies, the evidence first; `badge` is the one to show alone.
+// candidate: no page of the bank's own site, no confirmed filing and no regulator page (press or event pages only). sourced: one of those.
+// corroborated: two sources of different KINDS that name the same seat, one of them the bank's own site or a confirmed filing, and the sources do
+// not disagree (two pages of the bank's own site, on one domain or two, are one voice). onAccount: an account at this bank has this person. stale:
+// the newest page is more than refreshDays old: a dated page is as old as its date (a future date is no date); an undated page of the bank's own
+// site with a checked quote is as fresh as its latest read; any other undated page is as old as the first time the person was seen.
 export function personState(person, { today = ymd(new Date()), rules } = {}) {
   const pr = peopleRulesOf(rules);
   const sources = Array.isArray(person?.sources) ? person.sources : [];
   const strong = sources.some((s) => STRONG.has(s.kind));
   const own = sources.some((s) => s.kind === 'own_site' || s.kind === 'filing');
   const agree = person?.seat === undefined ? sources : sources.filter((s) => !s.title || (s.seat ?? null) === (person.seat ?? null));   // a source with no title names no other seat
-  const domains = new Set(agree.map((s) => registrable(s.host)));
-  const state = strong && own && !person?.disagree && domains.size >= 2 ? 'corroborated' : strong ? 'sourced' : 'candidate';
-  const dates = sources.map((s) => pageDay(s.pageDate) || day(s.retrievedAt)).filter(Boolean).sort();
+  const kinds = new Set(agree.map((s) => s.kind));
+  const state = strong && own && !person?.disagree && kinds.size >= 2 ? 'corroborated' : strong ? 'sourced' : 'candidate';
+  const first = day(person?.firstSeen);
+  const dates = sources.map((s) => { const d = pageDay(s.pageDate); if (d && d <= today) return d; return s.kind === 'own_site' && s.quoteChecked === true ? day(s.retrievedAt) : first || day(s.retrievedAt); }).filter(Boolean).sort();
   const fresh = dates.at(-1) ?? day(person?.lastSeen);
   const stale = !fresh || dayNum(today) - dayNum(fresh) > pr.refreshDays;
   const onAccount = !!person?.accountId;
@@ -335,26 +403,45 @@ export function linkedInSearchUrl(person, bankName, { blocked = FLOOR_BLOCKED } 
 }
 
 // ---- Reading -----------------------------------------------------------------------------------------------------------------------
-// A stored source is trusted no further than the rules would trust it now: its address must pass, its kind must be one the host can have (an
-// own-site page only on a host the document lists as the bank's), and its text must name no blocked site.
-function sourceStands(s, { pr, blocked, bankHosts }) {
-  if (!isObj(s) || typeof s.url !== 'string' || !KINDS.includes(s.kind) || addressProblem(s.url, blocked)) return false;
+// A stored source is trusted no further than the rules would trust it now: its address must pass (and not be a sign-in page), its kind must be one
+// the host can have (an own-site page only on a host the document lists as the bank's), its text must name no blocked site, and its title must
+// still pass the title rules. A person, and a source, that the suppression list covers are hidden and counted. The seat, title and state are
+// derived again, so a rule that tightens later hides what an earlier build stored. A `quote` or `refusedHosts` in an older document is dropped.
+function sourceStands(s, { pr, blocked, bankHosts, rules }) {
+  if (!isObj(s) || typeof s.url !== 'string' || !KINDS.includes(s.kind) || addressProblem(s.url, blocked) || signInProblem(s.url, pr.signInWords)) return false;
   const host = hostOf(s.url);
-  if (namesBlocked(`${s.quote ?? ''} ${s.title ?? ''} ${s.name ?? ''}`, blocked) || LINKEDIN_TEXT.test(`${s.quote ?? ''} ${s.title ?? ''}`)) return false;
+  if (namesBlocked(`${s.title ?? ''} ${s.name ?? ''}`, blocked) || LINKEDIN_TEXT.test(`${s.title ?? ''} ${s.name ?? ''}`)) return false;
+  if (str(s.title) && titleCheck(s.title, rules).reason) return false;
   switch (s.kind) {
-    case 'own_site': return inList(host, bankHosts) && !WEBMAIL_HOST.test(host) && !SIGNIN_PATH.test(pathOf(s.url));
+    case 'own_site': return inList(host, bankHosts);
     case 'filing': return hostIn(host, 'sec.gov');
     case 'regulator': return inList(host, pr.sourceKinds.regulator.hosts);
     case 'press': return inList(host, pr.pressHosts);
     default: return inList(host, pr.eventHosts);
   }
 }
-export function cleanDoc(doc, rules) {
+export function cleanDoc(doc, rules, { suppression = [] } = {}) {
   if (!isObj(doc) || !Array.isArray(doc.people)) return null;
-  const ctx = { pr: peopleRulesOf(rules), blocked: blockedOf(rules), bankHosts: (Array.isArray(doc.bankHosts) ? doc.bankHosts : []).map(String) };
-  const people = doc.people.filter((p) => isObj(p) && KEY_FORM.test(String(p.key)) && str(p.name))
-    .map((p) => ({ ...p, sources: (Array.isArray(p.sources) ? p.sources : []).filter((s) => sourceStands(s, ctx)).map((s) => ({ ...s, host: hostOf(s.url) })) })).filter((p) => p.sources.length);
-  return { ...doc, people, rejected: (Array.isArray(doc.rejected) ? doc.rejected : []).filter((h) => KEY_FORM.test(String(h))), refusedHosts: Array.isArray(doc.refusedHosts) ? doc.refusedHosts.filter((r) => isObj(r) && typeof r.host === 'string') : [] };
+  const pr = peopleRulesOf(rules);
+  const R = { ...rules, people: pr };
+  const seats = seatsOf(rules);
+  const ctx = { pr, blocked: blockedOf(rules), bankHosts: (Array.isArray(doc.bankHosts) ? doc.bankHosts : []).map(String), rules: R };
+  const sup = (Array.isArray(suppression) ? suppression : []).filter((e) => e?.type === 'person');
+  const bank = str(doc.bankName), ik = str(doc.institutionKey);
+  const insts = [...new Set([bank, bank ? canonBank(bank) : '', ik].filter(Boolean))];
+  let hidden = 0;
+  const people = [];
+  for (const p of doc.people) {
+    if (!isObj(p) || !KEY_FORM.test(String(p.key)) || !str(p.name)) continue;
+    if (sup.length && suppressedPerson(sup, p.name, insts)) { hidden++; continue; }
+    const sources = (Array.isArray(p.sources) ? p.sources : []).filter((s) => sourceStands(s, ctx)).map((s) => ({ ...s, host: hostOf(s.url) }))
+      .filter((s) => { if (sup.length && mentionsSuppressed(sup, [s.name, s.title].filter(Boolean), insts, [s.url])) { hidden++; return false; } return true; });
+    if (!sources.length) continue;
+    try { people.push(refreshPerson({ ...p, sources }, { rules: R, seats })); } catch { /* a record that cannot be derived is not shown */ }
+  }
+  const refused = isObj(doc.refused) ? Object.fromEntries(Object.entries(doc.refused).filter(([k, n]) => /^[a-zA-Z]+$/.test(k) && Number.isInteger(n) && n > 0)) : {};
+  const { refusedHosts, ...rest } = doc;
+  return { ...rest, people, hidden, refused, rejected: (Array.isArray(doc.rejected) ? doc.rejected : []).filter((h) => KEY_FORM.test(String(h))) };
 }
 // The stored document of a bank: { doc, damaged }. A file that cannot be read, or is not a directory, is `damaged`: never silently an empty one.
 export function readPeopleDoc(dir, institutionKey) {
@@ -363,9 +450,10 @@ export function readPeopleDoc(dir, institutionKey) {
   if (doc === null || doc === undefined) return { doc: null, damaged: false };
   return isObj(doc) && Array.isArray(doc.people) ? { doc, damaged: false } : { doc: null, damaged: true };
 }
+const suppressionOf = (dir) => { try { return readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? []; } catch (e) { if (/was not loaded/.test(String(e?.message))) throw e; return []; } };
 export function readPeople({ dir, institutionKey, rules }) {
   const { doc } = readPeopleDoc(dir, institutionKey);
-  return doc ? cleanDoc(doc, rules) : null;
+  return doc ? cleanDoc(doc, rules, { suppression: suppressionOf(dir) }) : null;
 }
 
 // ---- Building ----------------------------------------------------------------------------------------------------------------------
@@ -381,10 +469,13 @@ export function bankKeysWithAccounts(dir) {
   return [...new Set(keys)].sort();
 }
 
+// Only a page refused by the closed lists has its host reported to the person running the build (and never stored).
+const HOST_LISTED = new Set(['unlisted', 'filerNotConfirmed', 'signin']);
+
 // The directory of one bank, built from what the tool holds, merged with what it already holds (a person once seen is kept, and goes stale
 // rather than disappearing), and written. Idempotent: the same inputs and the same `now` give the same document. A person on the
 // suppression list (or whose account address is suppressed) or on the rejected list is never written; a source the closed rules refuse is never
-// kept, and the build counts each refusal by reason.
+// kept, and the build counts each refusal by reason. A directory file that cannot be read is never overwritten.
 export function buildPeople({ dir, institutionKey, rules, now = new Date(), accountIds = null }) {
   const rel = peopleRel(institutionKey);
   const pr = peopleRulesOf(rules);
@@ -400,7 +491,7 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   const inst = instList?.[cert] ?? instList?.[String(Number(cert))] ?? null;
   const sweep = (() => { const d = readJson(join(dir, sweepRel(institutionKey)), null); return isObj(d) && d.key === institutionKey && d.status === 'ok' && Array.isArray(d.facts) ? d : null; })();
   const { doc: prior, damaged } = readPeopleDoc(dir, institutionKey);
-  if (damaged) throw new Error(`The directory file ${rel} cannot be read, and the people a principal rejected are kept only in it. Move it aside, or restore it, and build again.`);
+  if (damaged) throw new Error(`The directory file ${rel} cannot be read, so it was not overwritten: the people a principal rejected are kept only in it. Move it aside, or restore it, and build again.`);
   if (!accounts.length && !sweep && !prior) throw new Error(`Nothing to build ${institutionKey} from: no account at this bank, no disclosure sweep of it and no directory yet.`);
   const aliases = readJson(join(dir, 'candidates', 'aliases.json'), {})?.[institutionKey];
   const bankName = str(inst?.NAME) || str(accounts[0]?.name) || str(sweep?.name) || str(prior?.bankName) || institutionKey;
@@ -413,7 +504,7 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   const personal = new Set((rules?.config?.personalDomains ?? []).map((d) => String(d).toLowerCase()));
   const sweepOwn = (sweep?.facts ?? []).filter((f) => f?.sourceMatch === 'own_site').map((f) => hostOf(f.sourceUrl) || String(f.host ?? '')).filter(Boolean);
   const bankHosts = [...new Set([bankHost(inst?.WEBADDR), ...accounts.flatMap((a) => (a.domains ?? []).map((d) => String(d?.domain ?? '').toLowerCase())), ...sweepOwn].filter((h) => h && !personal.has(h)))].sort();
-  const c = { blocked, sup, inst: instNames, bankHosts, ciks, regulatorHosts: pr.sourceKinds.regulator.hosts ?? [], pressHosts: pr.pressHosts, eventHosts: pr.eventHosts, maxWords: pr.maxQuoteWords, today, rules, institutionKey };
+  const c = { blocked, sup, inst: instNames, bankHosts, ciks, regulatorHosts: pr.sourceKinds.regulator.hosts ?? [], pressHosts: pr.pressHosts, eventHosts: pr.eventHosts, signIn: pr.signInWords, today, rules: R, institutionKey };
   const dropped = {};
   const refused = new Map();
   const why = (reason, url) => {
@@ -427,7 +518,7 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   const found = [];
   for (const p of prior?.people ?? []) {
     if (!isObj(p)) continue;
-    for (const s of Array.isArray(p.sources) ? p.sources : []) if (isObj(s)) found.push({ ...s, name: s.name || p.name, title: s.title ?? '', hint: s.kind === 'event' ? 'event' : undefined });
+    for (const s of Array.isArray(p.sources) ? p.sources : []) if (isObj(s)) found.push({ ...s, name: s.name || p.name, title: s.title ?? '', quote: '', hint: s.kind === 'event' ? 'event' : undefined });
   }
   for (const a of accounts) {
     const rec = readJson(join(dir, 'research', `${safeId(a.id)}.json`), null);
@@ -451,18 +542,16 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   }
 
   const rejected = new Set((prior?.rejected ?? []).filter((h) => KEY_FORM.test(String(h))));
-  // An account whose person's address is suppressed: that person is not written.
-  const mailSuppressed = accounts.filter((a) => a.person?.email && suppressedEmail(allSup.filter((e) => e?.type === 'email'), a.person.email)).map((a) => personKey(a.person.name, institutionKey)).filter(Boolean);
+  // An account whose person's address is suppressed: that person is not written (the generous keys: any written form of the name).
+  const mailSuppressed = accounts.filter((a) => a.person?.email && suppressedEmail(allSup.filter((e) => e?.type === 'email'), a.person.email)).map((a) => personKeys(a.person.name, institutionKey));
   const groups = [];
   for (const raw of found) {
     const s = cleanSource(raw, c, why);
     if (!s) continue;
-    const keys = personKeys(s.name, institutionKey);
-    // Two written names are one person when their newest-form keys are equal. The older forms are lossy (they drop an accented letter), so they are
-    // used only to recognise a key or a rejected hash already on file, never to join two names.
+    // Two written names are one record only when their STRICT keys are equal. The generous keys are collected for the rejected and suppressed checks.
     const first = personKey(s.name, institutionKey);
     const g = groups.find((x) => x.first === first) ?? (groups.push({ keys: new Set(), byUrl: new Map(), first }), groups.at(-1));
-    for (const k of keys) g.keys.add(k);
+    for (const k of personKeys(s.name, institutionKey)) g.keys.add(k);
     const at = canonUrl(s.url);
     const have = g.byUrl.get(at);
     if (!have || String(s.retrievedAt) >= String(have.retrievedAt)) g.byUrl.set(at, s);   // one source per page, the newest reading of it
@@ -472,21 +561,24 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   for (const g of groups) {
     const keys = [...g.keys];
     if (sameKeys(keys, [...rejected])) { dropped.rejected = (dropped.rejected ?? 0) + g.byUrl.size; continue; }
-    if (mailSuppressed.includes(g.first)) { dropped.suppressed = (dropped.suppressed ?? 0) + g.byUrl.size; continue; }
-    const was = before.find((p) => p.key === g.first || personKey(p.name, institutionKey) === g.first || (sameKeys([String(p.key)], keys) && !str(p.name)));   // an earlier record, under its old-form key too
+    if (mailSuppressed.some((k) => sameKeys(keys, k))) { dropped.suppressed = (dropped.suppressed ?? 0) + g.byUrl.size; continue; }
+    const was = before.find((p) => p.key === g.first || personKey(p.name, institutionKey) === g.first);
     const acct = accounts.find((a) => personKey(a.person?.name, institutionKey) === g.first);
     people.push(refreshPerson({ key: g.first, name: '', firstSeen: was?.firstSeen ?? '', sources: [...g.byUrl.values()], accountId: acct?.id ?? null }, { rules: R, seats }));
   }
   people.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
   const refusedHosts = [...refused.entries()].map(([k, count]) => { const [reason, host] = k.split('|'); return { host, reason, count }; }).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host) || a.reason.localeCompare(b.reason)).slice(0, 50);
-  const doc = { institutionKey, bankName, bankHosts, builtAt: now.toISOString(), people, rejected: [...rejected].sort(), refusedHosts };
+  const counts = Object.fromEntries(Object.entries(dropped).sort(([a], [b]) => a.localeCompare(b)));
+  const doc = { institutionKey, bankName, bankHosts, builtAt: now.toISOString(), people, rejected: [...rejected].sort(), refused: counts };
   writeJson(join(dir, rel), doc);
   const added = people.filter((p) => !before.some((b) => b.key === p.key || personKey(b.name, institutionKey) === p.key)).length;
   audit(dir, { type: 'people_built', institutionKey, people: people.length, added, refused: Object.values(dropped).reduce((n, x) => n + x, 0) });
-  return { doc, summary: { institutionKey, bankName, people: people.length, added, onAccount: people.filter((p) => p.accountId).length, dropped, refusedHosts } };
+  // refusedHosts is for the person running the build only: it is returned, never stored and never logged.
+  return { doc, summary: { institutionKey, bankName, people: people.length, added, onAccount: people.filter((p) => p.accountId).length, dropped: counts, refusedHosts } };
 }
 
-// A principal says a person is wrong: the record goes, and the hash goes on the rejected list so no later build proposes them again.
+// A principal says a person is wrong: the record goes, and the guard's key for the name goes on the rejected list so no later build proposes
+// them again. The key is the generous one: rejecting "Jordan Sample II" also rejects "Jordan Sample Jr." at this bank, on purpose.
 export function rejectPerson({ dir, institutionKey, key, by }) {
   const who = need(by, 'A name for who rejected the person (--by)');
   const k = need(key, 'The person key (--person)');
@@ -495,31 +587,35 @@ export function rejectPerson({ dir, institutionKey, key, by }) {
   if (damaged) throw new Error(`The directory file ${peopleRel(institutionKey)} cannot be read, so nobody can be rejected in it. Move it aside, or restore it.`);
   if (!doc) throw new Error(`There is no directory for ${institutionKey} yet. Build it first (outbound people build --bank ${institutionKey}).`);
   const rejected = Array.isArray(doc.rejected) ? doc.rejected : [];
-  if (!doc.people.some((x) => x?.key === k)) throw new Error(rejected.includes(k) ? 'That person is already rejected.' : `No person with that key is in the directory for ${institutionKey}.`);
-  writeJson(peoplePath(dir, institutionKey), { ...doc, people: doc.people.filter((x) => x?.key !== k), rejected: [...new Set([...rejected, k])].sort() });
+  const rec = doc.people.find((x) => x?.key === k);
+  if (!rec) throw new Error(rejected.includes(k) ? 'That person is already rejected.' : `No person with that key is in the directory for ${institutionKey}.`);
+  const loose = looseKey(rec.name, institutionKey) ?? k;
+  const gone = (x) => x?.key === k || (typeof x?.name === 'string' && looseKey(x.name, institutionKey) === loose);
+  writeJson(peoplePath(dir, institutionKey), { ...doc, people: doc.people.filter((x) => !gone(x)), rejected: [...new Set([...rejected, loose])].sort() });
   audit(dir, { type: 'people_rejected', institutionKey, by: who });
-  return { institutionKey, rejected: rejected.length + 1 };
+  return { institutionKey, rejected: new Set([...rejected, loose]).size };
 }
 
 // ---- The seat table ----------------------------------------------------------------------------------------------------------------
 const strength = (s) => STATES.length - STATES.indexOf(s);
 function holderRow(p, { pr, today, bankName, blocked, seatLabels }) {
   const st = personState(p, { today, rules: pr });
-  const sources = [...p.sources].sort(byTrust(pr)).map((s) => ({ url: s.url, host: s.host, kind: s.kind, kindLabel: pr.sourceKinds[s.kind]?.label ?? s.kind, title: s.title ?? '', pageDate: s.pageDate ?? '', retrievedAt: s.retrievedAt ?? '', quote: s.quote ?? '', from: s.from, ref: s.ref }));
+  const sources = [...p.sources].sort(byTrust(pr)).map((s) => ({ url: s.url, host: s.host, kind: s.kind, kindLabel: pr.sourceKinds[s.kind]?.label ?? s.kind, title: s.title ?? '', pageDate: s.pageDate ?? '', retrievedAt: s.retrievedAt ?? '', from: s.from, ref: s.ref }));
   const titles = [...new Map(sources.filter((s) => s.title).map((s) => [`${s.title}|${s.pageDate}`, { title: s.title, pageDate: s.pageDate, host: s.host }])).values()];
+  const seats = (p.seats ?? (p.seat ? [p.seat] : [])).filter((id) => seatLabels.has(id));
   return {
-    key: p.key, name: p.name, title: p.title ?? '', seat: p.seat ?? null, seatLabel: seatLabels.get(p.seat) ?? '', ...st, sourceCount: sources.length, kinds: [...new Set(sources.map((s) => s.kind))],
+    key: p.key, name: p.name, title: p.title ?? '', seat: seats[0] ?? null, seats, seatLabel: seats.map((id) => seatLabels.get(id)).join(' and '), ...st, sourceCount: sources.length, kinds: [...new Set(sources.map((s) => s.kind))],
     sources, titles: st.disagree ? titles : [], disagreeNote: st.disagree ? 'Two roles on file; this may be two people.' : '',
     firstSeen: p.firstSeen ?? '', lastSeen: p.lastSeen ?? '', accountId: p.accountId ?? null,
     linkedInUrl: st.state === 'candidate' ? null : linkedInSearchUrl(p, bankName, { blocked }),   // offered for sourced or better only
   };
 }
 // One row per seat of contacts.json (its holders, or nobody found yet), then the candidates (people seen only on pages that do not make them a
-// holder, shown apart and never as the person in a seat), then the unplaced people. Pure: the web page uses it on the document it loaded.
-export function seatTableFrom({ doc, rules, today = ymd(new Date()), institutionKey = null, damaged = false }) {
+// holder, shown apart and never as the person in a seat), then the people not placed in a seat. Pure: the web page uses it on the document it loaded.
+export function seatTableFrom({ doc, rules, today = ymd(new Date()), institutionKey = null, damaged = false, suppression = [] }) {
   const pr = peopleRulesOf(rules);
   const seats = seatsOf(rules);
-  const clean = doc ? cleanDoc(doc, rules) : null;
+  const clean = doc ? cleanDoc(doc, rules, { suppression }) : null;
   const bankName = str(clean?.bankName);
   const blocked = blockedOf(rules);
   const seatLabels = new Map(seats.map((s) => [s.id, s.label ?? s.id]));
@@ -527,46 +623,47 @@ export function seatTableFrom({ doc, rules, today = ymd(new Date()), institution
     .sort((a, b) => (strength(b.state) - strength(a.state)) || String(b.lastSeen).localeCompare(String(a.lastSeen)) || a.name.localeCompare(b.name));
   const holders = rows.filter((r) => r.state !== 'candidate');
   return {
-    institutionKey: clean?.institutionKey ?? institutionKey, bankName, built: !!clean, damaged: !!damaged, builtAt: clean?.builtAt ?? null, today,
-    seats: seats.map((s) => { const h = holders.filter((r) => r.seat === s.id); return { id: s.id, label: s.label ?? s.id, holders: h, nobody: !h.length }; }),
+    institutionKey: clean?.institutionKey ?? institutionKey, bankName, built: !!clean && !clean.damaged, damaged: !!damaged, damagedOn: str(clean?.damaged), builtAt: clean?.builtAt ?? null, today,
+    seats: seats.map((s) => { const h = holders.filter((r) => r.seats.includes(s.id)); return { id: s.id, label: s.label ?? s.id, holders: h, nobody: !h.length }; }),
     candidates: rows.filter((r) => r.state === 'candidate'),
-    unplaced: holders.filter((r) => !seatLabels.has(r.seat)),
-    refusedHosts: clean?.refusedHosts ?? [],
+    unplaced: holders.filter((r) => !r.seats.length),
+    refused: clean?.refused ?? {}, hidden: clean?.hidden ?? 0,
   };
 }
 export function seatTable({ dir, institutionKey, rules, today = ymd(new Date()) }) {
   const { doc, damaged } = readPeopleDoc(dir, institutionKey);
-  return seatTableFrom({ doc, rules, today, institutionKey, damaged });
+  return seatTableFrom({ doc, rules, today, institutionKey, damaged, suppression: suppressionOf(dir) });
 }
 
 const REASON_WORDS = Object.freeze({
-  notListed: 'not on the press or event hosts a principal listed (people.json)', filerNotConfirmed: 'a filing under a filer nobody confirmed', webmail: 'a webmail, intranet or sign-in page', blockedHost: 'a blocked site', blockedInPath: 'an address that names a blocked site',
-  userinfo: 'an address with a user name in it', ipHost: 'an address that is a number', punycode: 'a look-alike host', port: 'an address with a port', notHttps: 'an address that is not https', unreadable: 'an address that could not be read',
-  notThisBank: 'a finding that names another firm', noName: 'a name of fewer than two words', noKey: 'a name no key could be made for', mixedScript: 'a name that mixes alphabets inside a word', unchecked: 'a quote that was not checked',
-  personal: 'a quote or title with personal details', blockedText: 'a text that names a blocked site',
+  unlisted: 'a press or event host nobody listed (people.json)', filerNotConfirmed: 'a filing under a filer nobody confirmed', signin: 'a sign-in, webmail or private page', blockedHost: 'a blocked site', blockedInPath: 'an address that names a blocked site',
+  embedded: 'an address that wraps another address', undecodable: 'an address encoded too many times', userinfo: 'an address with a user name in it', ipHost: 'an address that is a number', punycode: 'a look-alike host', port: 'an address with a port',
+  notHttps: 'an address that is not https', unreadable: 'an address that could not be read', notThisBank: 'a finding that names another firm', noName: 'a name of fewer than two words', noKey: 'a name no key could be made for',
+  mixedScript: 'a name that mixes alphabets inside a word', unchecked: 'a quote that was not checked', personal: 'a title with personal details', title: 'a title that is not a bank job title', departed: 'a title that says the person has left it',
+  blockedText: 'a text that names a blocked site', suppressed: 'a suppressed person', rejected: 'a rejected person',
 });
 export const reasonWords = (r) => REASON_WORDS[r] ?? r;
 
-// The seat table in plain text, for the command line. A quote only with `quotes`.
-export function renderPeople(t, { quotes = false } = {}) {
+// The seat table in plain text, for the command line. No quote is stored, so none is shown.
+export function renderPeople(t) {
   const L = [`People at ${t.bankName || t.institutionKey} (${t.institutionKey})${t.built ? `, built ${String(t.builtAt).slice(0, 10)}` : ''}.`,
     'Internal: for the firm\'s principals only. Names, titles and the pages that say so; never sent to anyone and never given to a model.'];
   if (t.damaged) L.push(`The directory file for ${t.institutionKey} cannot be read. Move it aside, or restore it, and build again.`);
+  else if (t.damagedOn) L.push(`The directory file for ${t.institutionKey} could not be read on ${t.damagedOn} and was replaced by an empty one during a deletion request. Build it again: outbound people build --bank ${t.institutionKey}`);
   else if (!t.built) L.push(`No directory yet. Build it: outbound people build --bank ${t.institutionKey}`);
   const holder = (h) => {
     L.push(`  ${h.name}, ${h.title || 'no title given'}  [${h.badges.join(', ')}]  last seen ${h.lastSeen || 'unknown'}  key ${h.key}`);
     if (h.disagreeNote) L.push(`      ${h.disagreeNote} ${h.titles.map((x) => `"${x.title}" (${x.pageDate || 'undated'}, ${x.host})`).join('; ')}`);
-    for (const s of h.sources) {
-      L.push(`      ${s.kindLabel}: ${s.host}, ${s.pageDate ? `page dated ${s.pageDate}` : 'page undated'}, read ${s.retrievedAt || 'on an unknown date'}`);
-      if (quotes && s.quote) L.push(`        "${s.quote}"`);
-    }
+    for (const s of h.sources) L.push(`      ${s.kindLabel}: ${s.host}, ${s.pageDate ? `page dated ${s.pageDate}` : 'page undated'}, read ${s.retrievedAt || 'on an unknown date'}`);
   };
   for (const s of t.seats) {
     L.push('', `${s.label}${s.nobody ? ': nobody found yet' : ''}`);
     for (const h of s.holders) holder(h);
   }
-  if (t.unplaced.length) { L.push('', 'Unplaced (the title matches no seat)'); for (const h of t.unplaced) holder(h); }
+  if (t.unplaced.length) { L.push('', 'Not placed in a seat (the title equals none of the forms listed for a seat)'); for (const h of t.unplaced) holder(h); }
   if (t.candidates.length) { L.push('', 'Candidates (seen only on pages that do not make them the holder of a seat; not offered a LinkedIn search)'); for (const h of t.candidates) { L.push(`  Seat by title: ${h.seatLabel || 'none'}`); holder(h); } }
-  if (t.refusedHosts.length) { L.push('', 'Pages refused at the last build, by host (add a press or event host to people.json to use it):'); for (const r of t.refusedHosts) L.push(`  ${r.host}  ${r.count}  ${reasonWords(r.reason)}`); }
+  const refused = Object.entries(t.refused ?? {});
+  if (refused.length) { L.push('', 'Refused at the last build (counts only):'); for (const [r, n] of refused) L.push(`  ${n}  ${reasonWords(r)}`); }
+  if (t.hidden) L.push('', `${t.hidden} person${t.hidden === 1 ? '' : 's'} or page${t.hidden === 1 ? '' : 's'} hidden: on the suppression list.`);
   return L.join('\n');
 }

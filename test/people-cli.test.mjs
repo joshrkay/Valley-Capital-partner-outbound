@@ -16,7 +16,9 @@ test('build makes the directory of one bank and says in plain words what it hold
   const dir = world();
   const out = cli(dir, 'people', 'build', '--bank', KEY);
   assert.match(out, /^Acme Community Bank \(fdic:99999\): 3 people in the directory, 3 new, 1 on an account\. Refused: /);
-  assert.match(out, /1 a finding that names another firm; 3 not on the press or event hosts a principal listed \(people\.json\); 1 a blocked site\./);
+  assert.match(out, /Refused: 1 a blocked site; 1 a finding that names another firm; 3 a press or event host nobody listed \(people\.json\)\./);
+  assert.match(out, /Hosts refused \(shown once, not stored\): news\.test 2 \(a press or event host nobody listed \(people\.json\)\); events\.test 1 /);
+  assert.doesNotMatch(readFileSync(join(dir, 'people/fdic-99999.json'), 'utf8'), /news\.test|events\.test/, 'the hosts are shown to the person running the build and not stored');
   assert.doesNotMatch(out, /linkedin/i);
   assert.deepEqual(readJson(join(dir, 'people/fdic-99999.json')).people.map((p) => p.name), ['Jordan Sample', 'Pat Example', 'Sam Example'], 'the press and event pages are refused until a principal lists their hosts');
   assert.match(cli(dir, 'people', 'build', '--bank', KEY), /3 people in the directory, 0 new/, 'a second run finds nothing new');
@@ -44,11 +46,12 @@ test('show prints the seats, each person with state, each source\'s host and dat
   assert.match(out, /The bank's own site: acmebank.test, page dated 2026-10-01, read 2026-11-20/);
   assert.match(out, /A filing under a confirmed filer: sec.gov, page dated 2026-04-01, read 2026-12-01/);
   assert.match(out, /Chief financial officer: nobody found yet/);
-  assert.match(out, /Unplaced \(the title matches no seat\)\n {2}Pat Example, Vice President/);
-  assert.match(out, /Pages refused at the last build, by host \(add a press or event host to people.json to use it\):\n {2}news.test {2}2 {2}not on the press or event hosts a principal listed \(people.json\)\n {2}events.test {2}1 /);
+  assert.match(out, /Not placed in a seat \(the title equals none of the forms listed for a seat\)\n {2}Pat Example, Vice President/);
+  assert.match(out, /Refused at the last build \(counts only\):\n {2}1 {2}a blocked site\n {2}1 {2}a finding that names another firm\n {2}3 {2}a press or event host nobody listed \(people\.json\)/);
+  assert.doesNotMatch(out, /news\.test|events\.test/);
   assert.match(out, /key sha256:[0-9a-f]{64}/);
   assert.doesNotMatch(out, /leads credit administration|linkedin|Jordan Sample.*\n.*news\.test/i);
-  assert.match(cli(dir, 'people', 'show', '--bank', KEY, '--quotes'), /"Jordan Sample, Chief Credit Officer, Acme Community Bank, leads credit administration\."/);
+  assert.doesNotMatch(out, /"/, 'no quote is stored, so none is shown');
   assert.match(cli(world(), 'people', 'show', '--bank', KEY), /No directory yet\. Build it: outbound people build --bank fdic:99999/);
 });
 
@@ -82,7 +85,7 @@ test('errors are plain sentences, and the command is in the help once', () => {
   assert.match(fails(dir, 'people', 'frobnicate'), /Error: Use outbound people build\|show\|reject\./);
   const help = cli(dir, 'help');
   assert.equal((help.match(/outbound people build/g) ?? []).length, 1);
-  assert.match(help, /outbound people show --bank KEY \[--quotes\]/);
+  assert.match(help, /outbound people show --bank KEY {17}the seats/);
   assert.match(help, /outbound people reject --bank KEY --person KEY --by NAME/);
   const src = readFileSync(join(REPO, 'cli.mjs'), 'utf8');
   assert.equal((src.match(/cmd === 'people'/g) ?? []).length, 1, 'no other command answers to "people"');

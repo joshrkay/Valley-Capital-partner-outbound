@@ -142,11 +142,11 @@ export const LOADS = Object.freeze({
   // and the directory. It names neither research/ nor sweeps/: peopleLoads() in src/people.mjs adds the one bank's sweep and the briefs of the
   // accounts at that bank (one document each once accountsAt has found them; research/ whole without that). It narrows to one bank
   // everywhere except the three single bank-list documents (sources/fdic/institutions.json, sources/edgar/filers.json, candidates/aliases.json)
-  // and accounts/ (which accounts are at a bank is known only from the accounts). peopleShow is people/ alone: peopleLoads('show') is the one
+  // and accounts/ (which accounts are at a bank is known only from the accounts). peopleShow is people/ and the suppression list: peopleLoads('show') is the one
   // bank's document. No model-facing action (research, draft, approve, call prep, call notes, the call desk, the sweep, the triage, scoring)
   // loads people/ (test/people-handoff.test.mjs); a deletion request does.
   peopleBuild: ['accounts/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'candidates/aliases.json', 'people/'],
-  peopleShow: ['people/'],
+  peopleShow: ['people/', 'suppression.json'],   // the directory, and the suppression list: a person suppressed after a build is hidden on read
 });
 
 // The recording actions' load list, narrowed to the one account they record against.

@@ -10,7 +10,7 @@ import { personHashes } from '../src/guard.mjs';
 import { withUnitOfWork, snapshotFromDir } from '../src/uow.mjs';
 import {
   validatePeopleRules, loadPeopleRules, buildPeople, rejectPerson, readPeople, personState, placeSeat, seatTable, seatTableFrom, linkedInSearchUrl, renderPeople,
-  personKey, peopleRel, trimQuote, bankKeysWithAccounts, cleanDoc, peopleLoads, accountsAt,
+  personKey, peopleRel, bankKeysWithAccounts, cleanDoc, peopleLoads, accountsAt,
 } from '../src/people.mjs';
 import { KEY, OTHER, NOW, BANK, rules, world, finding, person } from './people-kit.mjs';
 
@@ -26,7 +26,7 @@ test('people.json ships valid, with placeholder values and a note that says so',
   assert.deepEqual(validatePeopleRules(r), []);
   assert.match(r._note, /PLACEHOLDER/);
   assert.equal(r.refreshDays, 90);
-  assert.equal(r.maxQuoteWords, 40);
+  assert.equal(r.maxQuoteWords, undefined, 'the directory stores no quote');
   assert.deepEqual(Object.keys(r.sourceKinds), ['own_site', 'filing', 'regulator', 'press', 'event']);
   const ranks = Object.values(r.sourceKinds).map((k) => k.rank);
   assert.deepEqual([...ranks].sort((a, b) => a - b), ranks, 'the order in the file is the trust order');
@@ -39,15 +39,19 @@ test('a typo in people.json is named in plain words, and stops only the director
   const ok = loadPeopleRules();
   const bad = (f) => { const c = structuredClone(ok); f(c); return validatePeopleRules(c); };
   assert.match(bad((c) => { c.refreshDays = 'ninety'; }).join(), /refreshDays must be a whole number/);
-  assert.match(bad((c) => { c.maxQuoteWords = 1; }).join(), /maxQuoteWords/);
+  assert.match(bad((c) => { c.maxQuoteWords = 40; }).join(), /maxQuoteWords is gone/);
   assert.match(bad((c) => { delete c.sourceKinds.event; }).join(), /sourceKinds.event is required/);
   assert.match(bad((c) => { c.sourceKinds.colour = { rank: 9, label: 'x' }; }).join(), /colour is not a kind/);
   assert.match(bad((c) => { c.sourceKinds.press.rank = 1; }).join(), /repeats another kind's rank/);
   assert.match(bad((c) => { c.sourceKinds.own_site.rank = 9; }).join(), /own_site must outrank press/);
   assert.match(bad((c) => { c.sourceKinds.regulator.hosts = ['sec.gov']; }).join(), /sec.gov is a filing/);
   assert.match(bad((c) => { c.sourceKinds.press.hosts = ['x.test']; }).join(), /only regulator does/);
-  assert.match(bad((c) => { delete c.seatMatch; }).join(), /seatMatch is required/);
-  assert.match(bad((c) => { c.seatMatch.formerWords = ['Former']; }).join(), /seatMatch.formerWords must be a list of lower-case words/);
+  assert.match(bad((c) => { delete c.seatTitles; }).join(), /seatTitles is required/);
+  assert.match(bad((c) => { c.seatTitles.special_assets = [7]; }).join(), /seatTitles.special_assets must be a list of title forms/);
+  assert.match(bad((c) => { c.titleRules.departedWords = ['Former']; }).join(), /titleRules.departedWords must be a list of lower-case words/);
+  assert.match(bad((c) => { delete c.titleRules; }).join(), /titleRules is required/);
+  assert.match(bad((c) => { c.signInWords = []; }).join(), /signInWords must be a list/);
+  assert.match(bad((c) => { c.rankPrefixes = ['Vice President']; }).join(), /rankPrefixes must be a list of lower-case phrases/);
   assert.match(bad((c) => { c.pressHosts = ['not a host']; }).join(), /pressHosts must be a list of host names/);
   assert.match(bad((c) => { c.eventHosts = ['linkedin.com']; }).join(), /eventHosts must be a list of host names/, 'a blocked site cannot be listed');
   assert.match(bad((c) => { delete c.pressHosts; }).join(), /pressHosts must be a list/);
@@ -66,17 +70,17 @@ test('a typo in people.json is named in plain words, and stops only the director
 test('the directory holds a name, a title, a seat and its sources, with the guard\'s own hash as the key, and nothing more', () => {
   const dir = world();
   const { doc: d, summary } = build(dir);
-  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'bankHosts', 'builtAt', 'people', 'rejected', 'refusedHosts']);
+  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'bankHosts', 'builtAt', 'people', 'rejected', 'refused']);
   assert.deepEqual(d.bankHosts, ['acmebank.test'], 'the hosts that make a page the bank\'s own, hosts only');
   assert.equal(d.institutionKey, KEY);
   assert.equal(d.bankName, BANK);
   assert.deepEqual(d.rejected, []);
   assert.deepEqual(readJson(join(dir, peopleRel(KEY))), d, 'written as returned');
   for (const p of d.people) {
-    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
+    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'seats', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
     assert.equal(p.key, keyOf(p.name), 'the guard\'s person-at hash, never the lookup input');
     assert.match(p.key, /^sha256:[0-9a-f]{64}$/);
-    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seat', 'quote', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
+    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seat', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
   }
   assert.deepEqual(d.people.map((p) => p.name), ['Jordan Sample', 'Pat Example', 'Robin Lee', 'Sam Example']);
   assert.equal(summary.people, 4);
@@ -117,7 +121,9 @@ test('a filing under a filer nobody confirmed is refused, and counted, not class
   const r = build(dir);
   assert.equal(r.summary.dropped.filerNotConfirmed, 1);
   assert.ok(!by(r.doc, 'Sam Example'), 'the only page for Sam Example was that filing');
-  assert.deepEqual(r.summary.refusedHosts, [{ host: 'sec.gov', reason: 'filerNotConfirmed', count: 1 }], 'hosts and counts, never a name');
+  assert.deepEqual(r.summary.refusedHosts, [{ host: 'sec.gov', reason: 'filerNotConfirmed', count: 1 }], 'returned to the person running the build');
+  assert.deepEqual(r.doc.refused, { filerNotConfirmed: 1 }, 'the document keeps a count by reason and no host');
+  assert.doesNotMatch(JSON.stringify(r.doc), /sec\.gov/);
 });
 
 test('the same name at another bank is another key, and a directory never holds another bank\'s people', () => {
@@ -132,50 +138,19 @@ test('the same name at another bank is another key, and a directory never holds 
   assert.deepEqual(other.people[0].sources.map((s) => s.host), ['samplebank.test']);
 });
 
-test('a quote is trimmed to the words the rules allow, around the name; a short one is untouched', () => {
-  const words = Array.from({ length: 120 }, (_, i) => (i === 70 ? 'Jordan' : `w${i}`)).join(' ');
-  const t = trimQuote(words, 'Jordan Sample', 40);
-  assert.equal(t.replace(/…/g, '').split(' ').length, 40, t);
-  assert.ok(t.startsWith('…') && t.endsWith('…') && t.includes('Jordan'));
-  assert.equal(trimQuote('a short quote', 'Jordan Sample', 40), 'a short quote');
-  assert.equal(trimQuote(words, 'Nobody Named', 40).replace(/…/g, '').split(' ').length, 40);
-  const dir = world();
-  const r = readJson(join(dir, 'research/acme-bank.json'));
-  r.findings[0].quote = `${words} Jordan Sample, Chief Credit Officer`;
-  put(dir, 'research/acme-bank.json', r);
-  const q = by(build(dir).doc, 'Jordan Sample').sources.find((s) => s.ref === 'acme-bank:F1').quote;
-  assert.ok(q.replace(/…/g, '').split(' ').length <= 40, q);
-});
-
-test('a quote or a title with an email address or a phone number refuses its source whole, not a blanked field', () => {
+test('no quote is stored, so a quote with an email address or a number leaves nothing behind; a title with one refuses its source whole', () => {
   const dir = world();
   const r = readJson(join(dir, 'research/acme-bank.json'));
   r.findings[3].quote = 'Pat Example, Vice President, pat@acmebank.test, 303-555-0142';
   put(dir, 'research/acme-bank.json', r);
+  const first = build(dir);
+  assert.ok(by(first.doc, 'Pat Example'), 'the page still names them');
+  assert.doesNotMatch(JSON.stringify(first.doc), /@|555-0142|"quote"/);
+  r.findings[3].entities[0].role = 'Vice President, pat@acmebank.test';
+  put(dir, 'research/acme-bank.json', r);
   const out = build(dir);
-  assert.ok(!by(out.doc, 'Pat Example'), 'their only source was refused');
   assert.equal(out.summary.dropped.personal, 1);
-  assert.doesNotMatch(JSON.stringify(out.doc), /@|555-0142/);
-});
-
-// ---- Placing a person in a seat ------------------------------------------------------------------------------------------------------
-test('a title is placed by whole words: the most specific keyword wins, a vice president is not the president, a former one is placed nowhere', () => {
-  const seats = R.contacts.seats;
-  const at = (t) => placeSeat(t, seats, R);
-  assert.equal(at('Chief Credit Officer'), 'chief_credit_officer');
-  assert.equal(at('chief credit officer'), 'chief_credit_officer', 'case ignored');
-  assert.equal(at('President and CEO'), 'president_ceo');
-  assert.equal(at('President, Commercial Lending'), 'chief_lending_officer', 'two words beat one');
-  assert.equal(at('SVP, Special Assets and Workout'), 'special_assets');
-  assert.equal(at('Vice President'), null, '"Vice President" is not "President"');
-  assert.equal(at('Executive Vice President, Commercial Lending'), 'chief_lending_officer');
-  assert.equal(at('Former President'), null);
-  assert.equal(at('Retired Chief Credit Officer'), null);
-  assert.equal(at('Presidential Aide'), null, 'a whole word, not a prefix');
-  assert.equal(at('Chief Marketing Officer'), null);
-  assert.equal(at(''), null);
-  assert.equal(at('SBA Lending'), 'sba_department');
-  assert.equal(at('Assistant President'), null);
+  assert.doesNotMatch(JSON.stringify(out.doc), /@/);
 });
 
 // ---- State, computed on read ---------------------------------------------------------------------------------------------------------
@@ -335,7 +310,7 @@ test('a unit of work with exactly the narrowed load list can build, and one docu
   assert.equal(result.summary.people, 4);
   assert.deepEqual(plan.docs.map((d) => d.path), ['people/fdic-99999.json']);
   await assert.rejects(() => run(loads.filter((p) => !p.startsWith('sweeps/'))), /was not loaded/);
-  assert.deepEqual(peopleLoads('show', KEY), ['people/fdic-99999.json']);
+  assert.deepEqual(peopleLoads('show', KEY), ['people/fdic-99999.json', 'suppression.json'], 'the directory and the suppression list: a person suppressed after a build is hidden on read');
   assert.throws(() => peopleLoads('nothing', KEY), /Unknown people action/);
 });
 
@@ -359,9 +334,8 @@ test('the seat table has one row per seat, holders with state and sources, "nobo
   assert.match(text, /Chief financial officer: nobody found yet/);
   assert.match(text, /Jordan Sample, Chief Credit Officer {2}\[corroborated, on an account\]/);
   assert.match(text, /The bank's own site: acmebank.test, page dated 2026-10-01, read 2026-11-20/);
-  assert.doesNotMatch(text, /leads credit administration/, 'no quote without --quotes');
-  assert.match(renderPeople(t, { quotes: true }), /"Jordan Sample, Chief Credit Officer, Acme Community Bank, leads credit administration\."/);
-  assert.match(text, /Unplaced \(the title matches no seat\)\n {2}Pat Example, Vice President/);
+  assert.doesNotMatch(text, /leads credit administration|"/, 'no quote is stored, so none is shown');
+  assert.match(text, /Not placed in a seat \(the title equals none of the forms listed for a seat\)\n {2}Pat Example, Vice President/);
   assert.match(text, /Candidates \(seen only on pages that do not make them the holder of a seat; not offered a LinkedIn search\)\n {2}Seat by title: President or chief executive \(small bank\)\n {2}Robin Lee, Chief Executive Officer {2}\[candidate\]/);
   // No directory yet: every seat says nobody found yet, and the page says how to build one.
   const none = seatTable({ dir: makeDir(), institutionKey: KEY, rules: R, today: '2026-12-09' });
@@ -422,7 +396,8 @@ test('no code path requests a page: the module has no network call, and building
 
 test('personKey is the guard\'s own hash and differs by bank', () => {
   assert.equal(personKey('Jordan Sample', KEY), personHashes('Jordan Sample', [KEY])[0]);
-  assert.equal(personKey('Dr. Jordan A. Sample, Jr.', KEY), personKey('jordan sample', KEY), 'honorifics, initials and suffixes do not make another person');
+  assert.equal(personKey('Dr. Jordan A. Sample, MBA', KEY), personKey('jordan sample', KEY), 'honorifics, initials and trailing credentials do not make another person');
+  assert.notEqual(personKey('Jordan Sample Jr.', KEY), personKey('Jordan Sample', KEY), 'a generational suffix does');
   assert.notEqual(personKey('Jordan Sample', KEY), personKey('Jordan Sample', OTHER));
   assert.equal(personKey('', KEY), null);
 });

@@ -7,7 +7,7 @@ import { put } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { personHashes, personHashesStored } from '../src/guard.mjs';
 import { forgetPerson } from '../src/forget.mjs';
-import { buildPeople, rejectPerson, personKey, personKeys, sameKeys } from '../src/people.mjs';
+import { buildPeople, rejectPerson, personKey, personKeys, sameKeys, strictForm } from '../src/people.mjs';
 import { KEY, NOW, BANK, rules, world, finding, person } from './people-kit.mjs';
 
 const R = rules();
@@ -30,7 +30,7 @@ test('the stored key is the newest-form hash; the check keys hold every form', (
 });
 
 test('one person: accents, case, initials, honorifics and "Last, First" merge into one record; different people stay different', () => {
-  const same = ['Jordán Sámple', 'Sample, Jordan', 'JORDAN SAMPLE', 'Jordan A. Sample', 'Dr. Jordan Sample Jr.'];
+  const same = ['Jordán Sámple', 'Sample, Jordan', 'JORDAN SAMPLE', 'Jordan A. Sample', 'Dr. Jordan A. Sample, MBA'];
   const d = build(worldOf(...same)).doc;
   assert.equal(d.people.length, 1, names(d).join());
   assert.equal(d.people[0].sources.length, 5);
@@ -112,4 +112,40 @@ test('a reversed "Sample, Jordan" is not written when the account that holds Jor
 test('an account is linked to a person under any written form of the name', () => {
   const d = build(worldOf('Sample, Jordan')).doc;
   assert.equal(d.people[0].accountId, 'acme-bank');
+});
+
+const withTitles = (rows) => {
+  const dir = world({ research: false, sweep: false });
+  put(dir, 'research/acme-bank.json', { account: 'acme-bank', date: '2026-11-20', mode: 'person', dropped: [], run: {}, findings: rows.map(([n, t], i) => finding(`S${i}`, {
+    source_url: `https://acmebank.test/team/s${i}`, quote: `${n}, ${t}`, entities: [person(n, t)] })) });
+  return dir;
+};
+test('an apostrophe surname and a generational suffix make another record, each with its own title; honorifics and credentials do not', () => {
+  for (const [a, b] of [["Jordan O'Sample", "Jordan D'Sample"], ['Jordan Sample II', 'Jordan Sample Jr.'], ["Jordan O'Sample", 'Jordan Sample'], ['Jordan Sample III', 'Jordan Sample']]) {
+    const d = build(withTitles([[a, 'Chief Credit Officer'], [b, 'Chief Lending Officer']])).doc;
+    assert.equal(d.people.length, 2, `${a} and ${b}`);
+    assert.deepEqual(d.people.map((p) => p.title).sort(), ['Chief Credit Officer', 'Chief Lending Officer'], 'both titles kept');
+    assert.ok(d.people.every((p) => !p.disagree));
+  }
+  assert.equal(build(withTitles([['Mr. Jordan Sample', 'Chief Credit Officer'], ['Jordan Sample, MBA', 'Chief Credit Officer'], ['Sample, Jordan', 'Chief Credit Officer']])).doc.people.length, 1);
+  assert.equal(personKey("Jordan O'Sample", KEY), personKey('Jordan O\u2019Sample', KEY), 'a curly apostrophe is the same name');
+  assert.equal(strictForm("Jordan O'Sample"), 'jordan osample');
+  assert.equal(strictForm('Jordan Sample Jr.'), 'jordan sample genjr');
+  assert.equal(strictForm('Sample, Jordan'), 'jordan sample');
+});
+
+test('rejecting or forgetting a name removes every written form the guard treats as that name, on purpose: "Jordan Sample II" takes "Jordan Sample Jr." with it', () => {
+  const dir = withTitles([['Jordan Sample II', 'Chief Credit Officer'], ['Jordan Sample Jr.', 'Chief Lending Officer'], ["Jordan O'Sample", 'Treasurer'], ['Kim Example', 'President']]);
+  const d = build(dir).doc;
+  assert.equal(d.people.length, 4);
+  const two = d.people.find((p) => p.name === 'Jordan Sample II');
+  rejectPerson({ dir, institutionKey: KEY, key: two.key, by: 'Robin Example' });
+  const after = readJson(join(dir, 'people/fdic-99999.json'));
+  assert.deepEqual(after.people.map((p) => p.name).sort(), ['Kim Example'], 'the guard reads II, Jr. and O\'Sample as the same name, so all three go');
+  assert.deepEqual(after.rejected, [personHashesStored('Jordan Sample', [KEY])[0]]);
+  assert.deepEqual(build(dir).doc.people.map((p) => p.name), ['Kim Example'], 'and none comes back');
+  const dir2 = withTitles([['Jordan Sample II', 'Chief Credit Officer'], ['Jordan Sample Jr.', 'Chief Lending Officer'], ['Kim Example', 'President']]);
+  build(dir2);
+  forgetPerson({ dir: dir2, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: BANK, name: 'Jordan Sample II', rules: R, now: NOW });
+  assert.deepEqual(readJson(join(dir2, 'people/fdic-99999.json')).people.map((p) => p.name), ['Kim Example']);
 });

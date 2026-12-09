@@ -106,7 +106,8 @@ export async function peopleDetail(client, key) {
     const [pe, rules] = await Promise.all([engine('src/people.mjs'), loadRules()]);
     const loads = pe.peopleLoads('show', key);
     const snap = await client.load(loads);
-    return pe.seatTableFrom({ doc: snap.docs[loads[0]] ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10) });
+    // The suppression list is read with the directory: a person suppressed after a build is hidden here, and counted, never named.
+    return pe.seatTableFrom({ doc: snap.docs[loads[0]] ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10), suppression: snap.docs['suppression.json']?.entries ?? [] });
   } catch { return null; }
 }
 

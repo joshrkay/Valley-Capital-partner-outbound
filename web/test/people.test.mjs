@@ -9,6 +9,7 @@ import { fakePostgrest } from '../../test/postgrest-fake.mjs';
 import { platformClient } from '../../src/platform/client.mjs';
 import { snapshotFromDir } from '../../src/uow.mjs';
 import { buildPeople, seatTableFrom, linkedInSearchUrl } from '../../src/people.mjs';
+import { personHashesStored } from '../../src/guard.mjs';
 import { world, rules, KEY, NOW, BANK } from '../../test/people-kit.mjs';
 import * as ops from '../lib/ops.mjs';
 import { peopleCard, holderView, sourceLine, safeHref, linkedInLink, LINKEDIN_LABEL, NOBODY, PEOPLE_CONTEXT, NOT_BUILT } from '../lib/people-view.mjs';
@@ -59,6 +60,7 @@ test('a person with no title is said to have none, a stale person says so, and a
   const { doc } = builtTable();
   const robin = doc.people.find((p) => p.name === 'Robin Lee');
   robin.title = '';
+  robin.sources.forEach((x) => { x.title = ''; });
   const t = seatTableFrom({ doc, rules: R, today: '2027-06-01', institutionKey: KEY });
   const h = holderView([...t.seats.flatMap((s) => s.holders), ...t.unplaced, ...t.candidates].find((x) => x.name === 'Robin Lee'));
   assert.equal(h.title, 'No title given');
@@ -112,16 +114,15 @@ test('with no directory built, every seat says nobody found yet and the card say
 test('a record whose pages disagree says so and shows each title with its page date; refused pages are counted for a principal', () => {
   const { doc } = builtTable();
   const pat = doc.people.find((p) => p.name === 'Pat Example');
-  pat.disagree = true;
-  pat.sources.push({ ...pat.sources[0], url: 'https://acmebank.test/other', title: 'Teller', seat: null, pageDate: '2025-02-01' });
-  doc.refusedHosts = [{ host: 'news.example', reason: 'notListed', count: 2 }];
+  pat.sources.push({ ...pat.sources[0], url: 'https://acmebank.test/other', title: 'Treasurer', pageDate: '2025-02-01' });
+  doc.refused = { unlisted: 2, signin: 1 };
   const c = peopleCard(seatTableFrom({ doc, rules: R, today: TODAY, institutionKey: KEY }));
   const h = c.unplaced.find((x) => x.name === 'Pat Example');
   assert.deepEqual(h.badges.map((b) => b.label), ['Sourced', 'Roles disagree']);
   assert.equal(h.disagreeNote, 'Two roles on file; this may be two people.');
-  assert.deepEqual(h.titles, ['Vice President (page dated 2026-10-01, acmebank.test)', 'Teller (page dated 2025-02-01, acmebank.test)']);
-  assert.match(c.refusedLine, /^2 pages were refused at the last build because their hosts are not on a list\. Run: outbound people show --bank fdic:99999$/);
-  assert.equal(peopleCard(seatTableFrom({ doc: { ...doc, refusedHosts: [] }, rules: R, today: TODAY })).refusedLine, '');
+  assert.deepEqual(h.titles, ['Vice President (page dated 2026-10-01, acmebank.test)', 'Treasurer (page dated 2025-02-01, acmebank.test)']);
+  assert.equal(c.refusedLine, 'Refused at the last build (counts only): 2 press or event pages on hosts nobody listed; 1 sign-in or private pages.');
+  assert.equal(peopleCard(seatTableFrom({ doc: { ...doc, refused: {} }, rules: R, today: TODAY })).refusedLine, '');
 });
 
 // ---- The page's data path ------------------------------------------------------------------------------------------------------------------
@@ -155,7 +156,7 @@ test('the bank page reads that bank\'s directory as the signed-in principal, and
   const asked = [];
   const spy = { ...client, load: async (paths, ...rest) => { asked.push(paths); return client.load(paths, ...rest); } };
   const t = await ops.peopleDetail(spy, KEY);
-  assert.deepEqual(asked, [['people/fdic-99999.json']], 'one document, not the folder');
+  assert.deepEqual(asked, [['people/fdic-99999.json', 'suppression.json']], 'the one document and the suppression list, not the folder');
   assert.equal(t.built, true);
 });
 
@@ -167,6 +168,18 @@ test('a bank with no directory gets a table of empty seats; a key that is not a 
   assert.equal(await ops.peopleDetail(client, 'not-a-bank'), null);
   const broken = { ...client, load: async () => { throw new Error('the database is down'); } };
   assert.equal(await ops.peopleDetail(broken, KEY), null);
+});
+
+test('a person suppressed after the build is hidden on the bank page, counted and never named; the card shows no quote and counts by reason', async () => {
+  const { client, fake } = await pageWorld();
+  const shown = (t) => [...t.seats.flatMap((x) => x.holders), ...t.unplaced, ...t.candidates].map((h) => h.name);
+  assert.ok(shown(await ops.peopleDetail(client, KEY)).includes('Sam Example'));
+  fake.docs.set('suppression.json', { path: 'suppression.json', kind: 'json', body: { entries: [{ type: 'person', hashes: personHashesStored('Sam Example', [BANK, KEY]), reason: 'deletion_request' }] }, text: null, version: 1 });
+  const t = await ops.peopleDetail(client, KEY);
+  assert.ok(!shown(t).includes('Sam Example'));
+  const c = peopleCard(t);
+  assert.equal(c.hiddenLine, '1 person or page hidden: on the suppression list.');
+  assert.doesNotMatch(JSON.stringify(c), /Sam Example|"quote"/);
 });
 
 // ---- The card's source ---------------------------------------------------------------------------------------------------------------------

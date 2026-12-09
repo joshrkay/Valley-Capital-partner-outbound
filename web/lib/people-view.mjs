@@ -19,6 +19,8 @@ const BADGE_HELP = Object.freeze({
   disagree: 'The pages name different roles. This may be two people with one name.',
   stale: 'Not seen again recently. Check the page before relying on it.',
 });
+const REFUSED_WORDS = Object.freeze({ unlisted: 'press or event pages on hosts nobody listed', filerNotConfirmed: 'filings under filers nobody confirmed', signin: 'sign-in or private pages', blockedHost: 'pages on blocked sites', blockedInPath: 'addresses that name a blocked site', embedded: 'addresses that wrap another address',
+  personal: 'titles with personal details', title: 'titles that are not job titles', departed: 'titles of people who have left', notThisBank: 'findings that name another firm', suppressed: 'suppressed people', rejected: 'rejected people' });
 const KIND_WORDS = Object.freeze({ own_site: 'the bank\'s own site', filing: 'a filing', regulator: 'a regulator\'s page', press: 'a press article or another page', event: 'an event page' });
 
 // A page address worth linking: https or http only, so a stored value can never become a script or a data link.
@@ -64,17 +66,18 @@ export function peopleCard(table) {
   if (!table || !Array.isArray(table.seats)) return null;
   const rows = table.seats.map((s) => ({ id: s.id, label: s.label, empty: !s.holders.length, nobody: NOBODY, holders: s.holders.map(holderView) }));
   const found = rows.reduce((n, r) => n + r.holders.length, 0) + (table.unplaced ?? []).length + (table.candidates ?? []).length;
-  const refused = (table.refusedHosts ?? []).reduce((n, r) => n + (Number(r.count) || 0), 0);
+  const refused = Object.entries(table.refused ?? {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([reason, n]) => `${n} ${REFUSED_WORDS[reason] ?? reason}`);
   return {
     title: 'People at this bank',
     built: !!table.built,
     context: PEOPLE_CONTEXT,
     rows,
     unplaced: (table.unplaced ?? []).map(holderView),
-    unplacedNote: 'Seen at this bank, but the title matches none of the seats above.',
+    unplacedNote: 'Seen at this bank, but the title equals none of the forms listed for a seat.',
     candidates: (table.candidates ?? []).map(holderView),
     candidatesNote: 'Seen only on a press or event page, so not shown as the person in a seat. Read the page before relying on the name.',
-    refusedLine: refused ? `${refused} page${refused === 1 ? ' was' : 's were'} refused at the last build because ${refused === 1 ? 'its host is' : 'their hosts are'} not on a list. Run: outbound people show --bank ${table.institutionKey ?? ''}` : '',
+    refusedLine: refused.length ? `Refused at the last build (counts only): ${refused.join('; ')}.` : '',
+    hiddenLine: table.hidden ? `${table.hidden} person${table.hidden === 1 ? '' : 's'} or page${table.hidden === 1 ? '' : 's'} hidden: on the suppression list.` : '',
     count: found,
     legend: Object.keys(BADGE_WORDS).map((id) => ({ id, label: BADGE_WORDS[id], help: BADGE_HELP[id] })),
     builtLine: table.built ? `Directory built ${longDate(String(table.builtAt ?? '').slice(0, 10)) || 'on an unknown date'}.` : `${NOT_BUILT} ${table.institutionKey ?? 'fdic:12345'}`,

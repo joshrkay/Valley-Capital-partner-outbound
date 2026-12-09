@@ -55,7 +55,7 @@ test('LOADS: people/ is in no model-facing list, and in no list but the director
     for (const p of PATHS) assert.ok(!list.some((x) => covers(x, p)), `${name} covers ${p}`);
   }
   assert.ok(!LOADS.draft.some((p) => p === '' || 'people/'.startsWith(p) || p.startsWith('people')), `LOADS.draft: ${LOADS.draft.join(', ')}`);
-  assert.deepEqual(LOADS.peopleShow, ['people/']);
+  assert.deepEqual(LOADS.peopleShow, ['people/', 'suppression.json'], 'the directory and the suppression list, nothing else');
 });
 
 test('the test can fail: with "people" added to any model-facing list, the engine\'s covers reads it as the folder and the check above would fail', () => {
@@ -76,7 +76,7 @@ test('building the directory loads one bank\'s sweep and briefs and no loans, SB
   const lists = { static: LOADS.peopleBuild, narrowed: peopleLoads('build', KEY, ['acme-bank']), whole: peopleLoads('build', KEY), show: peopleLoads('show', KEY), staticShow: LOADS.peopleShow };
   for (const [name, list] of Object.entries(lists)) for (const p of FORBIDDEN) assert.ok(!list.some((x) => covers(x, p)), `${name} covers ${p}`);
   assert.deepEqual(peopleLoads('build', KEY, ['acme-bank']), ['accounts/acme-bank.json', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'candidates/aliases.json', 'research/acme-bank.json', 'sweeps/fdic-99999.json', 'people/fdic-99999.json']);
-  assert.deepEqual(peopleLoads('show', KEY), ['people/fdic-99999.json']);
+  assert.deepEqual(peopleLoads('show', KEY), ['people/fdic-99999.json', 'suppression.json']);
   const narrowed = peopleLoads('build', KEY, ['acme-bank']);
   for (const p of ['accounts/other-bank.json', 'research/other-bank.json', 'sweeps/fdic-11111.json', 'people/fdic-11111.json']) assert.ok(!narrowed.some((x) => covers(x, p)), `a build for one bank covers ${p}`);
   // What could not be narrowed, said in a test so a change shows: the bank list, the filers and the aliases are one document each for every bank; without
