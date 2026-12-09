@@ -37,7 +37,8 @@
 //      normalised name narrowed by state and city; nothing fuzzy), a file per matched bank, and the review list.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { readJson, writeJson, listFiles, appendJsonl, safeId } from './store.mjs';
+import { existsSync } from 'node:fs';
+import { readJson, readJsonl, writeJson, listFiles, appendJsonl, safeId } from './store.mjs';
 import { paperFileId } from './paper.mjs';
 import { fdicPaths, parseCsv } from './sources/fdic.mjs';
 import { loadAliases } from './candidates.mjs';
@@ -107,9 +108,25 @@ export function validateSba504Config(c) {
   posInt(c.maxBytes, 'maxBytes', 2_000_000_000);
   posInt(c.timeoutMs, 'timeoutMs', 3_600_000);
   posInt(c.maxSearchLoans, 'maxSearchLoans', 100000);
+  posInt(c.maxMalformedRows, 'maxMalformedRows', 1_000_000);
+  if (!Number.isInteger(c.catalogueMaxBytes) || c.catalogueMaxBytes < 1000 || c.catalogueMaxBytes > 100_000_000) errors.push('sba504.catalogueMaxBytes must be a whole number from 1000 to 100000000');
+  if (!Array.isArray(c.requiredFiles) || !c.requiredFiles.length || c.requiredFiles.some((x) => !FILE_STEM.test(String(x))) || new Set(c.requiredFiles.map((x) => String(x).toLowerCase())).size !== c.requiredFiles.length) errors.push('sba504.requiredFiles must list, once each, the file name stems a complete read needs (letters, digits, underscores, dots and hyphens, without the as-of part or .csv)');
   errors.push(...validateBaseConfig(c));
   return errors;
 }
+
+// ---- The files a complete read needs ---------------------------------------------------------------------------------------------------
+// config.json sba504.requiredFiles names them by stem: the file's name without ".csv" and without its as-of part ("..._asof_260930"). The SBA
+// has split the 504 data in two files by fiscal year; a read that has only one of them would mark every stored loan of the other as no longer
+// listed, so a catalogue or a cache that lacks one is refused, never read.
+export const FILE_STEM = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$/;
+export const fileStem = (name) => String(name ?? '').replace(/\.csv$/i, '').replace(/[_-]?as[_-]?of[_-]?\d{6,8}.*$/i, '').toLowerCase();
+// The stems the rule names that none of `names` has. Empty when the set is complete.
+export const missingFileStems = (names, config) => {
+  const have = new Set((names ?? []).map(fileStem));
+  return (config?.requiredFiles ?? []).filter((x) => !have.has(String(x).toLowerCase()));
+};
+export const missingFilesSentence = (missing, where) => `${where} lacks the SBA 504 file${missing.length === 1 ? '' : 's'} named ${missing.map((x) => `"${x}"`).join(' and ')} (config.json sba504.requiredFiles). Reading the others alone would mark every loan of the missing file as no longer listed, so nothing was read or written.`;
 
 // The base's settings (config.json sba504.base): which status groups it keeps, how recent a paid or charged-off loan must be, and the most
 // loans one metro's document may hold.
@@ -166,13 +183,21 @@ export function decodeFile(bytes) {
 // Spaces of every kind (no-break, zero-width, the left-to-right mark the file carries in a few names) become one space; the ends are cut.
 export const tidy = (v) => String(v ?? '').replace(/[\s ​-‏‪-‮﻿]+/g, ' ').trim();
 
-// The file's text as { header, at: { name: index }, missing: [...], unknown: [...], rows: [[cell...]] }. `missing` lists a required column the header lacks.
+// The file's text as { header, at: { name: index }, missing: [...], unknown: [...], rows: [[cell...]], malformed }. `missing` lists a required
+// column the header lacks. A row whose number of cells differs from the header's cannot be read by column (a cell may be missing or extra, and
+// every cell after it is the wrong field), so it is left out of `rows` and counted in `malformed`; a run says how many, and fails above the rule
+// file's maxMalformedRows.
 export function readTable(text) {
-  const [header = [], ...rows] = parseCsv(text);
+  const [header = [], ...all] = parseCsv(text);
   const names = header.map(tidy);
   const at = Object.fromEntries(names.map((n, i) => [n, i]));
-  return { header: names, at, missing: REQUIRED_COLUMNS.filter((c) => at[c] === undefined), unknown: names.filter((n) => !COLUMNS.includes(n)), rows };
+  const rows = all.filter((r) => r.length === header.length);
+  return { header: names, at, missing: REQUIRED_COLUMNS.filter((c) => at[c] === undefined), unknown: names.filter((n) => !COLUMNS.includes(n)), rows, malformed: all.length - rows.length };
 }
+// The malformed rows of a read, as a plain sentence for the run's notes, and whether they are more than the rule file allows.
+export const malformedNote = (name, n) => `${name}: ${n} row${n === 1 ? ' has' : 's have'} a number of cells that differs from the header's and ${n === 1 ? 'was' : 'were'} not read.`;
+export const tooMalformed = (total, config) => total > (config?.maxMalformedRows ?? 0);
+export const malformedFailure = (total, config) => `${total} rows have a number of cells that differs from the header's, more than config.json sba504.maxMalformedRows (${config?.maxMalformedRows ?? 0}). The file may be damaged or its format changed; nothing was written.`;
 
 const money = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]/g, '')); return String(v ?? '').trim() !== '' && Number.isFinite(n) ? n : null; };
 const wholeNumber = (v) => { const n = money(v); return n === null ? null : Math.round(n); };
@@ -195,6 +220,15 @@ export function loanKey(c) {
   return [upper(tidy(c.Program || '504')), tidy(c.ApprovalDate).slice(0, 10), amount(c.GrossApproval), amount(c.ThirdPartyDollars), alnum(c.BorrName), alnum(c.BorrStreet), alnum(c.BorrZip).slice(0, 5)].join('|');
 }
 export const loanId = (c) => `sba504:${createHash('sha256').update(loanKey(c)).digest('hex').slice(0, 20)}`;
+// The ids of a read, in order. Rows that share every id field are told apart by their place among the SBA's rows (the id then ends in ~2, ~3), so
+// the ordinal must count EVERY 504 row of the files, kept by the filters or not, in one fixed order (the files in a fixed order, the rows in file
+// order). The standing view, an ad hoc search and the base each make one of these and feed it every row, so one row has one id in all three, and in
+// every quarter. Returns { id, n } (n is 1 for the first row with that key). The limit that remains: if the SBA reorders otherwise identical rows,
+// their histories swap.
+export function idAssigner() {
+  const seen = new Map();
+  return (c) => { const root = loanId(c); const n = (seen.get(root) ?? 0) + 1; seen.set(root, n); return { id: n === 1 ? root : `${root}~${n}`, n }; };
+}
 
 // ---- The record --------------------------------------------------------------------------------------------------------------------
 // The fields that make a loan's content (hashed, so a re-read of an unchanged loan is a no-op), with where each comes from.
@@ -245,7 +279,8 @@ export function buildRecord(c, { sector, metro, id }) {
 //   state          two-letter states, anywhere in the country, e.g. CO,AZ (not together with metro)
 //   county         county names, with exactly one state, e.g. state CO and county Clear Creek (not together with metro)
 //   min, max       the bank's first mortgage (ThirdPartyDollars), in dollars
-//   status         active (the rule file's EXEMPT and COMMIT), paid-in-full, charged-off, cancelled (cancelled and not funded), or all
+//   status         active (the rule file's EXEMPT and COMMIT), paid-in-full, charged-off, cancelled (cancelled and not funded), closed (the
+//                  dictionary's CLOSED, no longer in use), or all
 //   approvedFrom   approval date range: a year (2015) or a date (2015-06-30)
 //   approvedTo
 //   chargedOffFrom charge-off date range: only with a status that includes charged-off, or all
@@ -381,33 +416,28 @@ const recordView = (r) => ({ state: upper(tidy(r.projectState)), county: r.proje
   approved: r.approvalDate ?? null, off: r.chargeOffDate ?? null, brand: r.franchise?.name ?? '', lender: { name: r.lender?.name ?? '', city: r.lender?.city ?? '', state: r.lender?.state ?? '' } });
 
 export function createSearch(filters, rules, { matchOf = null, stored = null } = {}) {
-  const old = stored && !(stored instanceof Set) ? stored : {};
-  const known = stored instanceof Set ? stored : new Set(Object.keys(old));
+  const known = stored instanceof Set ? stored : new Set(Object.keys(stored ?? {}));
   const stages = emptyStages();
-  const extra = { programOther: 0, followed: 0, duplicateIds: 0, kept: 0 };
-  const seen = new Map(), records = [];
+  const extra = { programOther: 0, followed: 0, duplicateIds: 0, duplicateRows: 0, kept: 0 };
+  const nextId = idAssigner(), records = [];
   const fileSectors = rules.allSectors;
   function addTable(table) {
     for (const cells of table.rows) {
       const c = rowObject(cells, table.at);
       const program = upper(tidy(c.Program));
       if (program && program !== '504') { extra.programOther++; continue; }
+      // Every 504 row gets its id, kept or not, so the ordinal of a duplicate does not depend on the filters or on what is stored.
+      const { id, n } = nextId(c);
+      if (n > 1) extra.duplicateRows++;
       const metro = metroOfProject(c.ProjectState, c.ProjectCounty, rules);
       const ok = passesStages(filters, rowView(c, metro), stages, matchOf);
-      const naics = tidy(c.NaicsCode);
-      // The id is worked out for a row that passed, and for every row once loans are stored (a stored loan is followed wherever the file now puts it).
-      if (!ok && !known.size) continue;
-      const base = loanId(c);
-      const n = (seen.get(base) ?? 0) + 1;
-      const id = n === 1 ? base : `${base}~${n}`;
-      const follow = known.has(id);
-      if (!ok && !follow) continue;
-      seen.set(base, n);
+      // A stored loan is followed wherever the file now puts it, so a loan paid off since last quarter is read and its change recorded.
+      if (!ok && !known.has(id)) continue;
       if (n > 1) extra.duplicateIds++;
       extra.kept++;
       if (!ok) extra.followed++;
-      const was = old[id];
-      records.push(buildRecord(c, { sector: sectorOf(naics, fileSectors) ?? was?.sector ?? null, metro: metro ?? was?.metro ?? null, id }));
+      // Sector and metro are the current row's, never the stored loan's: a corrected NAICS code or county shows as it now is.
+      records.push(buildRecord(c, { sector: sectorOf(tidy(c.NaicsCode), fileSectors), metro, id }));
     }
   }
   return { addTable, finish: () => ({ loans: records, counts: { ...stages, ...extra, matched: stages.lender } }) };
@@ -493,7 +523,7 @@ export function searchTables(tables, input, { rules, institutions = {}, aliases 
 // WHAT IT KEEPS (config.json sba504.base): the active loans, and the paid-in-full and charged-off loans whose paid or charge-off date is
 // within closedWithinYears of the file's as-of date. Cancelled and not-funded loans are not kept, nor is anything older. A search that asks
 // for what the base does not hold is not answered as if it did: see baseNeeds, baseStatusCover and searchBase.
-export const BASE_NOTE = 'The stored data holds every 504 loan in the six metros that is active, and the loans paid in full or charged off within the last few years. It does not hold cancelled or unfunded loans, older closed loans, or anything outside the six metros.';
+export const BASE_NOTE = 'The stored data holds every 504 loan in the six metros that is active, and the loans paid in full or charged off within the last few years. It does not hold cancelled, unfunded or closed loans, older paid or charged-off loans, or anything outside the six metros.';
 export const closedSince = (asOf, years) => `${Number(String(asOf).slice(0, 4)) - years}${String(asOf).slice(4)}`;
 const CLOSED_COLUMN = { 'paid-in-full': 'PaidInFullDate', 'charged-off': 'ChargeOffDate' };
 
@@ -503,12 +533,13 @@ export function createBase(rules, { asOf }) {
   const groupOf = (status) => (rules.active.has(status) ? 'active' : [...rules.statusGroups].find(([g, set]) => g !== 'active' && set.has(status))?.[0] ?? null);
   const byMetro = new Map(rules.metroList.map((m) => [m.cbsa, []]));
   const counts = { inMetros: 0, kept: 0, byGroup: {}, notKept: 0, undated: 0, tooOld: 0, duplicateIds: 0 };
-  const seen = new Map();
+  const nextId = idAssigner();
   function addTable(table) {
     for (const cells of table.rows) {
       const c = rowObject(cells, table.at);
       const program = upper(tidy(c.Program));
       if (program && program !== '504') continue;
+      const { id, n } = nextId(c);   // every 504 row advances the ordinal, in or out of the metros, kept or not (idAssigner)
       const metro = metroOfProject(c.ProjectState, c.ProjectCounty, rules);
       if (!metro) continue;
       counts.inMetros++;
@@ -519,11 +550,8 @@ export function createBase(rules, { asOf }) {
         if (!d) { counts.undated++; continue; }
         if (d < since) { counts.tooOld++; continue; }
       }
-      const root = loanId(c);
-      const n = (seen.get(root) ?? 0) + 1;
-      seen.set(root, n);
       if (n > 1) counts.duplicateIds++;
-      byMetro.get(metro.cbsa).push(buildRecord(c, { sector: sectorOf(tidy(c.NaicsCode), rules.allSectors), metro, id: n === 1 ? root : `${root}~${n}` }));
+      byMetro.get(metro.cbsa).push(buildRecord(c, { sector: sectorOf(tidy(c.NaicsCode), rules.allSectors), metro, id }));
       counts.kept++; counts.byGroup[group] = (counts.byGroup[group] ?? 0) + 1;
     }
   }
@@ -588,7 +616,7 @@ export function baseStatusCover(filters, keep) {
   const since = keep.closedSince;
   const names = filters.statusNames;
   const inWindow = (name) => (filters.from && filters.from >= since) || (name === 'charged-off' && filters.cFrom && filters.cFrom >= since);
-  if (names.includes('all')) return { outside, limits: [`Cancelled and unfunded loans, and loans paid in full or charged off before ${since}, are not in the stored data.`], complete: false };
+  if (names.includes('all')) return { outside, limits: [`Cancelled and unfunded loans, closed loans, and loans paid in full or charged off before ${since}, are not in the stored data.`], complete: false };
   for (const n of names) {
     if (!groups.has(n)) outside.push({ kind: 'status', what: n, text: `Loans with the status "${n}" are not kept in the stored data` });
     else if (n !== 'active' && !inWindow(n)) limits.push(`Only loans ${n === 'paid-in-full' ? 'paid in full' : 'charged off'} since ${since} are stored; older ones are in the SBA's full file.`);
@@ -622,7 +650,7 @@ export function searchBase({ docs = {}, input = {}, rules, institutions = {}, al
   const matchOf = (lender, state) => match(lender, state);
   const stages = emptyStages();
   const loans = [];
-  for (const doc of have) for (const r of baseRecords(doc)) if (passesStages(filters, recordView(r), stages, matchOf)) loans.push(r);
+  for (const doc of have) for (const r of baseRecords(doc)) if (passesStages(filters, recordView(r), stages, matchOf)) loans.push({ ...r, sector: sectorOf(r.naics?.code, rules.allSectors) });   // the sector by the rule file as it is now
   loans.sort(largestFirst);   // the order the standing view lists, so its sums add up in the same order too
   const sum = summarizeLoans(loans, { match, institutions });
   return { status: 'ok', asOf, filters, loans, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts: { ...stages, matched: stages.lender, kept: loans.length }, totals: sum.totals,
@@ -633,7 +661,7 @@ export function searchBase({ docs = {}, input = {}, rules, institutions = {}, al
 export function standingView({ loans = {}, state = {}, rules, institutions = {}, aliases = {} }) {
   const filters = resolveFilters({}, rules);
   const asOf = state?.asOf ?? null;
-  const live = Object.values(loans ?? {}).filter((l) => countsAsActive(l, rules, asOf)).map(withheldLender).sort(largestFirst);
+  const live = standingLoans(loans, rules, asOf).sort(largestFirst);
   const match = lenderMatcher({ institutions, aliases });
   const sum = summarizeLoans(live, { match, institutions });
   return { status: 'ok', standing: true, asOf, filters, loans: live, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts: { kept: live.length, lender: live.length, matched: sum.totals.matched }, totals: sum.totals,
@@ -681,15 +709,19 @@ export function diffLoans(store = {}, incoming = [], { asOf, previousAsOf = null
   return { next, added, changed, unchanged, statusChanges, unlisted, newlyUnlisted, restamped, baseline, at };
 }
 
-// Writes the loans after a diff, only when something was added, changed or re-stamped, and appends the change log (sba504/changes.jsonl):
-// one line for a new loan (its id), one for each changed field (the field's name; its value only for `status`, whose values are the
-// point), one for a loan the file stopped listing. No borrower, no address, no amount. On the first read, one baseline line replaces a
+// Writes the quarter's change after a diff: first the change log (sba504/changes.jsonl), then the loans, only when something was added,
+// changed or re-stamped. The log goes FIRST and each line is appended once per as-of date (a line already in the log for that date, with the
+// same kind, id, field and values, is not written again), so a run that stops between the two writes is repaired by the next one: it finds the
+// loans unwritten, computes the same change and does not repeat a line. (The state, which says which as-of date is stored, is written by the
+// caller after both.) Lines: one for a new loan (its id), one for each changed field (the field's name; its value only for `status`, whose values
+// are the point), one for a loan the file stopped listing. No borrower, no address, no amount. On the first read, one baseline line replaces a
 // line per loan. Returns whether the loans file was written.
 export function writeLoanDiff(dir, diff, { runId, asOf }) {
   const P = sba504Paths(dir);
   const dirty = !!(diff.added.length || diff.changed.length || diff.restamped);
-  if (dirty) writeJson(P.loans, diff.next);
-  const line = (x) => appendJsonl(P.changes, { runId, asOf, at: diff.at, ...x });
+  const lineKey = (x) => `${x.kind}|${x.id ?? ''}|${x.field ?? ''}|${x.old ?? ''}|${x.new ?? ''}`;
+  const have = new Set((existsSync(P.changes) ? readJsonl(P.changes) : []).filter((x) => x.asOf === asOf).map(lineKey));
+  const line = (x) => { if (have.has(lineKey(x))) return; have.add(lineKey(x)); appendJsonl(P.changes, { runId, asOf, at: diff.at, ...x }); };
   if (diff.baseline) { if (diff.added.length) line({ kind: 'baseline', loans: diff.added.length }); }
   else for (const id of diff.added) line({ kind: 'new', id });
   for (const c of diff.changed) for (const field of c.fields) {
@@ -697,12 +729,30 @@ export function writeLoanDiff(dir, diff, { runId, asOf }) {
     line(s ? { kind: 'changed', id: c.id, field, old: s.old, new: s.new } : { kind: 'changed', id: c.id, field, old: CONTEXT_ONLY_VALUE, new: CONTEXT_ONLY_VALUE });
   }
   for (const id of diff.newlyUnlisted) line({ kind: 'unlisted', id });
+  if (dirty) writeJson(P.loans, diff.next);
   return dirty;
 }
 
 // ---- The index (the standing view) ---------------------------------------------------------------------------------------------------
-// The loans that count: active by the rule file's statuses, and listed in the latest file.
-export const countsAsActive = (r, rules, asOf) => rules.active.has(upper(r.status)) && (!asOf || r.lastSeenAsOf === asOf);
+// The loans that count: listed in the latest file AND passing the default filters as they are NOW (resolveFilters({}, rules)): the project's
+// county in a metro, a mapped and included sector by NAICS code, a first mortgage within the buy box's bounds, an active status. Stored loans are
+// followed for the change log whatever they become, but the bank files, loansFor and the web's standing view count and list only these; the
+// place and the sector are worked out again from the stored county and NAICS code by today's rule files, so a size bound raised, a NAICS code or
+// a county corrected by the SBA, or a rule changed, takes a loan out (and the label it carries is the current one, not the one it was stored
+// with). Default filters over the base give the same loans (searchBase), which test/sba504.test.mjs holds.
+// Returns the loan as the standing view shows it (lender withheld when a person; current sector and metro), or null.
+export function standingLoan(r, rules, asOf, filters = resolveFilters({}, rules)) {
+  if (!r || (asOf && r.lastSeenAsOf !== asOf)) return null;
+  const m = metroOfProject(r.projectState, r.projectCounty, rules);
+  const metro = m ? { cbsa: m.cbsa, label: m.label } : { cbsa: null, label: null };
+  if (!passesStages(filters, recordView({ ...r, metro }), emptyStages(), null)) return null;
+  return { ...withheldLender(r), sector: sectorOf(r.naics?.code, rules.allSectors), metro };
+}
+export function standingLoans(stored, rules, asOf) {
+  const filters = resolveFilters({}, rules);
+  return Object.values(stored ?? {}).map((l) => standingLoan(l, rules, asOf, filters)).filter(Boolean);
+}
+export const countsAsActive = (r, rules, asOf) => standingLoan(r, rules, asOf) !== null;
 
 // Matches every stored loan's lender to a bank, then writes each bank's file (counts and dollars, no borrower, no address), the review list
 // of lender names that matched no bank or several, and the index's counts into the state. Reads the stored loans, the FDIC institution list
@@ -718,7 +768,7 @@ export function buildSba504Index({ dir, rules, now = new Date(), runId = null, i
   const match = lenderMatcher({ institutions: inst, aliases: al });
   const baseline = !!state.baselineAsOf && state.baselineAsOf === asOf;
   const listed = (l) => !asOf || l.lastSeenAsOf === asOf;
-  const live = loans.filter((l) => listed(l) && countsAsActive(l, rules, asOf));
+  const live = standingLoans(readSba504Loans(dir), rules, asOf);
   const sum = summarizeLoans(live, { match, institutions: inst });
   // What changed in the latest file, and what has left the list, by bank: counts only.
   const quarter = new Map();
@@ -750,7 +800,7 @@ export function buildSba504Index({ dir, rules, now = new Date(), runId = null, i
   const oldReview = readJson(P.review, null);
   if (!oldReview || sansStamp(oldReview) !== sansStamp(reviewRec)) writeJson(P.review, reviewRec);
   const t = sum.totals;
-  const counts = { loans: loans.length, active: live.length, notActive: loans.filter((l) => listed(l) && !rules.active.has(upper(l.status))).length, unlisted: loans.filter((l) => !listed(l)).length,
+  const counts = { loans: loans.length, active: live.length, activeOutsideFilters: loans.filter((l) => listed(l) && rules.active.has(upper(l.status))).length - live.length, notActive: loans.filter((l) => listed(l) && !rules.active.has(upper(l.status))).length, unlisted: loans.filter((l) => !listed(l)).length,
     firstMortgageDollars: t.firstMortgageDollars, matched: t.matched, matchedDollars: t.matchedDollars, ambiguous: t.ambiguous, unmatched: t.unmatched, setAside: t.setAside,
     banks: sum.perBank.size, lendersMatched: t.lendersMatched, lendersAmbiguous: t.lendersAmbiguous, lendersUnmatched: t.lendersUnmatched, review: sum.review.length, bankFilesWritten };
   writeJson(P.state, { ...readSba504State(dir), index: { builtAt: at, runId, asOf, counts } });
@@ -772,7 +822,7 @@ export function loansFor({ dir, rules, key = null, metro = null, institutions, a
   const match = lenderMatcher({ institutions: inst, aliases: al });
   const asOf = readSba504State(dir).asOf;
   const want = metro ? String(metro).toLowerCase() : null;
-  return Object.values(readSba504Loans(dir)).filter((l) => countsAsActive(l, rules, asOf)).filter((l) => {
+  return standingLoans(readSba504Loans(dir), rules, asOf).filter((l) => {
     if (want && !(String(l.metro?.label ?? '').toLowerCase() === want || l.metro?.cbsa === want)) return false;
     if (key) { const m = match(l.lender, l.projectState); if (!(m.status === 'matched' && m.key === key)) return false; }
     return true;
@@ -841,6 +891,7 @@ export const SEARCH_OPTIONS = Object.freeze(['save', 'principals', 'force', 'off
 export function filtersFromFlags(flags = {}) {
   const out = {};
   for (const [k, v] of Object.entries(flags)) {
+    if (k === 'save' && (typeof v !== 'string' || !v.trim())) bad('--save needs a name: --save NAME (lowercase letters, numbers, hyphens and underscores).');
     if (SEARCH_OPTIONS.includes(k)) continue;
     if (!FLAG_FILTERS[k]) bad(`Unknown option --${String(k).slice(0, 40)}. The filters are: ${Object.keys(FLAG_FILTERS).map((x) => `--${x}`).join(' ')}; the options are: ${SEARCH_OPTIONS.map((x) => `--${x}`).join(' ')}.`);
     if (v === true || v === undefined || v === '') bad(`--${k} needs a value.`);

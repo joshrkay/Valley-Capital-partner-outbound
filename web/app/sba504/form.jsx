@@ -1,9 +1,9 @@
 // The SBA 504 search form: a plain GET form, so the search lives in the URL and can be bookmarked and shared. Every control has a real label
 // and works with the keyboard; an empty box means "not given". Server component, no script.
-import { STATUS_CHOICES, sectorLabel } from '../../lib/sba504-view.mjs';
+import { statusChoices, sectorLabel } from '../../lib/sba504-view.mjs';
 import { Term } from '../ui.jsx';
 
-export default function SearchForm({ values, metros, sectors, error = null }) {
+export default function SearchForm({ values, metros, sectors, statusGroups = undefined, error = null }) {
   return (
     <form className="panel sba-form" method="get" action="/sba504" aria-labelledby="h-sba-form">
       <h2 id="h-sba-form">Change the search</h2>
@@ -43,7 +43,7 @@ export default function SearchForm({ values, metros, sectors, error = null }) {
         </label>
         <label htmlFor="f-status">Status
           <select id="f-status" name="status" className="ctl" defaultValue={values.status}>
-            {STATUS_CHOICES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {statusChoices(statusGroups).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
         <label htmlFor="f-from">Approved from (year)

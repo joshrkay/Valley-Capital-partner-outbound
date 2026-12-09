@@ -12,7 +12,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { account, models, SENDER, makeDir, put } from './kit.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { readJson, writeJson } from '../src/store.mjs';
-import { LOADS, withUnitOfWork, snapshotFromDir, callDeskLoads, LOCAL_ONLY } from '../src/uow.mjs';
+import { LOADS, withUnitOfWork, snapshotFromDir, callDeskLoads, LOCAL_ONLY, covers } from '../src/uow.mjs';   // the engine's own covers: the test must not have a weaker one of its own
 import { loadContext } from '../src/guard.mjs';
 import { runFdic } from '../src/sources/fdic.mjs';
 import { runScoring } from '../src/score.mjs';
@@ -30,7 +30,6 @@ const Q1 = () => { const q = Q1BASE(); const at = (r) => ({ ...r, ThirdPartyLend
 
 const rules = loadRules();
 const NOW = new Date('2026-11-16T12:00:00Z');
-const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix));
 const PATHS = ['sba504/loans.json', 'sba504/banks/fdic-101.json', 'sba504/review.json', 'sba504/state.json', 'sba504/changes.jsonl', 'sba504/searches/denver.json', 'sba504/searches/anything-at-all.json', 'sba504/base/19740.json', 'sba504/base/31080.json', 'cache/sba504/2026-09-30/f.csv'];
 // What only the 504 data holds.
 const LEAKS = ['Zephyrine', 'Quillon', 'Mesa Drive', '4417', '2500000', 'sba504/', 'SBA-OHA', 'Example Development Company', 'Example Inns', 'uploaded_resources'];
@@ -52,6 +51,16 @@ test('LOADS: sba504/ is in no model-facing list, not scoring\'s, not the triage\
   assert.deepEqual(LOADS.sba504, ['sba504/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl']);
   assert.ok(!LOADS.draft.some((p) => p === '' || 'sba504/'.startsWith(p) || p.startsWith('sba504')), `LOADS.draft: ${LOADS.draft.join(', ')}`);
   assert.ok(!PATHS.some((p) => LOADS.sba504.some((x) => covers(x, p) && p.startsWith('cache/'))), 'the cache is in no load list');
+});
+
+test('the engine\'s own covers reads a bare "sba504" (no slash) as the folder, so a model-facing list that gained it is caught', () => {
+  assert.ok(covers('sba504', 'sba504/loans.json'), 'a prefix with no slash covers what is under it');
+  assert.ok(covers('sba504/', 'sba504/loans.json'));
+  assert.ok(!covers('sba5', 'sba504/loans.json'), 'but not a longer name that merely starts with it');
+  for (const [kind, list] of Object.entries(MODEL_FACING())) {
+    const gained = [...list, 'sba504'];
+    assert.ok(PATHS.filter((p) => p.startsWith('sba504/')).every((p) => gained.some((x) => covers(x, p))), `${kind}: with 'sba504' added, every sba504/ path is covered, so the checks above would fail`);
+  }
 });
 
 test('scoring and every model-facing source file name no SBA 504 data, and scoring.json has no signal for it', () => {

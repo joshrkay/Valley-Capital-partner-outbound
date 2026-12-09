@@ -154,7 +154,7 @@ export function contactLoads(kind, id) {
   return LOADS[kind].map((p) => narrow[p] ?? p);
 }
 
-const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix)) || rel.startsWith(`${prefix}/`);
+export const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix)) || rel.startsWith(`${prefix}/`);
 const kindOf = (rel) => (rel.endsWith('.jsonl') ? 'log' : rel.endsWith('.json') ? 'json' : 'text');
 
 // docs: { path: JSON text }, texts: { path: string }, logs: { path: [line objects] }, versions: { path: number } (0 or absent = new).

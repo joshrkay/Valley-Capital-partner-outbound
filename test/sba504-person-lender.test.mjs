@@ -49,7 +49,7 @@ test('a person named as lender is stored as the withheld marker in the loans, a 
 });
 
 test('a stored loan from before the rule is withheld on the way out, and a lender filter that reads as a person is refused everywhere', () => {
-  const old = { id: 'sba504:x', status: 'EXEMPT', lastSeenAsOf: '2026-09-30', lender: { name: PERSON, city: 'Anytown', state: 'CO' }, firstMortgageDollars: 2e6 };
+  const old = { id: 'sba504:x', status: 'EXEMPT', lastSeenAsOf: '2026-09-30', projectState: 'CO', projectCounty: 'DENVER', naics: { code: '721110' }, lender: { name: PERSON, city: 'Anytown', state: 'CO' }, firstMortgageDollars: 2e6 };
   const v = standingView({ loans: { x: old }, state: { asOf: '2026-09-30' }, rules: R, institutions: INSTITUTIONS });
   assert.equal(v.loans[0].lender.name, PERSON_WITHHELD);
   assert.throws(() => resolveFilters({ lender: PERSON }, R), /reads as a person/);

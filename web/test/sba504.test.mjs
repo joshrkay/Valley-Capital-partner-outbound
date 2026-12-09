@@ -15,7 +15,7 @@ import { fakeSba, Q1, Q2, INSTITUTIONS, row } from '../../test/sba504-fake.mjs';
 import * as ops from '../lib/ops.mjs';
 import {
   readQuery, parseDollars, queryOf, plainRefusal, filtersInWords, suggestName, yearsText, bankRows, reviewRows, loanRows, paging, quarterChanges, changeSentences, savedRows, bankBlock, statusWord,
-  spFromString, valuesOfFilters, dollars, titleCase, PAGE_SIZE,
+  spFromString, valuesOfFilters, dollars, titleCase, PAGE_SIZE, statusChoices, STATUS_CHOICES,
 } from '../lib/sba504-view.mjs';
 
 const URL_ = 'https://example-project.supabase.test';
@@ -262,4 +262,12 @@ test('the glossary has the entries the page links to, and the bank page card sho
   const g = readFileSync(join(WEB, 'lib', 'glossary.mjs'), 'utf8');
   assert.match(g, /E\('sba-504'/); assert.match(g, /E\('naics'/);
   assert.match(src('app/candidates/[key]/sba504.jsx'), /if \(!b\) return null;/);
+});
+
+test('the form\'s status choices follow the rule file\'s status groups, and CLOSED is words and a group of its own', async () => {
+  const rules = loadJson('config.json').sba504;
+  assert.deepEqual(statusChoices(Object.keys(rules.statusGroups)).map(([k]) => k), ['active', ...Object.keys(rules.statusGroups), 'all']);
+  assert.deepEqual(STATUS_CHOICES.map(([k]) => k), ['active', 'paid-in-full', 'charged-off', 'cancelled', 'closed', 'all']);
+  assert.deepEqual(statusChoices(['paid-in-full', 'on-hold']).map(([k, v]) => [k, v]), [['active', 'Active'], ['paid-in-full', 'Paid in full'], ['on-hold', 'On hold'], ['all', 'Any status']], 'a group added to the rule file appears with no change here');
+  assert.equal(statusWord('CLOSED'), 'Closed for another reason');
 });

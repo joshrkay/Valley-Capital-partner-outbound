@@ -189,6 +189,31 @@ test('the county-watcher migration adds loans.watch (docs/county-loans.md) and k
   assert.equal(as('authenticated', PAT, `select enqueue_job('loans.send')`).ok, false, 'no county kind that sends');
 });
 
+const NEWEST_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
+test('the sweep migration (20261209120000) adds sweep.run and keeps every earlier kind', { skip }, () => {
+  const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
+  for (const kind of NEWEST_KINDS) assert.ok(constraint.includes(`'${kind}'`), `${kind} is missing from ${constraint}`);
+  const j = must(as('authenticated', PAT, `select enqueue_job('sweep.run')`));
+  assert.match(j, /^\d+$/);
+  must(as('service_role', SERVICE, `update jobs set status = 'done' where id = ${j}`));
+});
+
+test('the SBA 504 migration (20261209130000) adds sources.sba504, with or without parameters, and no kind that sends', { skip }, () => {
+  const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
+  for (const kind of NEWEST_KINDS) assert.ok(constraint.includes(`'${kind}'`), `${kind} is missing from ${constraint}`);
+  assert.equal((constraint.match(/'[a-z0-9.]+'/g) ?? []).length, NEWEST_KINDS.length, 'exactly the newest list of kinds');
+  const plain = must(as('authenticated', PAT, `select enqueue_job('sources.sba504')`));
+  assert.match(plain, /^\d+$/);
+  const searched = must(as('authenticated', PAT, `select enqueue_job('sources.sba504', ${lit(JSON.stringify({ filters: { state: ['UT'] }, name: 'utah' }))}::jsonb)`));
+  assert.match(searched, /^\d+$/);
+  for (const j of [plain, searched]) must(as('service_role', SERVICE, `update jobs set status = 'done' where id = ${j}`));
+  assert.equal(as('authenticated', PAT, `select enqueue_job('sba504.send')`).ok, false, 'no 504 kind that sends');
+  assert.equal(as('authenticated', STRANGER, `select enqueue_job('sources.sba504')`).ok, false, 'only a principal queues it');
+  // The documents table's path rule accepts the paths the job writes, and sba504/changes.jsonl is a log path.
+  const v = must(as('authenticated', PAT, `select flush_uow(${plan([{ path: 'sba504/state.json', kind: 'json', body: { asOf: '2026-09-30' }, baseVersion: 0 }, { path: 'sba504/base/19740.json', kind: 'json', body: { cbsa: '19740' }, baseVersion: 0 }, { path: 'sba504/searches/utah.json', kind: 'json', body: { name: 'utah' }, baseVersion: 0 }], [{ path: 'sba504/changes.jsonl', line: { kind: 'baseline' } }])})`));
+  assert.ok(v.length > 0);
+});
+
 // PRD E7-S3: a deletion request blanks values in a log line that mentions the person. flush_uow takes `redactions` from the seventh
 // migration on, for touches.jsonl and outcomes.jsonl only, and only as a redaction: a value becomes "[removed]", no key is added or
 // dropped, and the keys the guard and the outcomes report rely on (type, accountId, institution, date, id, ref) never change.

@@ -216,7 +216,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
                                                     --sector hospitality | --naics 7211,7225        a rule-file sector, or NAICS prefixes
                                                     --metro denver,"las vegas" | --state CO,AZ | --state CO --county "Clear Creek"
                                                     --min 2000000 --max 8000000                      the bank's first mortgage, dollars
-                                                    --status active|paid-in-full|charged-off|cancelled|all   (several with commas)
+                                                    --status active|paid-in-full|charged-off|cancelled|closed|all   (several with commas)
                                                     --approved-from 2015 --approved-to 2019-06-30   --charged-off-from 2020 --charged-off-to 2022
                                                     --lender fdic:12345 | --lender "Exact Name"     --brand "Exact Brand"
                                                   Prints the per-bank summary; --principals adds the loan list (site fields). --save NAME stores
@@ -415,6 +415,7 @@ async function runVerify(dir, which, rules, flags) {
 
 // The SBA 504 job's parameters from the command line (outbound enqueue sources.sba504 [--force] [filters --save NAME]).
 function sba504Params(flags) {
+  if (flags.save !== undefined && opt(flags, 'save') === undefined) throw new Error('--save needs a name: --save NAME (lowercase letters, numbers, hyphens and underscores).');
   const filters = filtersFromFlags(Object.fromEntries(Object.entries(flags).filter(([k]) => k in FLAG_FILTERS)));
   return jobParams({ ...(flags.force ? { force: true } : {}), ...(Object.keys(filters).length ? { filters, name: flags.save && flags.save !== true ? String(flags.save) : undefined } : {}) });
 }

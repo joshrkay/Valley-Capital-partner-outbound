@@ -44,7 +44,7 @@ test('the catalogue: the 504 files are found by their titles, never by name; as-
     { title: 'FOIA - 504 (FY1991-FY2009) as of September 30, 2026', format: 'csv', downloadURL: `${BASE}/sites/default/files/uploaded_resources/other-name.csv` },
     { title: 'FOIA - 7(a) (FY2020-Present) as of September 30, 2026', format: 'csv', downloadURL: `${BASE}/x/7a.csv` },
     { title: 'FOIA - 504 (decoy)', format: 'xlsx', downloadURL: `${BASE}/x/decoy.xlsx` }] }] }));
-  const c = readCatalogue(cat, config());
+  const c = readCatalogue(cat, { ...config(), requiredFiles: ['FOIA_504_X', 'other-name'] });   // the fixture's names are not the real ones: the rule names these stems
   assert.deepEqual(c.files.map((f) => f.name), ['FOIA_504_X_asof_260930.csv', 'other-name.csv']);
   assert.deepEqual([c.asOf, c.license, c.problems], ['2026-09-30', 'L', []]);
   assert.equal(asOfOf({ title: 'no date here', url: 'https://data.sba.gov/x/FOIA_504_asof_261231.csv' }), '2026-12-31');
@@ -134,8 +134,8 @@ test('failures are plain and write nothing: a catalogue that is down, a robots.t
   assert.match(r.errors[0], /robots.txt disallows/);
   dir = world(); site = fakeSba({ quarters: [Q1()] });
   r = await run(dir, site, { cfg: { filePattern: '^FOIA - 504 \\(FY2010' } });
-  assert.equal(r.outcome, 'ok', 'a narrower pattern reads one file');
-  assert.equal(r.files.length, 1);
+  assert.equal(r.outcome, 'failed', 'a catalogue that lists only one of the two files is refused (config.json sba504.requiredFiles)');
+  assert.match(r.errors[0], /FOIA_504_FY1991_FY2009/);
   dir = world();
   const broken = Q1(); broken.columns = COLUMNS.filter((c) => c !== 'ThirdPartyDollars');
   r = await run(dir, fakeSba({ quarters: [broken] }));
@@ -163,7 +163,7 @@ test('a file that yields nothing in the buy box while loans are stored is suspec
 test('with a cache folder the files are kept by as-of date and reused: a search downloads nothing again; force refreshes; offline makes no request; old dates are pruned', async () => {
   const dir = world(), cacheDir = join(mkdtempSync(join(tmpdir(), 'sba-cache-')), 'sba504'), site = fakeSba({ quarters: [Q1(), Q2()] });
   await run(dir, site, { cacheDir });
-  assert.deepEqual(readdirSync(join(cacheDir, '2026-09-30')).sort(), [NAMES.now('260930'), NAMES.old('260930')].sort());
+  assert.deepEqual(readdirSync(join(cacheDir, '2026-09-30')).sort(), [NAMES.now('260930'), NAMES.old('260930'), 'manifest.json'].sort());
   assert.equal(site.downloads(), 2);
   const s = await search(dir, site, { cacheDir, filters: { state: 'UT' } });
   assert.deepEqual([s.outcome, s.action, s.totals.projects, s.files.map((f) => f.from)], ['ok', 'searched', 1, ['cache', 'cache']]);

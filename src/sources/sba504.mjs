@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { getJson, getText, getBytes, realSleep, HttpError } from './http.mjs';
+import { getText, getBytes, realSleep, HttpError } from './http.mjs';
 import { startRun, finishRun, sourceBlock } from './runlog.mjs';
 import { parseRobots, robotsFor, robotsAllows } from './fdicsales.mjs';
 import { readJson, writeJson } from '../store.mjs';
@@ -30,7 +30,14 @@ import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
   buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase,
+  missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure,
 } from '../sba504.mjs';
+import { safeId } from '../store.mjs';
+
+// The run-log source names. The standing pull is 'sba504' and nothing else: the Status page's staleness limit (triage.json health.staleDays.sba504)
+// and its "last run failed" line read that name, so a principal's ad hoc search or a rebuild of the stored base from the cache, which fetch
+// nothing new from the SBA, are logged under names of their own and never move the standing pull's clock or its failure line.
+export const SOURCE_STANDING = 'sba504', SOURCE_SEARCH = 'sba504-search', SOURCE_BASE = 'sba504-base';
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 export function sba504UserAgent(cfg) {
@@ -66,7 +73,9 @@ export function readCatalogue(json, cfg) {
     if (u.protocol !== 'https:' || !hosts.has(u.host)) { problems.push(`A 504 file is on ${u.host}, not a host config.sba504.hosts allows; it was not read.`); continue; }
     files.push({ title: String(d.title), url: u.toString(), name: u.pathname.split('/').pop(), asOf: asOfOf({ title: d.title, url: u.toString() }) });
   }
+  files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));   // one fixed order: the ids of rows that share every field depend on it
   if (!files.length) problems.push('The catalogue lists no 504 file (no distribution title matches the file pattern).');
+  else { const miss = missingFileStems(files.map((f) => f.name), cfg); if (miss.length) problems.push(missingFilesSentence(miss, 'The catalogue')); }
   const dates = [...new Set(files.map((f) => f.asOf))];
   if (files.length && (dates.length !== 1 || !dates[0])) problems.push(`The 504 files do not show one as-of date (${dates.map((x) => x ?? 'none').join(', ')}).`);
   return { files, asOf: dates.length === 1 ? dates[0] : null, license: ds.license ?? null, modified: ds.modified ?? null, title: ds.title ?? null, periodicity: ds.accrualPeriodicity ?? null, problems };
@@ -74,16 +83,42 @@ export function readCatalogue(json, cfg) {
 
 // ---- The files, from the cache or the site ---------------------------------------------------------------------------------------------
 const cacheFolder = (cacheDir, asOf) => join(cacheDir, asOf);
-// The newest as-of date with files in the cache (for a search that must not touch the network).
-export function newestCached(cacheDir) {
+// The cache folder of one as-of date keeps a small manifest beside its files: the file names the catalogue listed when they were fetched. It is
+// what lets an offline read know that a file is missing (a download that stopped halfway, a file deleted by hand).
+export const MANIFEST = 'manifest.json';
+function writeManifest(cacheDir, asOf, names) {
+  const dir = cacheFolder(cacheDir, asOf), file = join(dir, MANIFEST);
+  const text = `${JSON.stringify({ asOf, files: [...names].sort() }, null, 2)}\n`;
+  mkdirSync(dir, { recursive: true });
+  if (existsSync(file) && readFileSync(file, 'utf8') === text) return;
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, text); renameSync(tmp, file);
+}
+// The newest as-of date with files in the cache (for a search that must not touch the network). Returns { asOf, files, manifest, missing,
+// missingStems } or null. `missing` are files the manifest lists that are not there; `missingStems` the stems the rule file (cfg.requiredFiles)
+// requires that no file has. A folder written before manifests existed has no manifest and is checked against the rule alone.
+export function newestCached(cacheDir, cfg = null) {
   if (!cacheDir || !existsSync(cacheDir)) return null;
   const d = readdirSync(cacheDir).filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n) && readdirSync(join(cacheDir, n)).some((f) => f.endsWith('.csv'))).sort().at(-1);
-  return d ? { asOf: d, files: readdirSync(join(cacheDir, d)).filter((f) => f.endsWith('.csv')).sort() } : null;
+  if (!d) return null;
+  const files = readdirSync(join(cacheDir, d)).filter((f) => f.endsWith('.csv')).sort();
+  let listed = null;
+  try { const m = JSON.parse(readFileSync(join(cacheDir, d, MANIFEST), 'utf8')); if (Array.isArray(m?.files)) listed = m.files.map(String); } catch { /* none, or unreadable: treated as none */ }
+  return { asOf: d, files, manifest: !!listed, missing: (listed ?? []).filter((n) => !files.includes(n)), missingStems: cfg ? missingFileStems(files, cfg) : [] };
+}
+// Why an offline read of the cache must be refused, in a plain sentence, or null when the cache is complete.
+export function cacheProblem(c) {
+  if (!c) return 'No cached file to read: pull the SBA 504 files once first (outbound sources run sba504), on this machine.';
+  const again = 'Pull them again with the network (outbound sources run sba504 --force).';
+  if (c.missing.length) return `The cache for ${c.asOf} is incomplete: its manifest lists ${c.missing.map((n) => `"${n}"`).join(' and ')}, which ${c.missing.length === 1 ? 'is' : 'are'} not there. Nothing was read. ${again}`;
+  if (c.missingStems.length) return `${missingFilesSentence(c.missingStems, `The cache for ${c.asOf}${c.manifest ? '' : ' (written before cache manifests existed)'}`)} ${again}`;
+  return null;
 }
 
 // Yields each file as { name, text, encoding, bytes, sha256, rows? , from: 'cache' | 'download' }, one at a time, so the caller can read it and let it go.
 async function* eachFile({ found, cfg, ctx, cacheDir, force }) {
-  for (const f of found.files) {
+  if (cacheDir && !ctx.offline) writeManifest(cacheDir, found.asOf, found.files.map((f) => f.name));   // before the first download: what a complete cache holds
+  for (const f of [...found.files].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {   // one fixed order (see idAssigner)
     const cached = cacheDir ? join(cacheFolder(cacheDir, found.asOf), f.name) : null;
     let bytes, from;
     if (cached && !force && existsSync(cached)) { bytes = readFileSync(cached); from = 'cache'; }
@@ -110,7 +145,8 @@ async function* eachFile({ found, cfg, ctx, cacheDir, force }) {
 async function openSite({ cfg, ua, fetchImpl, sleep, nowMs, offline = false }) {
   const interval = Math.max(0, Number(cfg.minIntervalMs ?? 5000));
   let last = -Infinity;
-  const ctx = { requests: 0, offline, opts: { fetchImpl, userAgent: ua, sleep, retries: 2 }, interval,
+  // allowedHosts: a redirect is followed only to a host of the rule file; pace: a retry (after a 5xx, say) or a redirect hop is spaced like any request.
+  const ctx = { requests: 0, offline, opts: { fetchImpl, userAgent: ua, sleep, retries: 2, allowedHosts: cfg.hosts, pace: async () => { await ctx.pace(); ctx.requests++; } }, interval,
     pace: async () => { const wait = last + interval - nowMs(); if (wait > 0) await sleep(wait); last = nowMs(); },
     allowed: () => true };
   if (offline) return ctx;
@@ -129,7 +165,11 @@ async function openSite({ cfg, ua, fetchImpl, sleep, nowMs, offline = false }) {
 async function readCatalogueFrom({ cfg, ctx }) {
   if (!ctx.allowed(new URL(cfg.catalogueUrl).pathname)) throw new Error(`robots.txt disallows ${new URL(cfg.catalogueUrl).pathname}; nothing was read.`);
   await ctx.pace(); ctx.requests++;
-  return readCatalogue(await getJson(cfg.catalogueUrl, {}, ctx.opts), cfg);
+  const got = await getText(cfg.catalogueUrl, {}, { ...ctx.opts, maxBytes: cfg.catalogueMaxBytes, accept: 'application/json' });
+  if (got.truncated) throw new Error(`The catalogue is larger than config.json sba504.catalogueMaxBytes (${cfg.catalogueMaxBytes}); nothing was read.`);
+  let json;
+  try { json = JSON.parse(got.text); } catch { throw new Error('The catalogue is not JSON; nothing was read.'); }
+  return readCatalogue(json, cfg);
 }
 
 // ---- The standing view -----------------------------------------------------------------------------------------------------------------
@@ -139,7 +179,7 @@ async function readCatalogueFrom({ cfg, ctx }) {
 export async function runSba504({ dir, sba504: cfg, buybox, metros, force = false, cacheDir = null, institutions, aliases, fetchImpl = globalThis.fetch, now = new Date(), clock = () => new Date(), sleep = realSleep, nowMs = () => Date.now() }) {
   const ua = sba504UserAgent(cfg);
   const rules = sba504Rules({ config: cfg, buybox, metros });
-  const run = startRun({ source: 'sba504', query: { standing: true }, now });
+  const run = startRun({ source: SOURCE_STANDING, query: { standing: true }, now });
   const P = sba504Paths(dir);
   const counts = { requests: 0, files: 0, rows: 0 };
   const notes = [], errors = [];
@@ -154,6 +194,8 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     counts.requests = ctx.requests;
     if (found.problems.length) return fail(found.problems.join(' '));
     const state = readSba504State(dir);
+    // The SBA's catalogue going back to an older file would move the stored state backwards (and mark loans unlisted): refused unless forced.
+    if (!force && state.asOf && found.asOf < state.asOf) return fail(`The catalogue shows the file as of ${found.asOf}, which is older than the stored ${state.asOf}. Nothing was downloaded or written. If you mean to go back to it, force the pull (--force; on the Status page, the force box).`);
     // Unchanged only when the standing view AND the base are both of this file's date (a store from before the base existed is pulled once more).
     if (!force && state.asOf === found.asOf && state.base?.asOf === found.asOf) {
       notes.push(`The catalogue shows as-of date ${found.asOf}, the one already stored: nothing was downloaded.`);
@@ -166,9 +208,11 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     const search = createSearch(resolveFilters({}, rules), rules, { stored });
     const base = createBase(rules, { asOf: found.asOf });
     const fileInfo = [];
+    let malformed = 0;
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
       const table = readTable(f.text);
       if (table.missing.length) return fail(`${f.name} has no column ${table.missing.map((c) => `"${c}"`).join(', ')} (it has: ${table.header.length} columns). The format may have changed; nothing was written.`);
+      if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(f.name, table.malformed)); }
       if (table.unknown.length) notes.push(`${f.name}: ${table.unknown.length} column(s) the dictionary does not list: ${table.unknown.slice(0, 5).join(', ')}`);
       const first = tidy(table.rows[0]?.[table.at.AsOfDate]).slice(0, 10);
       if (first && first !== found.asOf) notes.push(`${f.name}: its AsOfDate column says ${first}, the catalogue ${found.asOf}`);
@@ -179,6 +223,7 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
       base.addTable(table);
     }
     counts.requests = ctx.requests;
+    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformed, cfg));
     if (!counts.rows) return fail('The 504 files held no rows; nothing was written.');
     const { loans: records, counts: sc } = search.finish();
     // The base (docs/sba-504.md, "The base"): built from the same rows. A metro over the cap fails this step loudly; the standing view is
@@ -220,7 +265,8 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
   const ua = sba504UserAgent(cfg);
   const rules = sba504Rules({ config: cfg, buybox, metros });
   const resolved = resolveFilters(filters, rules);   // refused before anything is requested
-  const run = startRun({ source: 'sba504', query: { search: name ?? null, filters: resolved.given }, now });
+  if (name !== null && name !== undefined) safeId(name);   // a bad save name is refused here too, before any request and before the run is logged
+  const run = startRun({ source: SOURCE_SEARCH, query: { search: name ?? null, filters: resolved.given }, now });
   const counts = { requests: 0, files: 0, rows: 0 };
   const notes = [];
   const fail = (msg) => { const line = finishRun(dir, run, { rowsRead: counts.rows, outcome: 'failed', errors: [msg], notes, now: clock() }); return { runId: run.runId, outcome: 'failed', action: 'failed', ...counts, errors: line.errors }; };
@@ -228,8 +274,10 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
     const ctx = await openSite({ cfg, ua, fetchImpl, sleep, nowMs, offline });
     let found;
     if (offline) {
-      const c = newestCached(cacheDir);
-      if (!c) return fail('No cached file to search: run a search or the pull once with the network first.');
+      const c = newestCached(cacheDir, cfg);
+      const why = cacheProblem(c);
+      if (why) return fail(c ? why : 'No cached file to search: run a search or the pull once with the network first.');
+      if (!c.manifest) notes.push(`The cache for ${c.asOf} has no manifest (it was written before manifests existed); it was checked against config.json sba504.requiredFiles.`);
       found = { asOf: c.asOf, files: c.files.map((n) => ({ name: n, url: null, title: n })), problems: [] };
     } else found = await readCatalogueFrom({ cfg, ctx });
     if (found.problems.length) return fail(found.problems.join(' '));
@@ -238,14 +286,17 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
     const match = lenderMatcher({ institutions: inst, aliases: al });
     const search = createSearch(resolved, rules, { matchOf: (lender, state) => match(lender, state) });
     const fileInfo = [];
+    let malformed = 0;
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
       const table = readTable(f.text);
       if (table.missing.length) return fail(`${f.name} has no column ${table.missing.map((c) => `"${c}"`).join(', ')}; the format may have changed.`);
+      if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(f.name, table.malformed)); }
       counts.files++; counts.rows += table.rows.length;
       fileInfo.push({ name: f.name, from: f.from, rows: table.rows.length });
       search.addTable(table);
     }
     counts.requests = ctx.requests;
+    if (tooMalformed(malformed, cfg)) return fail(malformedFailure(malformed, cfg));
     const { loans, counts: sc } = search.finish();
     const sum = summarizeLoans(loans, { match, institutions: inst });
     const result = { filters: resolved, loans, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts: sc, totals: sum.totals };
@@ -264,23 +315,28 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
 // (the as-of date the files carry) and nothing else: the standing view, the change log and the bank files are not touched.
 export function runSba504Base({ dir, sba504: cfg, buybox, metros, cacheDir, now = new Date() }) {
   const rules = sba504Rules({ config: cfg, buybox, metros });
-  const c = newestCached(cacheDir);
-  if (!c) throw new Error('No cached file to read: pull the SBA 504 files once first (outbound sources run sba504), on this machine.');
-  const run = startRun({ source: 'sba504', query: { base: true }, now });
+  const c = newestCached(cacheDir, cfg);
+  const why = cacheProblem(c);
+  if (why) throw new Error(why);
+  const run = startRun({ source: SOURCE_BASE, query: { base: true }, now });
   const base = createBase(rules, { asOf: c.asOf });
-  let rows = 0;
+  let rows = 0, malformed = 0;
+  const notes = [`base rebuilt from the cache (${c.asOf})`];
   for (const name of c.files) {
     const { text } = decodeFile(readFileSync(join(cacheDir, c.asOf, name)));
     const table = readTable(text);
     if (table.missing.length) throw new Error(`${name} has no column ${table.missing.map((x) => `"${x}"`).join(', ')}; the format may have changed.`);
+    if (table.malformed) { malformed += table.malformed; notes.push(malformedNote(name, table.malformed)); }
     rows += table.rows.length;
     base.addTable(table);
   }
+  if (tooMalformed(malformed, cfg)) throw new Error(malformedFailure(malformed, cfg));
+  if (!c.manifest) notes.push(`The cache for ${c.asOf} has no manifest (it was written before manifests existed); it was checked against config.json sba504.requiredFiles.`);
   const built = base.finish();
   const docs = baseDocuments(built, { rules, asOf: c.asOf, runId: run.runId, now });
   const written = writeBase(dir, docs);
   const state = readSba504State(dir);
   writeJson(sba504Paths(dir).state, { ...state, base: { asOf: c.asOf, builtAt: now.toISOString(), runId: run.runId, keep: docs[0].keep, rows: built.counts, metros: written.metros, error: null } });
-  finishRun(dir, run, { rowsRead: rows, rowsWritten: written.written, quiet: true, notes: [`base rebuilt from the cache (${c.asOf})`], now });
+  finishRun(dir, run, { rowsRead: rows, rowsWritten: written.written, quiet: true, notes, now });
   return { runId: run.runId, asOf: c.asOf, rows, written: written.written, counts: built.counts, metros: written.metros, standingAsOf: state.asOf };
 }

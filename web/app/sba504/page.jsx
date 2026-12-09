@@ -29,7 +29,7 @@ export default async function Sba504({ searchParams }) {
       <div className="page">
         <Refresh d={d} query={query} />
         {d.baseError ? <Note tone="warn" role="note"><span>The stored data for searching is not up to date: {d.baseError}</span></Note> : null}
-        <SearchForm values={values} metros={d.metros} sectors={d.sectors} error={d.kind === 'refused' ? plainRefusal(d.message) : null} />
+        <SearchForm values={values} metros={d.metros} sectors={d.sectors} statusGroups={d.statusGroups} error={d.kind === 'refused' ? plainRefusal(d.message) : null} />
         {d.kind === 'none' ? <p className="muted">No SBA file has been read yet. Press &quot;Refresh from the SBA&quot;; the worker reads it at its next pass.</p> : null}
         {d.kind === 'refused' ? <p className="muted">Change the search above and try again.</p> : null}
         {d.kind === 'savedMissing' ? <Problem text={plainRefusal(d.message)} /> : null}

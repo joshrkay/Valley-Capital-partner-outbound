@@ -487,7 +487,7 @@ export async function sba504SavedList(rest) {
 // kind: 'none' (no SBA file read yet) | 'standing' | 'results' | 'outside' | 'refused' | 'saved' | 'savedMissing'.
 export async function sba504Page(client, { filters = {}, saved = null } = {}, { rest = null } = {}) {
   const { S, R, metros, sectors } = await sbaContext();
-  const out = { kind: 'none', metros, sectors, notes: [...S.LABEL_LIST], area: S.AREA_NOTE, context: S.CONTEXT_NOTE, baseNote: S.BASE_NOTE, maxSearchLoans: R.maxSearchLoans };
+  const out = { kind: 'none', metros, sectors, statusGroups: [...R.statusGroups.keys()].filter((g) => g !== 'active'), notes: [...S.LABEL_LIST], area: S.AREA_NOTE, context: S.CONTEXT_NOTE, baseNote: S.BASE_NOTE, maxSearchLoans: R.maxSearchLoans };
   const [snap, known, savedList] = await Promise.all([client.load(['sba504/state.json', 'sources/fdic/institutions.json', 'candidates/aliases.json']), knownBankKeys(rest), sba504SavedList(rest)]);
   const state = snap.docs['sba504/state.json'] ?? {};
   const institutions = snap.docs['sources/fdic/institutions.json'] ?? {}, aliases = snap.docs['candidates/aliases.json'] ?? {};

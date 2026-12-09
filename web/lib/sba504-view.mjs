@@ -9,11 +9,16 @@ export const SBA504_CONTEXT = 'Context for principals only. Never in a message, 
 export const PAGE_SIZE = 50;
 
 // ---- Words ---------------------------------------------------------------------------------------------------------------------------
-export const STATUS_WORDS = Object.freeze({ EXEMPT: 'Active (disbursed)', COMMIT: 'Approved, not yet disbursed', PIF: 'Paid in full', CHGOFF: 'Charged off', CANCLD: 'Cancelled', 'NOT FUNDED': 'Never funded' });
+export const STATUS_WORDS = Object.freeze({ EXEMPT: 'Active (disbursed)', COMMIT: 'Approved, not yet disbursed', PIF: 'Paid in full', CHGOFF: 'Charged off', CANCLD: 'Cancelled', 'NOT FUNDED': 'Never funded', CLOSED: 'Closed for another reason' });
 export const statusWord = (code) => STATUS_WORDS[String(code ?? '').toUpperCase()] ?? (code ? String(code) : 'Not stated');
-// The status groups a search may ask for (src/sba504.mjs resolveFilters), in the order the form offers them. The first is the default.
-export const STATUS_CHOICES = Object.freeze([['active', 'Active'], ['paid-in-full', 'Paid in full'], ['charged-off', 'Charged off'], ['cancelled', 'Cancelled or never funded'], ['all', 'Any status']]);
-const STATUS_GROUP_WORDS = Object.freeze(Object.fromEntries(STATUS_CHOICES.map(([k, v]) => [k, v.toLowerCase()])));
+// The status groups a search may ask for (src/sba504.mjs resolveFilters), in the order the form offers them. The first is the default. The groups
+// are the rule file's (config.json sba504.statusGroups, passed in as `groups`), so a group a principal adds there appears in the form with no
+// change here; a group this file has no words for is shown by its name.
+const GROUP_WORDS = Object.freeze({ active: 'Active', 'paid-in-full': 'Paid in full', 'charged-off': 'Charged off', cancelled: 'Cancelled or never funded', closed: 'Closed for another reason (a status the SBA no longer uses)', all: 'Any status' });
+const groupWord = (g) => GROUP_WORDS[g] ?? `${String(g).charAt(0).toUpperCase()}${String(g).slice(1).replace(/-/g, ' ')}`;
+export const statusChoices = (groups = ['paid-in-full', 'charged-off', 'cancelled', 'closed']) => [['active', groupWord('active')], ...groups.filter((g) => g !== 'active' && g !== 'all').map((g) => [g, groupWord(g)]), ['all', groupWord('all')]];
+export const STATUS_CHOICES = Object.freeze(statusChoices());
+const groupInWords = (g) => groupWord(g).toLowerCase().replace(/ \(.*$/, '');
 export const SECTOR_WORDS = Object.freeze({ hospitality: 'Hotels and lodging' });
 export const sectorLabel = (s) => SECTOR_WORDS[s] ?? (s ? `${String(s).charAt(0).toUpperCase()}${String(s).slice(1).replace(/-/g, ' ')}` : '');
 
@@ -109,7 +114,7 @@ export function filtersInWords(f, { metroLabel = (c) => c } = {}) {
   else if (p.counties) parts.push(`${list(p.counties.map(titleCase))} ${p.counties.length === 1 ? 'County' : 'counties'}, ${p.state}`);
   const m = f.firstMortgage;
   if (m) parts.push(`first mortgage ${moneyDollars(m.minUsd)} to ${moneyDollars(m.maxUsd)}`);
-  parts.push((f.statuses ?? ['active']).map((s) => STATUS_GROUP_WORDS[s] ?? s).join(' or '));
+  parts.push((f.statuses ?? ['active']).map(groupInWords).join(' or '));
   parts.push(range(f.approved?.from, f.approved?.to, 'approved'));
   parts.push(range(f.chargedOff?.from, f.chargedOff?.to, 'charged off'));
   if (f.lender) parts.push(/^fdic:/.test(f.lender) ? `lender: the bank ${f.lender}` : `lender: ${f.lender}`);
