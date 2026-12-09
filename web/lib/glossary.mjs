@@ -56,6 +56,8 @@ export const GLOSSARY = Object.freeze([
   E('sending', 'Sending paused or allowed', 'Kill switch on or off', 'Whether any draft can be created.'),
   E('score-check', 'Score check', 'Calibration', 'How well the score picked banks in the past.'),
   E('pilot', 'Briefer pilot', 'Pilot', 'Checking research on banks the principals already know.'),
+  E('sba-504', 'SBA 504 first mortgages', '', 'In an SBA 504 project a bank makes the first mortgage and a development company makes a second loan backed by the SBA. The SBA publishes every such loan each quarter, naming the bank. It lists loans banks made, not loans in trouble. Amounts are as approved, never current balances. Context for principals only.'),
+  E('naics', 'Industry codes', 'NAICS codes', 'The government\'s numbers for a kind of business; 7211 is hotels and motels. A code matches any code that starts with it.'),
   E('advisors', 'Advisors and servicers', 'Intermediaries, Servicers', 'Firms that run loan sales for banks and CMBS trusts.'),
 ]);
 

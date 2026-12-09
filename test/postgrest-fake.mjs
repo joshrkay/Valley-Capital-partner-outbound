@@ -112,7 +112,12 @@ export function fakePostgrest({ principals = ['pat@example.test'] } = {}) {
       if (caller.kind === 'anon') return pgError(401, '42501', 'permission denied');
       if (!reader) return json(200, []);   // row-level security: a signed-in non-principal sees no rows
       const pred = orPredicate(s.get('or'));
-      if (path === 'documents') return json(200, page([...docs.values()].filter((d) => pred(d.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map(({ path: p, kind, body: b, text, version }) => ({ path: p, kind, body: b, text, version })), s));
+      if (path === 'documents') {
+        const rows = page([...docs.values()].filter((d) => pred(d.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map(({ path: p, kind, body: b, text, version }) => ({ path: p, kind, body: b, text, version })), s);
+        // A select with a JSON path into the body (`name:body->>name`), as the web app lists saved searches without their loans.
+        if (/->/.test(s.get('select') ?? '')) { const cols = s.get('select').split(','); return json(200, rows.map((r) => Object.fromEntries(cols.map((c) => selectItem(r, c))))); }
+        return json(200, rows);
+      }
       if (path === 'log_lines') return json(200, page(lines.filter((l) => pred(l.path)).map(({ path: p, line }) => ({ path: p, line })), s));
       if (path === 'candidates') {
         let rows = [...candidates.values()];

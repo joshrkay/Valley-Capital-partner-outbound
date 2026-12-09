@@ -9,8 +9,8 @@ import { runEdgar } from './src/sources/edgar.mjs';
 import { verifyFdic, verifyEdgar } from './src/sources/verify.mjs';
 import { runFilings, verifyFilings, loadFilingRules, discoveredFilers } from './src/sources/filings.mjs';
 import { runFdicSales, verifyFdicSales } from './src/sources/fdicsales.mjs';
-import { runSba504, runSba504Search } from './src/sources/sba504.mjs';
-import { sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
+import { runSba504, runSba504Search, runSba504Base } from './src/sources/sba504.mjs';
+import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';
 import { loadAliases } from './src/candidates.mjs';
 import { runFdicOrders, verifyFdicOrders } from './src/sources/fdicorders.mjs';
@@ -209,6 +209,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound sba504 review                          lender names that matched no bank or several, with their candidates
   outbound sba504 match                           match every stored lender again (after an alias), without the network
   outbound sba504 status | changes                the last pull; the last quarter's change log (new loans; status changes by old and new value)
+  outbound sba504 base                            rebuild the stored base (every 504 loan in the six metros, which the web app searches) from the
+                                                  cached raw files: no download, nothing else is touched. Prints the loans and size per metro.
   outbound sba504 search [filters] [--save NAME] [--principals] [--force] [--offline] [--json]
                                                   the same search with your filters (the standing view is it with none). Filters, all optional:
                                                     --sector hospitality | --naics 7211,7225        a rule-file sector, or NAICS prefixes
@@ -797,7 +799,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     const tally = (o, f = (v) => `${v.projects}`) => Object.entries(o ?? {}).map(([k, v]) => `${k} ${typeof v === 'number' ? v : f(v)}`).join(', ') || 'none';
     const bankLine = (b0) => { const b = { ...b0, counts: b0.counts ?? b0 }; return `${b.key}${b.bank?.name ? `  ${b.bank.name}, ${b.bank.city}, ${b.bank.state}` : ''}\n    ${b.counts.projects} project(s), ${dollars(b.counts.firstMortgageDollars)} of first mortgages as approved (largest ${dollars(b.counts.largestFirstMortgage)}); status ${tally(b.counts.byStatus)}\n    by metro: ${tally(b.counts.byMetro)}; by approval year: ${tally(b.counts.byApprovalYear)}`; };
     const labels = (notes) => `\n${CONTEXT_NOTE_504}\n${(notes ?? LABEL_LIST).map((n) => `  - ${n}`).join('\n')}`;
-    const loanLine = (l) => `${l.id}  ${l.metro?.label ?? l.projectState}${l.projectCounty ? ` (${l.projectCounty} County)` : ''}  ${dollars(l.firstMortgageDollars)} first mortgage, ${dollars(l.debentureDollars)} SBA debenture, approved ${l.approvalDate ?? '?'}, ${l.status}${l.paidInFullDate ? `, paid ${l.paidInFullDate}` : ''}${l.chargeOffDate ? `, charged off ${l.chargeOffDate} (${dollars(l.chargeOffDollars)})` : ''}\n    ${l.naics?.code ?? ''} ${l.naics?.description ?? ''}${l.franchise?.name ? `; brand ${l.franchise.name}` : ''}; ${l.businessType ?? ''}, ${l.businessAge ?? ''}; CDC ${l.cdc ?? '?'}; ${l.jobsSupported ?? '?'} jobs\n    site: ${[l.site?.street, l.site?.city, l.site?.state, l.site?.zip].filter(Boolean).join(', ')} (the borrower's address: usually the property, possibly the owner's mailing address)\n    lender at approval: ${l.lender?.name}, ${l.lender?.city}, ${l.lender?.state}${l.bank ? `  [${l.bank}]` : ''}; debenture term ${l.termInMonths ?? '?'} months (not the bank loan's)`;
+    const loanLine = (l) => `${l.id}  ${l.metro?.label ?? l.projectState}${l.projectCounty ? ` (${l.projectCounty} County)` : ''}  ${dollars(l.firstMortgageDollars)} first mortgage, ${dollars(l.debentureDollars)} SBA debenture, approved ${l.approvalDate ?? '?'}, ${l.status}${l.paidInFullDate ? `, paid ${l.paidInFullDate}` : ''}${l.chargeOffDate ? `, charged off ${l.chargeOffDate} (${dollars(l.chargeOffDollars)})` : ''}\n    ${l.naics?.code ?? ''} ${l.naics?.description ?? ''}${l.franchise?.name ? `; brand ${l.franchise.name}` : ''}; ${l.businessType ?? ''}, ${l.businessAge ?? ''}; CDC ${l.cdc ?? '?'}; ${l.jobsSupported ?? '?'} jobs\n    site: ${[l.site?.street, l.site?.city, l.site?.state, l.site?.zip].filter(Boolean).join(', ')} (the borrower's address: usually the property, possibly the owner's mailing address)\n    lender at approval: ${lenderShown(l.lender?.name)}, ${l.lender?.city}, ${l.lender?.state}${l.bank ? `  [${l.bank}]` : ''}; debenture term ${l.termInMonths ?? '?'} months (not the bank loan's)`;
     const stageLine = (s) => `rows read ${s.rows}; in place ${s.place}; in sector ${s.sector}; with the status ${s.status}; in the size range ${s.size}${s.approved !== s.size ? `; approved in range ${s.approved}` : ''}${s.chargedOff !== s.approved ? `; charged off in range ${s.chargedOff}` : ''}${s.brand !== s.chargedOff ? `; brand ${s.brand}` : ''}${s.lender !== s.brand ? `; lender ${s.lender}` : ''}`;
     if (sub === 'summary') {   // the per-bank summary, from the stored files: no network
       const key = opt(flags, 'key');
@@ -817,6 +819,10 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const r = readJson(sba504Paths(dir).review, { entries: [], setAside: [] });
       const cand = (c) => `${c.key} ${c.name ?? ''}, ${c.city ?? ''}, ${c.state ?? ''}`;
       return out(`${r.entries.length} lender name(s) matched no bank in the list, or several. Nothing is guessed. If one is a bank in the list (or its holding company), add its alias (outbound loans alias --key fdic:CERT --name "NAME AS THE FILE GIVES IT" --by NAME), then: outbound sba504 match\n\n${r.entries.map((e) => `${e.name}, ${e.city}, ${e.state}  (${e.status}; ${e.projects} project(s), ${dollars(e.firstMortgageDollars)}; ${e.metros.join(', ')})${e.candidates.length ? `\n  candidates: ${e.candidates.map(cand).join('; ')}` : ''}${e.suggestions.length ? `\n  similar: ${e.suggestions.map((x) => `${x.key} ${x.name}`).join('; ')}` : ''}`).join('\n')}\n\nSet aside, never matched (${r.setAside.length}):\n${r.setAside.map((x) => `  ${x.name}: ${x.why} (${x.projects})`).join('\n')}`);
+    }
+    if (sub === 'base') {
+      const r = runSba504Base({ dir, sba504: cfg, buybox: rules.buybox, metros: rules.metros, cacheDir });
+      return out(`Base rebuilt from the cached files of ${r.asOf} (no network): ${r.rows} rows read; ${r.counts.kept} loans kept in the six metros (${Object.entries(r.counts.byGroup).map(([g, n]) => `${g} ${n}`).join(', ')}); ${r.written} document(s) written.\n${r.metros.map((m) => `  ${m.label}: ${m.loans} loans, ${(m.bytes / 1e6).toFixed(2)} MB`).join('\n')}`);
     }
     if (sub === 'match') { const c = buildSba504Index({ dir, rules: sbaRules }); return out(`Matched again from the stored loans (no network): ${c.matched} active project(s) matched to ${c.banks} bank(s); ${c.ambiguous} ambiguous, ${c.unmatched} unmatched, ${c.review} lender name(s) to review. ${c.bankFilesWritten} bank file(s) written.`); }
     if (sub === 'status') {
@@ -851,7 +857,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       if (!s) throw new Error(`No saved search "${name}".`);
       return out(`${s.note}\nSearch ${s.name}, file as of ${s.asOf}, saved ${s.builtAt}. Filters: ${JSON.stringify(s.filters)}\n${s.loans.length} loan(s), ${dollars(s.counts?.firstMortgageDollars)}.\n\n${s.perBank.map(bankLine).join('\n')}${labels(s.notes)}${flags.principals ? `\n\nPrincipals only:\n${s.loans.map(loanLine).join('\n\n')}` : '\n\nThe loan list is for principals: add --principals.'}`);
     }
-    throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | review | match | status | changes | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');
+    throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | review | match | status | changes | base | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');
   }
 
   if (cmd === 'loans') {   // county loan documents (docs/county-loans.md): for the principals; never in a message

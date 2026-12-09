@@ -4,9 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { REPO, makeDir, put, loadJson } from './kit.mjs';
 import { runSba504 } from '../src/sources/sba504.mjs';
-import { fakeSba, Q1, Q2, INSTITUTIONS } from './sba504-fake.mjs';
+import { fakeSba, Q1, Q2, INSTITUTIONS, csv } from './sba504-fake.mjs';
 
 const NOW = new Date('2026-12-09T12:00:00Z');
 async function world() {
@@ -86,4 +87,17 @@ test('saved searches are listed and read from the stored files; their loans only
   assert.match(plain, /add --principals/);
   assert.match(cli(dir, 'sba504', 'searches', '--name', 'demo', '--principals'), /site: 4 Quillon Salt Road, Exampleton, UT, 84101/);
   assert.match(fails(dir, 'sba504', 'searches', '--name', 'missing'), /No saved search "missing"/);
+});
+
+test('base rebuilds the stored base from the cached raw files with no network, and prints counts and sizes only', async () => {
+  const dir = await world();
+  assert.match(fails(dir, 'sba504', 'base'), /No cached file/);
+  const q = Q2();
+  mkdirSync(join(dir, 'cache', 'sba504', '2026-12-31'), { recursive: true });
+  writeFileSync(join(dir, 'cache', 'sba504', '2026-12-31', 'FOIA_504_FY1991_FY2009_asof_261231.csv'), csv(q.old));
+  writeFileSync(join(dir, 'cache', 'sba504', '2026-12-31', 'FOIA_504_FY2010_Present_asof_261231.csv'), csv(q.now));
+  const out = cli(dir, 'sba504', 'base');
+  assert.match(out, /Base rebuilt from the cached files of 2026-12-31 \(no network\)/);
+  assert.match(out, /Denver: \d+ loans, 0\.\d\d MB/);
+  assert.doesNotMatch(out, /Zephyrine|Quillon|Way\b/, 'counts and sizes only');
 });

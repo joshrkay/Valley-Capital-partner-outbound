@@ -31,7 +31,7 @@ const Q1 = () => { const q = Q1BASE(); const at = (r) => ({ ...r, ThirdPartyLend
 const rules = loadRules();
 const NOW = new Date('2026-11-16T12:00:00Z');
 const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix));
-const PATHS = ['sba504/loans.json', 'sba504/banks/fdic-101.json', 'sba504/review.json', 'sba504/state.json', 'sba504/changes.jsonl', 'sba504/searches/denver.json', 'sba504/searches/anything-at-all.json', 'cache/sba504/2026-09-30/f.csv'];
+const PATHS = ['sba504/loans.json', 'sba504/banks/fdic-101.json', 'sba504/review.json', 'sba504/state.json', 'sba504/changes.jsonl', 'sba504/searches/denver.json', 'sba504/searches/anything-at-all.json', 'sba504/base/19740.json', 'sba504/base/31080.json', 'cache/sba504/2026-09-30/f.csv'];
 // What only the 504 data holds.
 const LEAKS = ['Zephyrine', 'Quillon', 'Mesa Drive', '4417', '2500000', 'sba504/', 'SBA-OHA', 'Example Development Company', 'Example Inns', 'uploaded_resources'];
 
@@ -85,7 +85,7 @@ test('SBA 504 data changes no score, weight or tier: the same data scores the sa
   assert.deepEqual(readJson(join(dir, 'paper', 'fdic-101.json')), paperBefore, 'the paper record is not even rewritten');
   for (const leak of LEAKS) assert.ok(!scored(dir).includes(leak), `the candidate list holds "${leak}"`);
   const snap = snapshotFromDir(dir);
-  for (const p of ['sba504/loans.json', 'sba504/banks/fdic-101.json', 'sba504/searches/utah.json', 'sba504/state.json']) assert.ok(snap.docs[p], `${p} is in the data folder`);
+  for (const p of ['sba504/loans.json', 'sba504/banks/fdic-101.json', 'sba504/searches/utah.json', 'sba504/state.json', 'sba504/base/19740.json', 'sba504/base/31080.json']) assert.ok(snap.docs[p], `${p} is in the data folder`);
   await withUnitOfWork({ load: async () => snap, flush: async () => {} }, LOADS.score, async (root) => {
     for (const p of PATHS) assert.throws(() => readJson(join(root, p)), /was not loaded/, p);
   });
@@ -134,4 +134,20 @@ test('the raw files kept on the command line (cache/) are never in a snapshot, s
   assert.deepEqual([Object.keys(snap.texts), Object.keys(snap.logs)], [[], []], 'not as a text document either');
   assert.equal(LOCAL_ONLY, 'cache');
   assert.equal(sba504Paths(dir).base, join(dir, 'sba504'), 'the area is sba504/, not inside loans/');
+});
+
+test('the base (sba504/base/<cbsa>.json) is loaded by the source\'s own list alone, is in a snapshot with the rest of sba504/, and the raw files it was built from still are not', async () => {
+  const dir = await world();
+  await pull(dir, fakeSba({ quarters: [Q1()] }));
+  mkdirSync(join(dir, LOCAL_ONLY, 'sba504', '2026-09-30'), { recursive: true });
+  writeFileSync(join(dir, LOCAL_ONLY, 'sba504', '2026-09-30', 'f.csv'), '"a","b"\r\n"Zephyrine","Quillon"\r\n');
+  const snap = snapshotFromDir(dir, LOADS.sba504);
+  const base = Object.keys(snap.docs).filter((p) => p.startsWith('sba504/base/')).sort();
+  assert.deepEqual(base, ['sba504/base/12420.json', 'sba504/base/19740.json', 'sba504/base/29820.json', 'sba504/base/31080.json', 'sba504/base/38060.json', 'sba504/base/41740.json']);
+  assert.ok(!Object.keys({ ...snap.docs, ...snap.texts }).some((p) => p.startsWith('cache/')), 'the raw files never reach a snapshot, so never the database');
+  assert.deepEqual(Object.entries(LOADS).filter(([, l]) => l.some((x) => covers(x, 'sba504/base/31080.json'))).map(([k]) => k), ['sba504'], 'only the source\'s own action loads the base');
+  assert.ok(JSON.stringify(snap.docs['sba504/base/19740.json']).includes('4417 Quillon Way'), 'the base holds the site fields (principals only)');
+  assert.ok(!JSON.stringify(snap.docs['sba504/base/19740.json']).includes('Zephyrine'), 'and never a borrower\'s name');
+  const full = snapshotFromDir(dir);
+  assert.ok(!Object.keys(full.docs).some((p) => p.startsWith('cache/')));
 });

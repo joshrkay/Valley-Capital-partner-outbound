@@ -6,6 +6,7 @@ import { Tile } from '../../icons.jsx';
 import { Term } from '../../ui.jsx';
 import { Where } from './where.jsx';
 import { LoansCard } from './loans.jsx';
+import { Sba504Card } from './sba504.jsx';
 
 export function ScoreCard({ item, scoring, href }) {
   const { axes, rule } = scoreParts(item, scoring);
@@ -57,12 +58,13 @@ export function SalesCard({ paper, route }) {
   );
 }
 
-export function Sidebar({ item, paper, loans = null, watched = [], route, scoring, href }) {
+export function Sidebar({ item, paper, loans = null, sba504 = null, watched = [], route, scoring, href }) {
   return (
     <aside className="rec-side" aria-label="Related">
       <ScoreCard item={item} scoring={scoring} href={href} />
       <SignalsCard item={item} href={href} />
       <LoansCard loans={loans} watched={watched} href={href} />
+      <Sba504Card file={sba504} bankKey={item.key} />
       <Where item={item} paper={paper} />
       <SalesCard paper={paper} route={route} />
     </aside>

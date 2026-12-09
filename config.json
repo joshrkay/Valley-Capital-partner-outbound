@@ -75,6 +75,7 @@
     "maxBytes": 300000000,
     "timeoutMs": 900000,
     "maxSearchLoans": 3000,
+    "base": { "keep": ["active", "paid-in-full", "charged-off"], "closedWithinYears": 5, "maxLoansPerDocument": 8000 },
     "sectors": { "hospitality": ["7211"] },
     "activeStatuses": {
       "EXEMPT": "Disbursed and not cancelled, paid in full or charged off. SBA data dictionary: 'The status of loans that have been disbursed but have not been cancelled, paid in full, or charged off are exempt from disclosure under FOIA Exemption 4'. The SBA withholds the detailed status.",

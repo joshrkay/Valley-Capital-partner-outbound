@@ -684,3 +684,17 @@ table.plain.loans td.nowrap, table.plain.loans td.amount > div:not(.small) { whi
   .decide .menu-panel { left: 0; right: 0; width: auto; top: calc(100% + 6px); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+
+/* SBA 504 first mortgages: the search form and the loan list */
+.sba-form .sba-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; align-items: start; }
+.sba-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.sba-form legend { font-size: .75rem; color: var(--muted); padding: 0; margin-bottom: 3px; }
+.sba-form .checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.sba-form .ctl { width: 100%; }
+.sba-form .sba-metros { grid-column: 1 / -1; }
+.sba-actions { margin-top: 12px; }
+.pager { gap: 12px; align-items: center; margin: 8px 0; }
+table.sba-loans td { min-width: 0; }
+table.sba-loans td.nowrap { white-space: nowrap; }
+.stat-line { margin-top: 4px; }
+.sba-form select.ctl { width: 100%; }

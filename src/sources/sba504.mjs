@@ -29,7 +29,7 @@ import { fdicPaths } from './fdic.mjs';
 import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
-  buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy,
+  buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase,
 } from '../sba504.mjs';
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
@@ -154,7 +154,8 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     counts.requests = ctx.requests;
     if (found.problems.length) return fail(found.problems.join(' '));
     const state = readSba504State(dir);
-    if (!force && state.asOf === found.asOf) {
+    // Unchanged only when the standing view AND the base are both of this file's date (a store from before the base existed is pulled once more).
+    if (!force && state.asOf === found.asOf && state.base?.asOf === found.asOf) {
       notes.push(`The catalogue shows as-of date ${found.asOf}, the one already stored: nothing was downloaded.`);
       const line = finishRun(dir, run, { rowsRead: 0, quiet: true, notes, now: clock() });
       return { runId: run.runId, outcome: line.outcome, action: 'unchanged', pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...counts, notes };
@@ -163,6 +164,7 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     const stored = readSba504Loans(dir);
     const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
     const search = createSearch(resolveFilters({}, rules), rules, { stored });
+    const base = createBase(rules, { asOf: found.asOf });
     const fileInfo = [];
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
       const table = readTable(f.text);
@@ -174,10 +176,15 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
       counts.files++; counts.rows += table.rows.length;
       fileInfo.push({ name: f.name, title: f.title, asOf: found.asOf, bytes: f.bytes, sha256: f.sha256, rows: table.rows.length, from: f.from });
       search.addTable(table);
+      base.addTable(table);
     }
     counts.requests = ctx.requests;
     if (!counts.rows) return fail('The 504 files held no rows; nothing was written.');
     const { loans: records, counts: sc } = search.finish();
+    // The base (docs/sba-504.md, "The base"): built from the same rows. A metro over the cap fails this step loudly; the standing view is
+    // still written, the state says the base is not of this file's date, and the run is marked failed.
+    let baseDocs = null, baseError = null;
+    try { baseDocs = baseDocuments(base.finish(), { rules, asOf: found.asOf, runId: run.runId, now }); } catch (e) { baseError = String(e.message).slice(0, 500); }
     const fetchedAt = now.toISOString();
     const source = sourceBlock({ source: 'sba504', endpoint: cfg.catalogueUrl, query: { datasetId: cfg.datasetId }, recordId: found.asOf, period: found.asOf, fetchedAt, runId: run.runId });
     const diff = diffLoans(stored, records, { asOf: found.asOf, previousAsOf: state.asOf, runId: run.runId, now, source });
@@ -186,14 +193,19 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     if (suspect) notes.push('No active loan in the buy box was found, though loans are stored: the file or the rule file may have changed. Nothing was written.');
     else {
       writeLoanDiff(dir, diff, { runId: run.runId, asOf: found.asOf });
-      writeJson(P.state, { ...state, asOf: found.asOf, baselineAsOf: state.baselineAsOf ?? found.asOf,
+      const baseWritten = baseDocs ? writeBase(dir, baseDocs) : null;
+      const baseState = baseDocs ? { asOf: found.asOf, builtAt: fetchedAt, runId: run.runId, keep: baseDocs[0].keep, rows: base.finish().counts, metros: baseWritten.metros, error: null }
+        : { ...(state.base ?? {}), error: baseError, failedAsOf: found.asOf };
+      writeJson(P.state, { ...state, asOf: found.asOf, baselineAsOf: state.baselineAsOf ?? found.asOf, base: baseState,
         catalogue: { url: cfg.catalogueUrl, datasetId: cfg.datasetId, title: found.title, license: found.license, modified: found.modified, periodicity: found.periodicity, files: fileInfo },
         lastPull: { at: fetchedAt, runId: run.runId, asOf: found.asOf, forced: !!force, baseline: diff.baseline, rows: counts.rows, matchedFilters: sc.size, followed: sc.followed, duplicateIds: sc.duplicateIds,
           added: diff.added.length, changed: diff.changed.length, statusChanged: diff.statusChanges.length, unlisted: diff.newlyUnlisted.length, unchanged: diff.unchanged.length, stages: { place: sc.place, sector: sc.sector, status: sc.status, size: sc.size } } });
     }
     const index = suspect ? null : buildSba504Index({ dir, rules, now, runId: run.runId, institutions: inst, aliases });
-    const line = finishRun(dir, run, { rowsRead: counts.rows, rowsWritten: suspect ? 0 : diff.added.length + diff.changed.length, rowsChanged: diff.changed.length, suspect, notes, now: clock() });
-    return { runId: run.runId, outcome: line.outcome, action: 'pulled', pulled: true, forced: !!force, asOf: found.asOf, ...counts, stages: { rows: sc.rows, place: sc.place, sector: sc.sector, status: sc.status, size: sc.size },
+    if (baseError && !suspect) notes.push(`base: ${baseError}`);
+    const line = finishRun(dir, run, { rowsRead: counts.rows, rowsWritten: suspect ? 0 : diff.added.length + diff.changed.length, rowsChanged: diff.changed.length, suspect, notes,
+      ...(baseError && !suspect ? { outcome: 'failed', errors: [baseError] } : {}), now: clock() });
+    return { runId: run.runId, outcome: line.outcome, action: 'pulled', ...(baseError && !suspect ? { errors: line.errors } : {}), base: baseDocs ? { loans: baseDocs.reduce((n, d) => n + d.loans.length, 0), metros: baseDocs.map((d) => ({ cbsa: d.cbsa, label: d.label, loans: d.loans.length })) } : null, baseError, pulled: true, forced: !!force, asOf: found.asOf, ...counts, stages: { rows: sc.rows, place: sc.place, sector: sc.sector, status: sc.status, size: sc.size },
       added: diff.added.length, changed: diff.changed.length, statusChanged: diff.statusChanges.length, unlisted: diff.newlyUnlisted.length, baseline: diff.baseline, duplicateIds: sc.duplicateIds, index, notes, files: fileInfo.map(({ name, bytes, rows, from }) => ({ name, bytes, rows, from })) };
   } catch (e) {
     return fail(`${e.message}`.slice(0, 500));
@@ -244,4 +256,31 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
   } catch (e) {
     return fail(`${e.message}`.slice(0, 500));
   }
+}
+
+// ---- The base alone, from the cached files ---------------------------------------------------------------------------------------------
+// runSba504Base: rebuilds sba504/base/ from the newest cached raw files (cache/sba504/<as-of date>/), with no request at all, for a data
+// folder whose standing view is already of that date or whose base rules have changed. It writes the base and its record in the state
+// (the as-of date the files carry) and nothing else: the standing view, the change log and the bank files are not touched.
+export function runSba504Base({ dir, sba504: cfg, buybox, metros, cacheDir, now = new Date() }) {
+  const rules = sba504Rules({ config: cfg, buybox, metros });
+  const c = newestCached(cacheDir);
+  if (!c) throw new Error('No cached file to read: pull the SBA 504 files once first (outbound sources run sba504), on this machine.');
+  const run = startRun({ source: 'sba504', query: { base: true }, now });
+  const base = createBase(rules, { asOf: c.asOf });
+  let rows = 0;
+  for (const name of c.files) {
+    const { text } = decodeFile(readFileSync(join(cacheDir, c.asOf, name)));
+    const table = readTable(text);
+    if (table.missing.length) throw new Error(`${name} has no column ${table.missing.map((x) => `"${x}"`).join(', ')}; the format may have changed.`);
+    rows += table.rows.length;
+    base.addTable(table);
+  }
+  const built = base.finish();
+  const docs = baseDocuments(built, { rules, asOf: c.asOf, runId: run.runId, now });
+  const written = writeBase(dir, docs);
+  const state = readSba504State(dir);
+  writeJson(sba504Paths(dir).state, { ...state, base: { asOf: c.asOf, builtAt: now.toISOString(), runId: run.runId, keep: docs[0].keep, rows: built.counts, metros: written.metros, error: null } });
+  finishRun(dir, run, { rowsRead: rows, rowsWritten: written.written, quiet: true, notes: [`base rebuilt from the cache (${c.asOf})`], now });
+  return { runId: run.runId, asOf: c.asOf, rows, written: written.written, counts: built.counts, metros: written.metros, standingAsOf: state.asOf };
 }

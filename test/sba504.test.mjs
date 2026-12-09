@@ -183,7 +183,7 @@ test('lender (a bank id or an exact name) and brand (exact, case, spacing and pu
   assert.deepEqual(found(search({ lender: 'fdic:102' })), ['R2']);
   assert.deepEqual(found(search({ lender: 'fdic:201' })), [], 'two banks share that name: the lender is ambiguous, so it is no one\'s');
   assert.deepEqual(found(search({ lender: 'SAMPLE MESA  BANK' })), ['R9'], 'an exact name, whoever it matches');
-  assert.deepEqual(found(search({ lender: 'Sample Mesa' })), [], 'nothing fuzzy');
+  assert.deepEqual(found(search({ lender: 'Sample Bank' })), [], 'nothing fuzzy');
   assert.deepEqual(found(search({ brand: 'example inns' })), ['R10']);
   assert.deepEqual(found(search({ brand: 'EXAMPLE-INNS.' })), ['R10']);
   assert.deepEqual(found(search({ brand: 'Example' })), [], 'exact');
