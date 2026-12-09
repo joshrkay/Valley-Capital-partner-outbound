@@ -18,33 +18,6 @@ const H = (s) => `sha256:${createHash('sha256').update(`valley-outbound|${s}`).d
 const HON = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
 const oldTokens = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HON.has(t));
 
-test('an ASCII name gives the same tokens, the same name and the same hashes as before', () => {
-  const names = ['Jordan Sample', 'Dr. Jordan A. Sample, Jr.', 'Mary-Jane O\'Neil', 'D\'Angelo Rossi', 'Jean-Luc Picard III', 'J. R. Smith', 'Ann Marie Sample-Lee',
-    'Prof. Sam Example, PhD', 'PAT EXAMPLE', 'Pat  Example', 'Robin Lee Esq.', 'Casey Rivers 2nd', 'Sam & Pat Example', 'Jordan Sample, CPA', 'X', 'Mr. Sample'];
-  for (const n of names) {
-    assert.deepEqual(nameTokens(n), oldTokens(n), n);
-    assert.equal(normName(n), oldTokens(n).join(' '), n);
-    assert.deepEqual(nameHashes(n), oldTokens(n).length ? [H(`person|${oldTokens(n).join(' ')}`)] : [], n);
-    assert.deepEqual(personHashes(n, ['Acme Community Bank', 'fdic:99999']), oldTokens(n).length ? ['acme community bank', 'fdic 99999'].map((i) => H(`person-at|${oldTokens(n).join(' ')}|${i}`)) : [], n);
-  }
-});
-
-test('accents do not make two names; a short first name does not swallow its accent; "Last, First" is the same name', () => {
-  assert.equal(normName('José Sample'), normName('Jose Sample'));
-  assert.equal(normName('JOSÉ  SAMPLE'), 'jose sample');
-  assert.equal(normName('Zoë Brontë-Sample'), 'zoe bronte sample');
-  assert.equal(normName('Søren Ångström'), 'soren angstrom');
-  assert.notEqual(normName('Léa Sample'), normName('Léo Sample'));
-  assert.notEqual(normName('Léa Sample'), normName('Sample'));
-  assert.equal(normName('Sample, Jordan'), 'jordan sample');
-  assert.equal(normName('Sample, Jordan A.'), 'jordan sample');
-  assert.equal(normName('Jordan Sample, Jr.'), 'jordan sample');
-  assert.equal(normName('Jordan Sample, CPA'), 'jordan sample');
-  assert.equal(normName('Sample,'), 'sample');
-  assert.equal(normName('Sample, Jordan, Jr.'), 'sample jordan jr'.split(' ').filter((t) => t !== 'jr').join(' '), 'two commas: not read as last-first');
-  assert.deepEqual(nameWords('Sample, José A.'), ['sample', 'jose']);
-});
-
 test('a name with no Latin letters is a name: matched by itself, and by no one else', () => {
   assert.equal(normName('李 伟'), '李 伟');
   assert.notEqual(normName('李 伟'), normName('王 芳'));
@@ -63,25 +36,6 @@ test('a name with no Latin letters is a name: matched by itself, and by no one e
   assert.equal(suppressedPerson([{ type: 'person', value: '李 伟' }], 'Robin Example', inst), null);
   assert.equal(suppressedPerson(entries, '', inst), null);
   assert.equal(suppressedPerson(entries, '!!!', inst), null);
-});
-
-test('an entry hashed the old way still matches, and a new entry does not suppress a different person', () => {
-  const inst = ['Acme Community Bank', 'fdic:99999'];
-  // Written by the old code for "José Sample" (the old form is "jos sample") and for "Sample, Jordan" (old: "sample jordan").
-  const old1 = [{ type: 'person', hashes: [H('person-at|jos sample|acme community bank')] }];
-  assert.ok(suppressedPerson(old1, 'José Sample', inst));
-  assert.ok(suppressedPerson(old1, 'Jos Sample', inst), 'the old match is not lost either');
-  const old2 = [{ type: 'person', hashes: [H('person|sample jordan')] }];
-  assert.ok(suppressedPerson(old2, 'Sample, Jordan', inst));
-  const old3 = [{ type: 'person', hashes: [H('person|jordan sample')] }];
-  assert.ok(suppressedPerson(old3, 'Sample, Jordan', inst), 'the new reading of "Sample, Jordan" meets an entry for "Jordan Sample"');
-  assert.ok(suppressedPerson(old3, 'Jordan Sample', ['Other Bank']), 'the name-only hash meets any bank, as before');
-  // Léa and Léo: the old form of both is "sample", so an old entry for one covers both (as before); a new entry covers one.
-  const lea = [{ type: 'person', hashes: personHashesStored('Léa Sample', inst) }];
-  assert.ok(suppressedPerson(lea, 'Lea Sample', inst));
-  assert.equal(suppressedPerson(lea, 'Léo Sample', inst), null);
-  assert.ok(suppressedPerson([{ type: 'person', hashes: [H('person-at|sample|acme community bank')] }], 'Léo Sample', inst), 'an old entry keeps matching what it matched');
-  assert.deepEqual(personHashesStored('Jordan Sample', inst), personHashes('Jordan Sample', inst), 'for an ASCII name the stored and the matched hashes are the same');
 });
 
 test('a page that names a suppressed person is found whatever the accents or the script', () => {
@@ -139,27 +93,6 @@ test('nothing that matched before stops matching: an entry made the old way (pla
   assert.equal(suppressedPerson([{ type: 'person', value: 'Jordan Sample' }], 'Robin Example', OLD_INSTS), null);
 });
 
-test('the comma rule: swap only a one-token left side and a one to three token right side with no suffix or credential; a credential trails off; the left side of a comma is also checked', () => {
-  assert.equal(normName('Sample, Jordan'), 'jordan sample');
-  assert.equal(normName('Sample, Jordan R.'), 'jordan sample');
-  assert.equal(normName('Sample, Jordan and Robin'), 'jordan and robin sample');
-  for (const n of ['Jordan Sample, MBA', 'Jordan Sample MBA', 'Jordan Sample, CFP', 'Jordan Sample, CCIM, SIOR', 'Jordan Sample, Jr.', 'Jordan Sample, Ph.D.']) assert.equal(normName(n), 'jordan sample', n);
-  assert.equal(normName('Jordan Sample, Chief Credit Officer'), 'jordan sample chief credit officer', 'written order, the comma ignored');
-  assert.equal(normName('Sample, Jordan Jr.'), 'sample jordan', 'a suffix on the right: no swap');
-  assert.equal(normName('Sample, Jordan, MBA'), 'sample jordan');
-  assert.equal(normName('Jordan Mai'), 'jordan mai', 'a credential that is also a surname stays while only two tokens remain');
-  assert.equal(normName('Jordan Mai Sample'), 'jordan mai sample');
-  // The check side tries more forms: the left side of the comma alone. The stored side stays one form.
-  const inst = ['Acme Community Bank'];
-  const stored = [{ type: 'person', hashes: personHashesStored('Jordan Sample', inst) }];
-  assert.ok(suppressedPerson(stored, 'Jordan Sample, Chief Credit Officer', inst));
-  assert.ok(suppressedPerson(stored, 'Jordan Sample, MBA', inst));
-  assert.ok(suppressedPerson([{ type: 'person', hashes: nameHashesStored('Jordan Sample') }], 'Jordan Sample, Chief Credit Officer', inst));
-  assert.equal(suppressedPerson(stored, 'Jordan, Chief Credit Officer', inst), null, 'a one-token left side is not tried alone');
-  assert.deepEqual(personHashesStored('Jordan Sample, Chief Credit Officer', inst), [H('person-at|jordan sample chief credit officer|acme community bank')], 'one canonical stored form');
-  assert.ok(personHashes('Jordan Sample, Chief Credit Officer', inst).length > personHashesStored('Jordan Sample, Chief Credit Officer', inst).length);
-});
-
 test('forget redacts a name with every letter of the fold table, as it is written or folded, at least what the old matcher removed', () => {
   for (const [ch, v] of Object.entries(LETTER_FOLD)) {
     const first = `A${ch}b`;                       // folds to "a" + v + "b"
@@ -175,13 +108,92 @@ test('forget redacts a name with every letter of the fold table, as it is writte
   assert.equal(personMatcher({ name: 'Jordan Sample' }, {}).redact('Jordan Sample and Jórdan Sample', 'strong'), '[removed] and Jórdan Sample');
 });
 
-test('an entry stored by the first version of the comma rule still matches the same typed name (the check tries every reading of a comma)', () => {
-  const inst = ['Acme Community Bank'];
-  // The first version swapped any one-comma name whose two sides had a name in them: right side, then left side.
-  for (const [typed, swapped] of [['Jordan Sample, MBA', 'mba jordan sample'], ['Sample Example, Jordan', 'jordan sample example'], ['Sample, Jordan', 'jordan sample'], ['Jordan Sample, Chief Credit Officer', 'chief credit officer jordan sample']]) {
-    for (const e of [{ type: 'person', hashes: [H(`person-at|${swapped}|acme community bank`)] }, { type: 'person', hashes: [H(`person|${swapped}`)] }]) assert.ok(suppressedPerson([e], typed, inst), `${typed} / ${swapped}`);
+
+// ---- Round four: one rule, stated in three sentences (see the comment in src/guard.mjs) ----------------------------------------------------
+// An independent copy of the default branch's guard, to compare the code with something other than itself.
+const defNorm = (s) => String(s ?? '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const defTokens = (name) => defNorm(name).split(' ').filter((t) => t.length > 1 && !HON.has(t));
+const defName = (n) => { const x = defTokens(n).join(' '); return x ? [H(`person|${x}`)] : []; };
+const defAt = (n, insts) => { const x = defTokens(n).join(' '); return x ? [...new Set(insts.map(defNorm).filter(Boolean))].map((i) => H(`person-at|${x}|${i}`)) : []; };
+const INST = ['Acme Community Bank'];
+
+test('invariant: for an ASCII name (no dotted Ph.D.) the first stored hash is byte for byte what the default branch made; 30,000 names', () => {
+  const chars = "abcdefgJORDANsample .-'_&0123456789!?/()\",";
+  const words = ['Jordan', 'Sample', 'Dr.', 'Mr', 'Jr.', 'III', 'A.', 'J.', 'MBA', 'Mai', 'CFA', 'Ph', 'D', 'PhD', 'van', 'der', "O'Neil", 'Sample-Example', '&', 'and', ',', 'Chief', 'Credit', 'Officer'];
+  let n = 0;
+  const check = (name) => {
+    n++;
+    if (/ph\.\s?d/i.test(name)) return;
+    const a = nameHashesStored(name);
+    const b = defName(name);
+    assert.deepEqual(a.slice(0, b.length), b, JSON.stringify(name));
+    if (!b.length) assert.deepEqual(a, [], JSON.stringify(name));
+    assert.deepEqual(personHashesStored(name, INST).slice(0, defAt(name, INST).length), defAt(name, INST), JSON.stringify(name));
+    assert.equal(normName(name), defTokens(name).join(' '), JSON.stringify(name));
+  };
+  let seed = 12345;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  for (let i = 0; i < 15000; i++) check(Array.from({ length: 3 + (i % 14) }, () => chars[rnd(chars.length)]).join(''));
+  for (let i = 0; i < 15000; i++) check(Array.from({ length: 1 + rnd(6) }, () => words[rnd(words.length)]).join(rnd(2) ? ' ' : ', '));
+  assert.ok(n >= 30000);
+});
+
+test('who is the same person: the expected results of the review', () => {
+  const plain = (a, b) => !!suppressedPerson([{ type: 'person', value: a }], b, INST);
+  const hashed = (a, b) => !!suppressedPerson([{ type: 'person', hashes: nameHashesStored(a) }], b, INST) && !!suppressedPerson([{ type: 'person', hashes: personHashesStored(a, INST) }], b, INST);
+  for (const [a, b] of [['Léa Sample', 'Léo Sample'], ['Jordan Müller', 'Jordan Möller'], ['Ana Sørensen', 'Ana Sårensen'], ['Jordan 李', 'Jordan 王'], ['李 Sample', '王 Sample'], ['Jordan Sample', 'Jordan Sample Mai'], ['Jordan Sample', 'Robin Example']]) {
+    assert.equal(plain(a, b), false, `plain ${a} / ${b}`);
+    assert.equal(plain(b, a), false, `plain ${b} / ${a}`);
+    assert.equal(hashed(a, b), false, `hashed ${a} / ${b}`);
   }
-  // The stored side is one canonical form.
-  assert.deepEqual(personHashesStored('Sample Example, Jordan', inst), [H('person-at|sample example jordan|acme community bank')]);
-  assert.deepEqual(personHashesStored('Jordan Sample, MBA', inst), [H('person-at|jordan sample|acme community bank')]);
+  assert.deepEqual(nameTokens('Nguyen Thi Mai'), ['nguyen', 'thi', 'mai']);
+  assert.notEqual(normName('Jordan Sample Mai'), normName('Jordan Sample'));
+  // By design: the Latin words of a name written in two scripts are a name.
+  for (const [a, b] of [['Jordan Sample', 'Jordan Sample (李明)'], ['Jordan Sample (李明)', 'Jordan Sample'], ['Jordan Sample (李明)', 'Jordan Sample (王伟)'], ['Jordan Sample', 'Jordan 李 Sample'], ['Jordan Sample', 'Jordan Sample 李明']]) {
+    assert.equal(plain(a, b), true, `plain ${a} / ${b}`);
+    assert.equal(hashed(a, b), true, `hashed ${a} / ${b}`);
+  }
+  assert.ok(suppressedPerson([{ type: 'person', hashes: nameHashesStored('李明 Sample') }], '李明 Robin', INST), 'the other-script words alone are a form too');
+  // A comma is a separator, and order does not matter on the check side.
+  for (const [a, b] of [['Garcia Lopez, Maria', 'Maria Garcia Lopez'], ['van der Example, Jordan', 'Jordan van der Example'], ['Sample, Dr. Jordan', 'Jordan Sample'], ['Sample Example, Jordan', 'Jordan Sample Example'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample', 'SAMPLE, Jordan A.'], ['Jordan Sample, MBA', 'Jordan Sample'], ['Jordan Sample, Chief Credit Officer', 'Jordan Sample'], ['Jordan Sample', 'Jordan Sample, Chief Credit Officer'], ['José Sample', 'Jose Sample']]) {
+    assert.equal(hashed(a, b), true, `hashed ${a} / ${b}`);
+    assert.equal(plain(a, b), true, `plain ${a} / ${b}`);
+  }
+  assert.deepEqual(nameTokens('Sample, Jordan'), ['sample', 'jordan'], 'a comma is only a separator');
+  assert.deepEqual(nameHashesStored('Jordan Sample, MBA'), [H('person|jordan sample mba'), H('person|jordan sample')]);
+  assert.deepEqual(nameHashesStored('Jordan Sample (李明)'), [H('person|jordan sample 李明'), H('person|jordan sample'), H('person|李明')]);
+  assert.deepEqual(nameHashesStored('Jordan 李'), [H('person|jordan 李')], 'nothing extra');
+  // A credential the honorific set does not know is part of the name unless a comma puts two words before it: a known limit, pinned here.
+  assert.equal(hashed('Jordan Sample MBA', 'Jordan Sample'), false);
+  assert.equal(hashed('Sample, Jordan, MBA', 'Jordan Sample'), false);
+  assert.equal(hashed('Jordan Sample, MBA', 'Jordan Sample'), true);
+  assert.equal(normName('Jordan Sample, Ph.D.'), 'jordan sample', 'a dotted Ph.D. is read as phd');
+});
+
+test('every entry the default branch could have stored for the reviewer\'s names still matches the same typed name; so does an earlier entry of this branch', () => {
+  let checked = 0;
+  for (const n of LEGACY_NAMES) {
+    if (!defTokens(n).length) continue;
+    const entries = [{ type: 'person', value: n }, { type: 'person', hashes: defName(n) }, { type: 'person', hashes: defAt(n, OLD_INSTS) }];
+    for (const e of entries) { assert.ok(suppressedPerson([e], n, OLD_INSTS), `${n} ${JSON.stringify(e).slice(0, 50)}`); checked++; }
+  }
+  assert.ok(checked > 120);
+  // Entries of the earlier commits of this branch, as the reviewer lists them.
+  for (const [stored, typed] of [['mba jordan sample', 'Jordan Sample, MBA'], ['jordan sample example', 'Sample Example, Jordan'], ['chief credit officer jordan sample', 'Jordan Sample, Chief Credit Officer'], ['jordan sample', 'Sample, Jordan']]) assert.ok(suppressedPerson([{ type: 'person', hashes: [H(`person|${stored}`)] }], typed), `${stored} / ${typed}`);
+});
+
+test('the chain: a plain opt-out for Léa does not stand in for Léo, so Léo\'s deletion writes its own entry and Léo stays suppressed after Léa is forgotten', async () => {
+  const { forgetInFolder } = await import('../src/forget.mjs');
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', account({ person: { name: 'Léo Sample', email: 'p1@acmebank.test' } }));
+  put(dir, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: 'Léa Sample', email: 'p2@beta.test' }, domains: [] }));
+  put(dir, 'suppression.json', { entries: [{ type: 'person', value: 'Léa Sample', reason: 'opt_out', added: '2026-11-01' }] });
+  await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: 'Acme Community Bank', rules, now: NOW });
+  let e = readJson(join(dir, 'suppression.json')).entries;
+  assert.equal(e.filter((x) => x.type === 'person' && !x.value).length, 1, 'Léo has an entry of his own');
+  await forgetInFolder({ dir, id: 'beta-bank', by: 'Pat Example', reason: 'deletion request', confirm: 'Beta Savings Bank', rules, now: NOW });
+  e = readJson(join(dir, 'suppression.json')).entries;
+  assert.ok(suppressedPerson(e, 'Léo Sample', ['Acme Community Bank', 'fdic:99999']));
+  assert.ok(suppressedPerson(e, 'Léa Sample', ['Beta Savings Bank']));
+  assert.ok(!JSON.stringify(e).includes('Sample'), 'hashes only');
 });

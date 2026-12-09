@@ -14,57 +14,62 @@ const addDays = (d, n) => new Date((dayNum(d) + n) * DAY).toISOString().slice(0,
 const emailParts = (e) => { const m = String(e ?? '').toLowerCase().match(/^([^@\s]+)@([^@\s]+)$/); return m ? { local: m[1], domain: m[2] } : null; };
 const phrase = (haystackNorm, needle) => { const n = norm(needle); return n.length > 1 && ` ${haystackNorm} `.includes(` ${n} `); };
 
-// A person's name for matching: NFKD with Latin accents folded, lower case, any script, "Last, First" read as "First Last", initials,
-// honorifics and suffixes dropped ("Dr. Jordan A. Sample, Jr.", "Sample, Jordan" and "jordan sample" are the same name; "José Sample" and
-// "Jose Sample" too; "Léa" and "Léo" are two). A name in another script is a name: the old form turned every run outside a-z0-9 into a
-// space, so such a name came out empty and matched every other one. Institutions keep `norm`.
-// Stored suppression hashes were made with the old form (legacyNormName), so nameHashes and personHashes return both wherever they
-// differ, and no entry stored before stops matching.
+// A person's name for matching, in three sentences. (1) The words of the name, folded (NFKD, the Latin accents and the letters of
+// LETTER_FOLD to plain letters, lower case, "&" as "and"), in any script, split at anything that is not a letter or a digit; an initial (one
+// Latin letter or digit) and the honorifics and suffixes of HONORIFICS are dropped, and a comma is only a separator. (2) A name is STORED as
+// those words in the order written, and also as the words before its first comma when they are two or more ("Jordan Sample, MBA"), and as
+// the Latin words alone and the other-script words alone when a name has both ("Jordan Sample (李明)"). (3) A name is CHECKED in every order
+// of every one of those forms, and in the old lossy form (below), so "Garcia Lopez, Maria" is "Maria Garcia Lopez", and an entry stored
+// before this change still matches. For an ASCII name the first stored form is byte for byte what it always was.
+// A credential that HONORIFICS does not know ("MBA", "MAI") is part of the name when it is written without a comma or after a one-word
+// left side: a known limit, stated in the docs. Institutions keep `norm`.
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
-// Credentials that follow a name ("Jordan Sample, MBA"). Dropped only at the end of the name and only while two tokens remain, so a surname
-// that is also a credential ("Jordan Mai") stays a name.
-const CREDENTIALS = new Set(['mba', 'cfp', 'jd', 'ccim', 'mai', 'sior', 'cmb', 'cma', 'cia', 'frm', 'pmp', 'cams', 'crcm']);
 // Letters that fold to Latin letters without decomposing under NFD. Exported so that the redaction of a name in a text is built from the SAME
 // table the name's tokens are (src/forget.mjs), and the two cannot drift.
 export const LETTER_FOLD = Object.freeze({ ø: 'o', ł: 'l', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i' });
 const FOLD_RE = new RegExp(`[${Object.keys(LETTER_FOLD).join('')}]`, 'g');
 const foldName = (s) => String(s ?? '').normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(FOLD_RE, (c) => LETTER_FOLD[c]).replace(/\bph\.\s?d\b/g, 'phd').replace(/&/g, ' and ');
+export const foldText = foldName;
 const tokensOf = (s) => foldName(s).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
 const initialOrHonorific = (t) => /^[a-z0-9]$/.test(t) || HONORIFICS.has(t);   // a single non-Latin character can be a whole name, so it stays
-const keepName = (tokens) => { const t = tokens.filter((x) => !initialOrHonorific(x)); while (t.length > 2 && CREDENTIALS.has(t.at(-1))) t.pop(); return t; };
-export function nameTokens(name) {
-  const s = String(name ?? '');
-  const parts = s.split(',');
-  if (parts.length === 2) {   // "Sample, Jordan": one comma, ONE token on the left, one to three on the right, none of them a suffix or a credential
-    const left = keepName(tokensOf(parts[0]));
-    const rawRight = tokensOf(parts[1]);
-    const right = rawRight.filter((t) => !initialOrHonorific(t));
-    if (left.length === 1 && right.length >= 1 && right.length <= 3 && !rawRight.some((t) => HONORIFICS.has(t) || CREDENTIALS.has(t))) return [...right, ...left];
-  }
-  return keepName(tokensOf(s));   // otherwise the comma is ignored and the order is as written ("Jordan Sample, Chief Credit Officer", "Jordan Sample, MBA")
-}
+export const nameTokens = (name) => tokensOf(name).filter((t) => !initialOrHonorific(t));
 export const normName = (name) => nameTokens(name).join(' ');
 // The words of a text, folded the same way (honorifics kept, no reordering, initials dropped): to look for a suppressed name in a page.
 export const nameWords = (text) => tokensOf(text).filter((t) => !/^[a-z0-9]$/.test(t));
-const legacyNormName = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t)).join(' ');
-// What a name is checked as. The old form and the new; and, for a name with a comma whose left side is two tokens or more ("Jordan Sample,
-// Chief Credit Officer"), the left side alone. More candidate forms is the safe direction on the check side. Never used to STORE an entry.
-const leftOfComma = (name) => { const parts = String(name ?? '').split(','); const l = parts.length >= 2 ? keepName(tokensOf(parts[0])) : []; return l.length >= 2 ? l.join(' ') : ''; };
-// With exactly one comma, every reading is a candidate: the written order, the swapped order whatever the length of the left side (what the
-// first version of this rule stored: right side then left side), and the left side alone.
-const commaForms = (name) => {
-  const parts = String(name ?? '').split(',');
-  if (parts.length !== 2) return [];
-  const L = tokensOf(parts[0]);
-  const R = tokensOf(parts[1]);
-  const l = L.filter((t) => !initialOrHonorific(t));
-  const r = R.filter((t) => !initialOrHonorific(t));
-  const out = [keepName([...L, ...R]).join(' ')];
-  if (l.length && r.length) out.push([...r, ...l].join(' '), [...keepName(R), ...keepName(L)].join(' '));
-  return out;
+// The old, lossy form: every run outside a-z0-9 is a space. It is only ever CHECKED, never stored, so an entry made with it still matches.
+const legacyTokens = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t));
+const isLatin = (t) => /^[\p{Script=Latin}\p{N}\p{M}]+$/u.test(t);
+// The token lists a name is stored as: [0] the written order; then the part before the first comma (two tokens or more); then, for a name in
+// two scripts, the Latin words alone (two or more) and the other words alone (two or more, or one of two characters or more).
+export function storedForms(name) {
+  const toks = nameTokens(name);
+  if (!toks.length) return [];
+  const out = [toks];
+  const comma = String(name ?? '').indexOf(',');
+  if (comma >= 0) { const left = nameTokens(String(name).slice(0, comma)); if (left.length >= 2 && left.length < toks.length) out.push(left); }
+  const latin = toks.filter(isLatin);
+  const other = toks.filter((t) => !isLatin(t));
+  if (latin.length && other.length) {
+    if (latin.length >= 2) out.push(latin);
+    if (other.length >= 2 || [...other[0]].length >= 2) out.push(other);
+  }
+  const seen = new Set();
+  return out.filter((l) => { const k = l.join(' '); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+// Every order of a token list: all permutations up to four tokens; above four, as written, reversed and each rotation.
+const orders = (t) => {
+  if (t.length <= 1) return [t];
+  if (t.length > 4) return [t, [...t].reverse(), ...t.slice(1).map((_, i) => [...t.slice(i + 1), ...t.slice(0, i + 1)])];
+  return t.flatMap((x, i) => orders([...t.slice(0, i), ...t.slice(i + 1)]).map((r) => [x, ...r]));
 };
-const nameForms = (name) => [...new Set([normName(name), legacyNormName(name), leftOfComma(name), ...commaForms(name)].filter(Boolean))];
-const ascii = (s) => !/[^\x00-\x7f]/.test(String(s ?? ''));
+// The forms a name is CHECKED as: every order of every stored form, and of the old form.
+const checkForms = (name) => {
+  const lists = [...storedForms(name), ...(legacyTokens(name).length ? [legacyTokens(name)] : [])];
+  return [...new Set(lists.flatMap((l) => orders(l).map((o) => o.join(' '))))];
+};
+// Two names are the same when they share a stored form, compared without regard to order (a plain entry holds the name in clear, so the old
+// lossy form is not needed, and is what made "Léa Sample" equal "Léo Sample").
+const sortedForms = (name) => new Set(storedForms(name).map((l) => [...l].sort().join(' ')));
 
 // Suppression without plain text (PRD E7-S3): a forgotten person stays suppressed as hashes, so the list never holds their name or
 // address, and the guard still matches them. An address is hashed alone; a person with each name the institution goes by (its name,
@@ -72,12 +77,11 @@ const ascii = (s) => !/[^\x00-\x7f]/.test(String(s ?? ''));
 const H = (s) => `sha256:${createHash('sha256').update(`valley-outbound|${s}`).digest('hex')}`;
 export const emailHashes = (email) => { const e = String(email ?? '').trim().toLowerCase(); return e ? [H(`email|${e}`)] : []; };
 const instsOf = (institutions) => [...new Set(institutions.map(norm).filter(Boolean))];
-// To MATCH: both forms. To STORE a new entry: the new form only, so an entry for "Léa Sample" does not also suppress "Léo Sample" (the old
-// form of both is "sample").
-export const nameHashes = (name) => nameForms(name).map((n) => H(`person|${n}`));
-export const personHashes = (name, institutions = []) => nameForms(name).flatMap((n) => instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)));
-export const nameHashesStored = (name) => { const n = normName(name); return n ? [H(`person|${n}`)] : []; };
-export const personHashesStored = (name, institutions = []) => { const n = normName(name); return n ? instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)) : []; };
+// To MATCH: every order of every form, and the old form. To STORE a new entry: the forms of storedForms, the written order first.
+export const nameHashes = (name) => checkForms(name).map((n) => H(`person|${n}`));
+export const personHashes = (name, institutions = []) => checkForms(name).flatMap((n) => instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)));
+export const nameHashesStored = (name) => storedForms(name).map((l) => H(`person|${l.join(' ')}`));
+export const personHashesStored = (name, institutions = []) => storedForms(name).flatMap((l) => instsOf(institutions).map((i) => H(`person-at|${l.join(' ')}|${i}`)));
 const hit = (e, hashes) => Array.isArray(e.hashes) && hashes.some((h) => e.hashes.includes(h));
 
 // Which suppression entry, if any, covers this address or this person at this institution. Shared by the guard and by the functions
@@ -90,10 +94,10 @@ export function suppressedEmail(entries, email) {
 export function suppressedPerson(entries, name, institutions = []) {
   if (!normName(name)) return null;
   const hs = [...nameHashes(name), ...personHashes(name, institutions)];
-  // A plain entry matches as it always did (the same words), and, when either name has a letter outside ASCII, when any form of the one
-  // (new, old, left of a comma) is a form of the other: "Jordan Sample" is still "Jordan Sample (李明)", in either direction.
-  const mine = new Set(nameForms(name));
-  const plain = (v) => (!!legacyNormName(name) && norm(v) === norm(name)) || (!(ascii(v) && ascii(name)) && nameForms(v).some((f) => mine.has(f)));
+  // A plain entry matches when its name and the typed name share a form, in any order. By design "Jordan Sample" is also "Jordan Sample (李明)"
+  // and "Jordan 李 Sample", and "Jordan Sample (李明)" is also "Jordan Sample (王伟)": the Latin words alone are a form.
+  const mine = sortedForms(name);
+  const plain = (v) => [...sortedForms(v)].some((f) => mine.has(f));
   return entries.find((x) => x?.type === 'person' && ((x.value && plain(x.value)) || hit(x, hs))) ?? null;
 }
 
