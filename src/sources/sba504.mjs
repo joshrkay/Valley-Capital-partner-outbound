@@ -29,7 +29,7 @@ import { fdicPaths } from './fdic.mjs';
 import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
-  buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase,
+  buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase, lenderPolicy, scrubSearches, readSearch,
   missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure,
 } from '../sba504.mjs';
 import { safeId } from '../store.mjs';
@@ -197,16 +197,23 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
     // The SBA's catalogue going back to an older file would move the stored state backwards (and mark loans unlisted): refused unless forced.
     if (!force && state.asOf && found.asOf < state.asOf) return fail(`The catalogue shows the file as of ${found.asOf}, which is older than the stored ${state.asOf}. Nothing was downloaded or written. If you mean to go back to it, force the pull (--force; on the Status page, the force box).`);
     // Unchanged only when the standing view AND the base are both of this file's date (a store from before the base existed is pulled once more).
-    if (!force && state.asOf === found.asOf && state.base?.asOf === found.asOf) {
+    // A base that already FAILED for this same as-of date (a metro over maxLoansPerDocument) is not retried by a refresh either: downloading the files
+    // again would fail the same way. Raise the cap (or narrow what the base keeps) and force the pull.
+    const baseFailedHere = !!state.base?.error && state.base?.failedAsOf === found.asOf;
+    if (!force && state.asOf === found.asOf && (state.base?.asOf === found.asOf || baseFailedHere)) {
       notes.push(`The catalogue shows as-of date ${found.asOf}, the one already stored: nothing was downloaded.`);
+      if (baseFailedHere && state.base?.asOf !== found.asOf) notes.push(`The stored data for searching failed for this same file (${state.base.error}). A refresh would fail the same way, so it was not tried again: fix config.json sba504.base, then force the pull.`);
+      const scrubbed = scrubSearches(dir, lenderPolicy({ institutions: institutions ?? readJson(fdicPaths(dir).institutions, {}), aliases: aliases ?? loadAliases(dir) }));
+      if (scrubbed) notes.push(`${scrubbed} saved search(es) held a person's name as lender and were rewritten without it.`);
       const line = finishRun(dir, run, { rowsRead: 0, quiet: true, notes, now: clock() });
-      return { runId: run.runId, outcome: line.outcome, action: 'unchanged', pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...counts, notes };
+      return { runId: run.runId, outcome: line.outcome, action: 'unchanged', pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...(baseFailedHere && state.base?.asOf !== found.asOf ? { baseError: state.base.error, baseFailedForThisFile: true } : {}), ...counts, notes };
     }
     // Read the files, one at a time, applying the standing filters (no filters given) and following every stored loan.
     const stored = readSba504Loans(dir);
     const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
-    const search = createSearch(resolveFilters({}, rules), rules, { stored });
-    const base = createBase(rules, { asOf: found.asOf });
+    const lenders = lenderPolicy({ institutions: inst, aliases: aliases ?? loadAliases(dir) });
+    const search = createSearch(resolveFilters({}, rules, { lenders }), rules, { stored, lenders });
+    const base = createBase(rules, { asOf: found.asOf, lenders });
     const fileInfo = [];
     let malformed = 0;
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
@@ -247,6 +254,9 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
           added: diff.added.length, changed: diff.changed.length, statusChanged: diff.statusChanges.length, unlisted: diff.newlyUnlisted.length, unchanged: diff.unchanged.length, stages: { place: sc.place, sector: sc.sector, status: sc.status, size: sc.size } } });
     }
     const index = suspect ? null : buildSba504Index({ dir, rules, now, runId: run.runId, institutions: inst, aliases });
+    // Saved searches stored before the person-lender rule (or holding a name the policy now withholds) are rewritten without it.
+    const scrubbed = suspect ? 0 : scrubSearches(dir, lenders);
+    if (scrubbed) notes.push(`${scrubbed} saved search(es) held a person's name as lender and were rewritten without it.`);
     if (baseError && !suspect) notes.push(`base: ${baseError}`);
     const line = finishRun(dir, run, { rowsRead: counts.rows, rowsWritten: suspect ? 0 : diff.added.length + diff.changed.length, rowsChanged: diff.changed.length, suspect, notes,
       ...(baseError && !suspect ? { outcome: 'failed', errors: [baseError] } : {}), now: clock() });
@@ -261,16 +271,21 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
 // runSba504Search: the same search with a principal's filters. Reads the files (the cache when there is one, else a download that is not
 // kept), writes nothing but a saved search, when a name is given and the result is under the cap. No diff, no change log, and the
 // standing view is not touched. `offline` uses the newest cached files and makes no request at all.
-export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filters = {}, name = null, force = false, offline = false, cacheDir = null, institutions, aliases, fetchImpl = globalThis.fetch, now = new Date(), clock = () => new Date(), sleep = realSleep, nowMs = () => Date.now() }) {
+export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filters = {}, name = null, overwrite = false, force = false, offline = false, cacheDir = null, institutions, aliases, fetchImpl = globalThis.fetch, now = new Date(), clock = () => new Date(), sleep = realSleep, nowMs = () => Date.now() }) {
   const ua = sba504UserAgent(cfg);
   const rules = sba504Rules({ config: cfg, buybox, metros });
-  const resolved = resolveFilters(filters, rules);   // refused before anything is requested
+  const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
+  const al = aliases ?? loadAliases(dir);
+  const match = lenderMatcher({ institutions: inst, aliases: al });
+  const resolved = resolveFilters(filters, rules, { lenders: match.policy });   // refused before anything is requested, logged, queued or stored
   if (name !== null && name !== undefined) safeId(name);   // a bad save name is refused here too, before any request and before the run is logged
   const run = startRun({ source: SOURCE_SEARCH, query: { search: name ?? null, filters: resolved.given }, now });
   const counts = { requests: 0, files: 0, rows: 0 };
   const notes = [];
   const fail = (msg) => { const line = finishRun(dir, run, { rowsRead: counts.rows, outcome: 'failed', errors: [msg], notes, now: clock() }); return { runId: run.runId, outcome: 'failed', action: 'failed', ...counts, errors: line.errors }; };
   try {
+    // A name already in use is refused before anything is read: a saved search is never replaced by accident (the command line may say --overwrite).
+    if (name && !overwrite && readSearch({ dir, name })) return fail(`A saved search named "${name}" already exists. Nothing was read or stored. Choose another name.`);
     const ctx = await openSite({ cfg, ua, fetchImpl, sleep, nowMs, offline });
     let found;
     if (offline) {
@@ -281,10 +296,7 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
       found = { asOf: c.asOf, files: c.files.map((n) => ({ name: n, url: null, title: n })), problems: [] };
     } else found = await readCatalogueFrom({ cfg, ctx });
     if (found.problems.length) return fail(found.problems.join(' '));
-    const inst = institutions ?? readJson(fdicPaths(dir).institutions, {});
-    const al = aliases ?? loadAliases(dir);
-    const match = lenderMatcher({ institutions: inst, aliases: al });
-    const search = createSearch(resolved, rules, { matchOf: (lender, state) => match(lender, state) });
+    const search = createSearch(resolved, rules, { matchOf: (lender, state) => match(lender, state), lenders: match.policy });
     const fileInfo = [];
     let malformed = 0;
     for await (const f of eachFile({ found, cfg, ctx, cacheDir, force })) {
@@ -300,7 +312,7 @@ export async function runSba504Search({ dir, sba504: cfg, buybox, metros, filter
     const { loans, counts: sc } = search.finish();
     const sum = summarizeLoans(loans, { match, institutions: inst });
     const result = { filters: resolved, loans, perBank: sum.perBank, review: sum.review, setAside: sum.setAside, counts: sc, totals: sum.totals };
-    const saved = name ? saveSearch({ dir, name, result, asOf: found.asOf, runId: run.runId, now, rules, match }) : null;
+    const saved = name ? saveSearch({ dir, name, result, asOf: found.asOf, runId: run.runId, now, rules, match, overwrite }) : null;
     if (saved && !saved.stored) notes.push(`not stored: ${saved.found} loans, over the cap of ${saved.cap}`);
     const line = finishRun(dir, run, { rowsRead: counts.rows, rowsWritten: saved?.stored ? 1 : 0, notes, quiet: true, now: clock() });
     return { runId: run.runId, outcome: line.outcome, action: 'searched', asOf: found.asOf, filters: describeFilters(resolved), ...counts, files: fileInfo, stages: sc, totals: sum.totals, result, saved, notes };
@@ -319,7 +331,8 @@ export function runSba504Base({ dir, sba504: cfg, buybox, metros, cacheDir, now 
   const why = cacheProblem(c);
   if (why) throw new Error(why);
   const run = startRun({ source: SOURCE_BASE, query: { base: true }, now });
-  const base = createBase(rules, { asOf: c.asOf });
+  const lenders = lenderPolicy({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
+  const base = createBase(rules, { asOf: c.asOf, lenders });
   let rows = 0, malformed = 0;
   const notes = [`base rebuilt from the cache (${c.asOf})`];
   for (const name of c.files) {

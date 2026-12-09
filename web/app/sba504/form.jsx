@@ -42,15 +42,23 @@ export default function SearchForm({ values, metros, sectors, statusGroups = und
           <span className="xs muted">Dollars; 2.5M and 750k work. A range above $25M needs both.</span>
         </label>
         <label htmlFor="f-status">Status
-          <select id="f-status" name="status" className="ctl" defaultValue={values.status}>
+          <select id="f-status" name="status" className="ctl" multiple size={5} defaultValue={String(values.status).split(',')}>
             {statusChoices(statusGroups).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+          <span className="xs muted">Hold Ctrl or Cmd to choose several.</span>
         </label>
         <label htmlFor="f-from">Approved from (year)
           <input id="f-from" name="approvedFrom" className="ctl" type="text" inputMode="numeric" defaultValue={values.approvedFrom} placeholder="2015" maxLength={10} />
         </label>
         <label htmlFor="f-to">Approved up to (year)
           <input id="f-to" name="approvedTo" className="ctl" type="text" inputMode="numeric" defaultValue={values.approvedTo} placeholder="2019" maxLength={10} />
+        </label>
+        <label htmlFor="f-cfrom">Charged off from (year)
+          <input id="f-cfrom" name="chargedOffFrom" className="ctl" type="text" inputMode="numeric" defaultValue={values.chargedOffFrom} placeholder="2020" maxLength={10} />
+        </label>
+        <label htmlFor="f-cto">Charged off up to (year)
+          <input id="f-cto" name="chargedOffTo" className="ctl" type="text" inputMode="numeric" defaultValue={values.chargedOffTo} placeholder="2022" maxLength={10} />
+          <span className="xs muted">Only with the status Charged off or Any status.</span>
         </label>
         <label htmlFor="f-lender">Lender
           <input id="f-lender" name="lender" className="ctl" type="text" defaultValue={values.lender} placeholder="fdic:12345 or the name as the SBA gives it" />

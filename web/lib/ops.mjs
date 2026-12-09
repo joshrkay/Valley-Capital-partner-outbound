@@ -456,8 +456,17 @@ export const queueEdgar = (client) => client.enqueue('sources.edgar', {});
 // sba504/searches/<name>.json. The parameters are checked here with the engine's own rules, so a bad filter is refused before it is queued,
 // and again by the worker.
 export async function queueSba504(client, { force = false, filters, name } = {}) {
-  const [{ sba504Rules, jobParams }, rules] = await Promise.all([engine('src/sba504.mjs'), loadRules()]);
-  const params = jobParams({ ...(force ? { force: true } : {}), ...(filters && Object.keys(filters).length ? { filters, name } : {}) }, sba504Rules({ config: rules.config.sba504, buybox: rules.buybox, metros: rules.metros }));
+  const [S, rules] = await Promise.all([engine('src/sba504.mjs'), loadRules()]);
+  const searching = !!(filters && Object.keys(filters).length);
+  // The institutions and aliases decide whether a name that reads like a person's is a bank's (lenderPolicy), so a refusal here is the worker's.
+  const snap = searching ? await client.load(['sources/fdic/institutions.json', 'candidates/aliases.json']) : { docs: {} };
+  const lenders = S.lenderMatcher({ institutions: snap.docs['sources/fdic/institutions.json'] ?? {}, aliases: snap.docs['candidates/aliases.json'] ?? {} }).policy;
+  const params = S.jobParams({ ...(force ? { force: true } : {}), ...(searching ? { filters, name } : {}) }, S.sba504Rules({ config: rules.config.sba504, buybox: rules.buybox, metros: rules.metros }), { lenders });
+  // A name already in use is refused here (and again by the worker, which would fail the job): a saved search is never replaced by a queued one.
+  if (params.name) {
+    const rel = S.searchRel(params.name);
+    if ((await client.load([rel])).docs[rel]) throw new Error(`A saved search named "${params.name}" already exists. Choose another name.`);
+  }
   return client.enqueue('sources.sba504', params);
 }
 
@@ -491,13 +500,15 @@ export async function sba504Page(client, { filters = {}, saved = null } = {}, { 
   const [snap, known, savedList] = await Promise.all([client.load(['sba504/state.json', 'sources/fdic/institutions.json', 'candidates/aliases.json']), knownBankKeys(rest), sba504SavedList(rest)]);
   const state = snap.docs['sba504/state.json'] ?? {};
   const institutions = snap.docs['sources/fdic/institutions.json'] ?? {}, aliases = snap.docs['candidates/aliases.json'] ?? {};
-  Object.assign(out, { known, savedList, asOf: state.asOf ?? null, newAsOf: state.baselineAsOf && state.baselineAsOf === state.asOf ? null : state.asOf ?? null, baseAsOf: state.base?.asOf ?? null, baseError: state.base?.error ?? null });
+  const policy = S.lenderMatcher({ institutions, aliases }).policy;
+  Object.assign(out, { known, savedList: savedList.map((r) => ({ ...r, filters: S.withheldFilters(r.filters, policy) })), asOf: state.asOf ?? null, newAsOf: state.baselineAsOf && state.baselineAsOf === state.asOf ? null : state.asOf ?? null, baseAsOf: state.base?.asOf ?? null, baseError: state.base?.error ?? null });
   const shape = (r) => ({ loans: S.withBanks(r.loans, { institutions, aliases }), perBank: [...r.perBank.values()], review: r.review, setAside: r.setAside, totals: r.totals, counts: r.counts, coverage: r.coverage, filters: S.describeFilters(r.filters), standing: !!r.standing });
   if (saved) {
     let name;
     try { name = S.searchName(saved); } catch (e) { return { ...out, kind: 'savedMissing', message: e.message }; }
-    const doc = (await client.load([S.searchRel(name)])).docs[S.searchRel(name)];
-    if (!doc) return { ...out, kind: 'savedMissing', message: `There is no saved search called "${name}".` };
+    const stored = (await client.load([S.searchRel(name)])).docs[S.searchRel(name)];
+    if (!stored) return { ...out, kind: 'savedMissing', message: `There is no saved search called "${name}".` };
+    const doc = S.withheldSearch(stored, policy);   // one with a person's name from before the rule is withheld on the way out
     return { ...out, kind: 'saved', saved: doc, asOf: doc.asOf,
       result: { loans: doc.loans ?? [], perBank: doc.perBank ?? [], review: doc.review ?? [], setAside: doc.setAside ?? [], totals: doc.counts ?? {}, counts: doc.counts ?? {}, coverage: { complete: true, limits: [], since: null }, filters: doc.filters, standing: false } };
   }
@@ -508,7 +519,7 @@ export async function sba504Page(client, { filters = {}, saved = null } = {}, { 
     return { ...out, kind: 'standing', result: shape(r), changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
   }
   let resolved;
-  try { resolved = S.resolveFilters(filters, R); } catch (e) { return { ...out, kind: 'refused', message: e.message }; }
+  try { resolved = S.resolveFilters(filters, R, { lenders: policy }); } catch (e) { return { ...out, kind: 'refused', message: e.message }; }
   const needs = S.baseNeeds(resolved, R);
   const rels = needs.outside.length ? [] : needs.cbsas.map(S.sba504BaseRel);
   const docs = {};
@@ -525,7 +536,9 @@ export async function saveSba504Search(client, { name, filters }) {
   const { S, R } = await sbaContext();
   const n = need(name, 'A name');
   S.searchName(n);
-  const resolved = S.resolveFilters(filters ?? {}, R);
+  const snap = await client.load(['sources/fdic/institutions.json', 'candidates/aliases.json']);
+  const lenders = S.lenderMatcher({ institutions: snap.docs['sources/fdic/institutions.json'] ?? {}, aliases: snap.docs['candidates/aliases.json'] ?? {} }).policy;
+  const resolved = S.resolveFilters(filters ?? {}, R, { lenders });
   const needs = S.baseNeeds(resolved, R);
   if (needs.outside.length) return { stored: false, kind: 'outside', reason: `This search needs the SBA's full file (${needs.outside.map((o) => o.text).join('; ')}). Queue it instead.` };
   const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);

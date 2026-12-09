@@ -38,6 +38,8 @@ export function parseDollars(v) {
   const s = String(v ?? '').trim();
   const m = /^\$?\s*(\d[\d,]*(?:\.\d+)?)\s*([kKmM])?$/.exec(s);
   if (!m) return s;
+  // Commas only as groups of three digits ("1,500,000", "1,500k"): "1,5M" is not $15,000,000, it is left as typed and refused in plain words.
+  if (m[1].includes(',') && !/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(m[1])) return s;
   const n = Number(m[1].replace(/,/g, '')) * ({ k: 1e3, m: 1e6 }[String(m[2] ?? '').toLowerCase()] ?? 1);
   return Number.isFinite(n) ? n : s;
 }
@@ -47,7 +49,7 @@ export function parseDollars(v) {
 // An empty box means "not given"; the default status (active) is not sent, so an untouched form is the standing view.
 export function readQuery(sp = {}) {
   const values = { sector: text(sp.sector), naics: text(sp.naics), metros: many(sp.metro), state: text(sp.state), county: text(sp.county), min: text(sp.min), max: text(sp.max),
-    status: text(sp.status) || 'active', approvedFrom: text(sp.approvedFrom), approvedTo: text(sp.approvedTo), lender: text(sp.lender), brand: text(sp.brand) };
+    status: many(sp.status).join(',') || 'active', approvedFrom: text(sp.approvedFrom), approvedTo: text(sp.approvedTo), chargedOffFrom: text(sp.chargedOffFrom), chargedOffTo: text(sp.chargedOffTo), lender: text(sp.lender), brand: text(sp.brand) };
   const filters = {};
   if (values.sector) filters.sector = values.sector;
   if (values.naics) filters.naics = values.naics;
@@ -59,6 +61,8 @@ export function readQuery(sp = {}) {
   if (values.status !== 'active') filters.status = values.status;
   if (values.approvedFrom) filters.approvedFrom = values.approvedFrom;
   if (values.approvedTo) filters.approvedTo = values.approvedTo;
+  if (values.chargedOffFrom) filters.chargedOffFrom = values.chargedOffFrom;
+  if (values.chargedOffTo) filters.chargedOffTo = values.chargedOffTo;
   if (values.lender) filters.lender = values.lender;
   if (values.brand) filters.brand = values.brand;
   const saved = text(sp.saved);
@@ -71,7 +75,7 @@ export function valuesOfFilters(given = {}) {
   const f = given ?? {};
   const list = (v) => (Array.isArray(v) ? v.join(',') : v ?? '');
   return { sector: list(f.sector), naics: list(f.naics), metros: Array.isArray(f.metro) ? f.metro : f.metro ? [f.metro] : [], state: list(f.state), county: list(f.county), min: f.min ?? '', max: f.max ?? '',
-    status: Array.isArray(f.status) ? f.status[0] ?? 'active' : f.status ?? 'active', approvedFrom: f.approvedFrom ?? '', approvedTo: f.approvedTo ?? '', lender: f.lender ?? '', brand: f.brand ?? '' };
+    status: Array.isArray(f.status) ? f.status.join(',') || 'active' : f.status ?? 'active', approvedFrom: f.approvedFrom ?? '', approvedTo: f.approvedTo ?? '', chargedOffFrom: f.chargedOffFrom ?? '', chargedOffTo: f.chargedOffTo ?? '', lender: f.lender ?? '', brand: f.brand ?? '' };
 }
 export function queryOf(values = {}, extra = {}) {
   const p = new URLSearchParams();
@@ -80,7 +84,7 @@ export function queryOf(values = {}, extra = {}) {
   for (const m of values.metros ?? []) put('metro', m);
   for (const k of ['state', 'county', 'min', 'max']) put(k, values[k]);
   if (values.status && values.status !== 'active') put('status', values.status);
-  for (const k of ['approvedFrom', 'approvedTo', 'lender', 'brand']) put(k, values[k]);
+  for (const k of ['approvedFrom', 'approvedTo', 'chargedOffFrom', 'chargedOffTo', 'lender', 'brand']) put(k, values[k]);
   for (const [k, v] of Object.entries(extra)) put(k, v);
   const s = p.toString();
   return s ? `?${s}` : '';

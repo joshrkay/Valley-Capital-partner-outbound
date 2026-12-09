@@ -229,9 +229,11 @@ test('the bank page reads that bank\'s 504 file; a bank with none gets nothing',
   fake.docs.set('candidates/latest.json', { path: 'candidates/latest.json', kind: 'json', body: { runId: 'score-1', items: [] }, text: null, version: 1 });
   const key = 'fdic:101';
   fake.candidates.set(key, { key, cert: '101', name: 'Example Hill Country Bank', tier: 'A', score: 50, metros: [], item: { key, name: 'Example Hill Country Bank', tier: 'A', score: 50, signals: [], metros: [] } });
-  const d = await ops.candidateDetail(client, key).catch(() => null);
-  if (d) { assert.ok(d.sba504?.counts?.projects >= 1); assert.equal(bankBlock(d.sba504, key).href, '/sba504?lender=fdic%3A101'); }
-  const none = await ops.candidateDetail(client, 'fdic:999').catch(() => null);
+  const d = await ops.candidateDetail(client, key);   // no catch: a throw fails the test
+  assert.ok(d, 'the bank page loads');
+  assert.ok(d.sba504?.counts?.projects >= 1);
+  assert.equal(bankBlock(d.sba504, key).href, '/sba504?lender=fdic%3A101');
+  const none = await ops.candidateDetail(client, 'fdic:999');
   assert.equal(none?.sba504 ?? null, null);
 });
 
@@ -270,4 +272,117 @@ test('the form\'s status choices follow the rule file\'s status groups, and CLOS
   assert.deepEqual(STATUS_CHOICES.map(([k]) => k), ['active', 'paid-in-full', 'charged-off', 'cancelled', 'closed', 'all']);
   assert.deepEqual(statusChoices(['paid-in-full', 'on-hold']).map(([k, v]) => [k, v]), [['active', 'Active'], ['paid-in-full', 'Paid in full'], ['on-hold', 'On hold'], ['all', 'Any status']], 'a group added to the rule file appears with no change here');
   assert.equal(statusWord('CLOSED'), 'Closed for another reason');
+});
+
+// ---- The second review: saved searches from before the person-lender rule, the lender filter, names taken, the form, the actions, the card -------------------
+import * as actions from '../lib/sba504-actions.mjs';
+import { back } from '../lib/sba504-actions.mjs';
+const PERSON_NAME = 'Zelda Quentin Marbury';
+const oldSavedDoc = () => ({ name: 'old', builtAt: '2026-12-01T00:00:00.000Z', runId: 'r0', asOf: '2026-09-30', contextOnly: true, note: 'n', area: 'a', notes: [],
+  filters: { given: { lender: PERSON_NAME }, standing: false, sectors: ['hospitality'], naicsPrefixes: ['7211'], place: { metros: ['19740'] }, firstMortgage: { minUsd: 1e6, maxUsd: 25e6 }, statuses: ['all'], approved: { from: null, to: null }, chargedOff: { from: null, to: null }, lender: 'zelda quentin marbury', brand: null },
+  counts: { projects: 1, firstMortgageDollars: 2500000 }, perBank: [], review: [], setAside: [],
+  loans: [{ id: 'sba504:x', status: 'EXEMPT', lender: { name: PERSON_NAME, city: 'Anytown', state: 'CO' }, projectState: 'CO', firstMortgageDollars: 2500000, site: { street: '1 Quillon Way', city: 'Anytown', state: 'CO' }, bank: null, lenderMatch: 'set-aside' }] });
+
+test('W1: a saved search stored before the rule shows no person\'s name on the page, in its rows or its filters, or in the list of saved searches', async () => {
+  const { client, rest, fake } = await world();
+  fake.docs.set('sba504/searches/old.json', { path: 'sba504/searches/old.json', kind: 'json', body: oldSavedDoc(), text: null, version: 1 });
+  const d = await pg(client, { saved: 'old' }, { rest });
+  assert.equal(d.kind, 'saved');
+  const rows = loanRows(d.result.loans);
+  assert.equal(rows[0].lender, '(a person named as lender: name withheld)');
+  assert.ok(!JSON.stringify(d).includes('Marbury'), 'nothing in the page data, including the filters and the list');
+  assert.ok(!filtersInWords(d.saved.filters).includes('Marbury'));
+});
+
+test('W2/W4: the queue path refuses a person\'s name in any punctuation, and a name that is taken; nothing is queued', async () => {
+  const { client, fake } = await world();
+  for (const lender of ['Zelda Quentin Marbury', 'Zelda Quentin (Marbury)', 'ZELDA/QUENTIN MARBURY', 'Zelda Quentin Marbury:']) await assert.rejects(ops.queueSba504(client, { filters: { state: 'UT', lender }, name: 'person-search' }), /reads as a person/, lender);
+  fake.docs.set('sba504/searches/taken.json', { path: 'sba504/searches/taken.json', kind: 'json', body: { name: 'taken' }, text: null, version: 1 });
+  await assert.rejects(ops.queueSba504(client, { filters: { state: 'UT' }, name: 'taken' }), /"taken" already exists/);
+  assert.equal(fake.jobs.length, 0, 'nothing was queued');
+  await ops.queueSba504(client, { filters: { state: 'UT' }, name: 'free-name' });
+  assert.equal(fake.jobs.length, 1);
+});
+
+test('W5: every status and the charge-off range travel through the URL and back into the form; the saved search runs as saved', () => {
+  const given = { sector: ['hospitality'], metro: ['19740'], status: ['paid-in-full', 'charged-off'], chargedOffFrom: '2020', chargedOffTo: '2022', approvedFrom: '2015' };
+  const link = queryOf(valuesOfFilters(given));
+  const again = readQuery(spFromString(link));
+  assert.deepEqual(again.filters.status, 'paid-in-full,charged-off');
+  assert.deepEqual([again.filters.chargedOffFrom, again.filters.chargedOffTo, again.filters.approvedFrom], ['2020', '2022', '2015']);
+  assert.deepEqual(readQuery({ status: ['paid-in-full', 'charged-off'] }).filters.status, 'paid-in-full,charged-off', 'the form\'s repeated status boxes');
+  assert.equal(readQuery({}).values.status, 'active');
+});
+
+test('W6: a comma in a dollar amount is a thousands separator only', () => {
+  assert.equal(parseDollars('1,5M'), '1,5M');
+  assert.equal(parseDollars('1,500k'), 1500000);
+  assert.equal(parseDollars('$1,500,000'), 1500000);
+  assert.equal(parseDollars('1,50'), '1,50');
+  assert.equal(parseDollars('2.5M'), 2500000);
+  assert.match(plainRefusal('Filter min must be a dollar amount from 0 to 10,000,000,000.'), /^The smallest first mortgage must be a dollar amount/);
+});
+
+test('W10: the actions check the principal, validate, flash and redirect to the same search', async () => {
+  const seen = { flash: [], redirect: [] };
+  const redirect = (to) => { seen.redirect.push(to); throw new Error(`NEXT_REDIRECT ${to}`); };
+  const deps = (ctx) => ({ requirePrincipal: async () => ctx, flash: async (k, t) => seen.flash.push([k, t]), redirect });
+  const fd = (o) => ({ get: (k) => o[k] ?? null });
+  const queued = [];
+  const fakeOps = { queueSba504: async (c, p) => { queued.push(p); if (p.name === 'taken') throw new Error('A saved search named "taken" already exists. Choose another name.'); return 1; }, saveSba504Search: async (c, p) => ({ stored: p.name === 'ok', found: 3, reason: 'The search found 9000 loans, more than the 3000 a stored search may hold.' }) };
+  const q = 'state=UT&status=all';
+  const want = `/sba504${queryOf(readQuery(spFromString(q)).values)}`;
+  // Not a principal: back to the sign-in page, nothing run.
+  await assert.rejects(back(fd({ q }), actions.refresh(fd({}), fakeOps), deps({ denied: true })), /NEXT_REDIRECT \/login/);
+  assert.deepEqual([queued.length, seen.flash.length], [0, 0]);
+  // Refresh: queued, the same search shown again with a message.
+  await assert.rejects(back(fd({ q }), actions.refresh(fd({ force: 'on' }), fakeOps), deps({ client: {} })), /NEXT_REDIRECT/);
+  assert.deepEqual(queued.at(-1), { force: true });
+  assert.equal(seen.flash.at(-1)[0], 'ok');
+  assert.equal(seen.redirect.at(-1), want);
+  // Queue: the form's copy of the search is re-read and its filters passed; a refusal is a plain flash, and the redirect is the same search.
+  await assert.rejects(back(fd({ q, name: 'utah-all' }), actions.queueSearch(fd({ q, name: 'utah-all' }), fakeOps), deps({ client: {} })), /NEXT_REDIRECT/);
+  assert.deepEqual(queued.at(-1), { filters: { state: 'UT', status: 'all' }, name: 'utah-all' });
+  assert.equal(seen.flash.at(-1)[0], 'ok');
+  await assert.rejects(back(fd({ q, name: 'taken' }), actions.queueSearch(fd({ q, name: 'taken' }), fakeOps), deps({ client: {} })), /NEXT_REDIRECT/);
+  assert.deepEqual([seen.flash.at(-1)[0], /already exists/.test(seen.flash.at(-1)[1])], ['error', true]);
+  assert.equal(seen.redirect.at(-1), want);
+  // Save: stored, or the engine's reason in words.
+  await assert.rejects(back(fd({ q, name: 'ok' }), actions.saveSearch(fd({ q, name: 'ok' }), fakeOps), deps({ client: {} })), /NEXT_REDIRECT/);
+  assert.deepEqual(seen.flash.at(-1), ['ok', 'Saved as "ok": 3 loans.']);
+  await assert.rejects(back(fd({ q, name: 'big' }), actions.saveSearch(fd({ q, name: 'big' }), fakeOps), deps({ client: {} })), /NEXT_REDIRECT/);
+  assert.equal(seen.flash.at(-1)[0], 'error');
+  // The page's own file wires the real ones through one shared path.
+  assert.match(src('app/sba504/actions.js'), /A\.back\(fd, fn, \{ requirePrincipal: \(\) => requirePrincipal\(\), flash, redirect \}\)/);
+});
+
+test('W10: the bank page\'s card shows that bank\'s counts, labels and a link, and nothing when the bank has none', async () => {
+  const { client } = await world();
+  const file = (await client.load(['sba504/banks/fdic-101.json'])).docs['sba504/banks/fdic-101.json'];
+  const b = bankBlock(file, 'fdic:101');
+  assert.ok(b.projects >= 1);
+  assert.match(b.dollars, /^\$[\d,]+$/);
+  assert.equal(b.href, '/sba504?lender=fdic%3A101');
+  assert.ok(b.notes.length === 4 && b.notes.every((n) => typeof n === 'string'), 'the four honest labels travel with the card');
+  assert.match(b.context, /principals only/i);
+  assert.equal(bankBlock(null, 'fdic:101'), null);
+  assert.equal(bankBlock({ counts: { projects: 0 } }, 'fdic:101'), null);
+  const card = src('app/candidates/[key]/sba504.jsx');
+  assert.match(card, /if \(!b\) return null;/);
+  for (const part of ['b.projects', 'b.dollars', 'b.largest', 'b.metros', 'b.years', 'b.asOf', 'b.context', 'href={b.href}', 'b.notes.map']) assert.ok(card.includes(part), part);
+  assert.doesNotMatch(card, /BorrName|street|lender\.name/i, 'no borrower and no address on the card');
+});
+
+test('W7 check: a search loads only the base documents of the metros its filters name (and none for a search the base cannot answer)', async () => {
+  const { client, rest } = await world();
+  const loaded = [];
+  const spy = { ...client, load: async (rels, ...r) => { loaded.push(...rels); return client.load(rels, ...r); }, unitOfWork: client.unitOfWork };
+  await pg(spy, { metro: '19740', min: 0, max: 99e6 }, { rest });
+  assert.deepEqual(loaded.filter((r) => r.startsWith('sba504/base/')), ['sba504/base/19740.json']);
+  loaded.length = 0;
+  await pg(spy, { metro: ['19740', '29820'] }, { rest });
+  assert.deepEqual(loaded.filter((r) => r.startsWith('sba504/base/')).sort(), ['sba504/base/19740.json', 'sba504/base/29820.json']);
+  loaded.length = 0;
+  await pg(spy, { state: 'UT' }, { rest });
+  assert.deepEqual(loaded.filter((r) => r.startsWith('sba504/base/')), [], 'a state search needs the full file: no base document is read');
 });

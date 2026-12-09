@@ -10,7 +10,7 @@ import { verifyFdic, verifyEdgar } from './src/sources/verify.mjs';
 import { runFilings, verifyFilings, loadFilingRules, discoveredFilers } from './src/sources/filings.mjs';
 import { runFdicSales, verifyFdicSales } from './src/sources/fdicsales.mjs';
 import { runSba504, runSba504Search, runSba504Base } from './src/sources/sba504.mjs';
-import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
+import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';
 import { loadAliases } from './src/candidates.mjs';
 import { runFdicOrders, verifyFdicOrders } from './src/sources/fdicorders.mjs';
@@ -211,7 +211,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound sba504 status | changes                the last pull; the last quarter's change log (new loans; status changes by old and new value)
   outbound sba504 base                            rebuild the stored base (every 504 loan in the six metros, which the web app searches) from the
                                                   cached raw files: no download, nothing else is touched. Prints the loans and size per metro.
-  outbound sba504 search [filters] [--save NAME] [--principals] [--force] [--offline] [--json]
+  outbound sba504 search [filters] [--save NAME [--overwrite]] [--principals] [--force] [--offline] [--json]
                                                   the same search with your filters (the standing view is it with none). Filters, all optional:
                                                     --sector hospitality | --naics 7211,7225        a rule-file sector, or NAICS prefixes
                                                     --metro denver,"las vegas" | --state CO,AZ | --state CO --county "Clear Creek"
@@ -841,7 +841,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     }
     if (sub === 'search') {   // ONE search, with the principal's filters; the standing view is the same search with none
       const filters = filtersFromFlags(flags);
-      const r = await runSba504Search({ dir, sba504: cfg, buybox: rules.buybox, metros: rules.metros, filters, name: opt(flags, 'save') ?? null, force: !!flags.force, offline: !!flags.offline, cacheDir });
+      const r = await runSba504Search({ dir, sba504: cfg, buybox: rules.buybox, metros: rules.metros, filters, name: opt(flags, 'save') ?? null, overwrite: !!flags.overwrite, force: !!flags.force, offline: !!flags.offline, cacheDir });
       if (r.outcome === 'failed') { process.exitCode = 1; return out(r.errors.join('\n')); }
       const perBank = [...r.result.perBank.values()].sort((a, b) => b.firstMortgageDollars - a.firstMortgageDollars || (a.key < b.key ? -1 : 1));
       const t = r.totals;
@@ -854,8 +854,9 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (sub === 'searches') {   // saved searches, from the stored files: no network
       const name = opt(flags, 'name');
       if (!name) { const names = listSearches(dir); return out(names.length ? `Saved searches:\n${names.map((n) => { const s = readSearch({ dir, name: n }); return `  ${n}  file as of ${s?.asOf}, ${s?.loans?.length ?? 0} loan(s), ${dollars(s?.counts?.firstMortgageDollars)}`; }).join('\n')}` : 'No search is saved. Run one with --save NAME: outbound sba504 search --save NAME ...'); }
-      const s = readSearch({ dir, name });
-      if (!s) throw new Error(`No saved search "${name}".`);
+      const stored = readSearch({ dir, name });
+      if (!stored) throw new Error(`No saved search "${name}".`);
+      const s = withheldSearch(stored, lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) }).policy);   // a search stored before the person-lender rule is withheld on the way out
       return out(`${s.note}\nSearch ${s.name}, file as of ${s.asOf}, saved ${s.builtAt}. Filters: ${JSON.stringify(s.filters)}\n${s.loans.length} loan(s), ${dollars(s.counts?.firstMortgageDollars)}.\n\n${s.perBank.map(bankLine).join('\n')}${labels(s.notes)}${flags.principals ? `\n\nPrincipals only:\n${s.loans.map(loanLine).join('\n\n')}` : '\n\nThe loan list is for principals: add --principals.'}`);
     }
     throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | review | match | status | changes | base | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');

@@ -232,7 +232,12 @@ test('a base over the cap fails the base step loudly: the standing view is still
   assert.equal(st.base.failedAsOf, ASOF);
   assert.equal(readBaseDoc({ dir, cbsa: DEN }), null, 'no partial base');
   const next = await pull(dir, site, { cfg: { base: { ...config().base, maxLoansPerDocument: 5 } } });
-  assert.equal(next.action, 'pulled', 'the base is still missing, so the next run tries again rather than saying nothing to do');
+  assert.equal(next.action, 'unchanged', 'a base that failed for this same as-of date is not downloaded again by a refresh (it would fail the same way)');
+  assert.equal(next.baseFailedForThisFile, true);
+  assert.match(next.notes.join(' '), /failed for this same file.*force the pull/);
+  assert.equal(site.downloads(), 2, 'nothing was downloaded');
+  const forced = await pull(dir, site, { force: true });
+  assert.equal(forced.action, 'pulled', 'forced, it tries again');
 });
 
 test('the second quarter: loans that were paid off stay in the base with their new status; a loan the file no longer lists leaves it', async () => {
