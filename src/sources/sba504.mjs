@@ -29,7 +29,7 @@ import { fdicPaths } from './fdic.mjs';
 import { loadAliases } from '../candidates.mjs';
 import {
   sba504Rules, sba504Paths, readSba504State, readSba504Loans, readTable, decodeFile, createSearch, resolveFilters, summarizeLoans, lenderMatcher, diffLoans, writeLoanDiff,
-  buildSba504Index, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase, lenderPolicy, scrubSearches, readSearch,
+  buildSba504Index, bankFilesLackBrands, saveSearch, describeFilters, REQUIRED_COLUMNS, tidy, createBase, baseDocuments, writeBase, lenderPolicy, scrubSearches, readSearch,
   missingFileStems, missingFilesSentence, malformedNote, tooMalformed, malformedFailure,
 } from '../sba504.mjs';
 import { safeId } from '../store.mjs';
@@ -205,6 +205,12 @@ export async function runSba504({ dir, sba504: cfg, buybox, metros, force = fals
       if (baseFailedHere && state.base?.asOf !== found.asOf) notes.push(`The stored data for searching failed for this same file (${state.base.error}). A refresh would fail the same way, so it was not tried again: fix config.json sba504.base, then force the pull.`);
       const scrubbed = scrubSearches(dir, lenderPolicy({ institutions: institutions ?? readJson(fdicPaths(dir).institutions, {}), aliases: aliases ?? loadAliases(dir) }));
       if (scrubbed) notes.push(`${scrubbed} saved search(es) held a person's name as lender and were rewritten without it.`);
+      // Bank files written before brand counts were kept are rebuilt from the stored loans (no download), so a refresh is enough to give a store from
+      // before the brand route its counts.
+      if (bankFilesLackBrands(dir)) {
+        const c = buildSba504Index({ dir, rules, now: clock(), runId: run.runId, institutions, aliases });
+        notes.push(`Bank files written before brand counts were kept were rebuilt from the stored loans (${c.bankFilesWritten} written); nothing was downloaded.`);
+      }
       const line = finishRun(dir, run, { rowsRead: 0, quiet: true, notes, now: clock() });
       return { runId: run.runId, outcome: line.outcome, action: 'unchanged', pulled: false, forced: false, asOf: found.asOf, stored: state.asOf, ...(baseFailedHere && state.base?.asOf !== found.asOf ? { baseError: state.base.error, baseFailedForThisFile: true } : {}), ...counts, notes };
     }

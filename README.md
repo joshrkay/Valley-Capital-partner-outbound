@@ -554,6 +554,7 @@ It stores no message text, and writes an audit line for every decision.
 | `triage.json` | The weekly triage: the window, what counts as act now and watch, the calendar settings and staleness limits; every value a placeholder |
 | `routes.json` | Routes to the decision-maker: which playbook topics feed which route, the route order, tiers, matching, consent and currency; every value a placeholder |
 | `events.json` | The forum event list (PRD E22-S2): public conference and association event pages the briefer reads for `bank.memberships`, chosen by the bank's metros and states; never attendee lists, member pages or logins. Every entry is a `[CONFIRM]` placeholder until a principal checks the page and its terms (docs/data-sources.md 2.4) |
+| `brands.json` | The hotel brand families (PRD E22-S8, docs/sba-504.md section 11): for each, the parent company to approach and the exact franchise names the SBA 504 file gives for it; companies only, never people, and public source pages only. Used by the brand route (`src/routes.mjs`) and `outbound sba504 brands`, never by a model. Every entry is a `[CONFIRM]` placeholder until a principal confirms it |
 | `supabase/migrations/` | The platform's tables, access rules and functions. Structure only, no data |
 | `web/` | The principals' web app (Next.js) |
 | `.github/workflows/` | The platform worker's schedule (off until enabled) |

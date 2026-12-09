@@ -4,6 +4,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO, SITE } from './paths.mjs';
+import { loadBrands } from './brands.mjs';
 
 const json = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
@@ -44,6 +45,7 @@ export function loadRules(root = REPO) {
     scoring: o('scoring.json'),
     triage: o('triage.json'),
     routes: o('routes.json'),
+    brands: loadBrands(root),   // the hotel brand families (brands.json): companies only; used by the brand route (src/routes.mjs), never by a model
     desk: json(join(site, 'desk/lint.json')),
     bankAvoid: siteRules.rules.find((r) => r.scope === '/banks/')?.avoid ?? [],
     pages: sitePages(site),

@@ -21,6 +21,7 @@ import { runDrafter } from '../src/draft.mjs';
 import { runBriefer } from '../src/research.mjs';
 import { runTriage } from '../src/triage.mjs';
 import { callLoads } from '../src/calls.mjs';
+import { buildRoutes, routesLoads } from '../src/routes.mjs';
 import { runSba504, runSba504Search } from '../src/sources/sba504.mjs';
 import { sba504Paths, readSba504Bank } from '../src/sba504.mjs';
 import { fakeFdic, METROS, TABLES } from './fdic-fake.mjs';
@@ -159,4 +160,31 @@ test('the base (sba504/base/<cbsa>.json) is loaded by the source\'s own list alo
   assert.ok(!JSON.stringify(snap.docs['sba504/base/19740.json']).includes('Zephyrine'), 'and never a borrower\'s name');
   const full = snapshotFromDir(dir);
   assert.ok(!Object.keys(full.docs).some((p) => p.startsWith('cache/')));
+});
+
+// The brand route is the one deliberate, narrow widening of "only the SBA 504 action reads SBA 504 data": the routes action reads ONE document, its
+// own bank's file (counts and dollars by franchise name). Proved on a real pull: it cannot read the loans, the base, a saved search, the review
+// list, the state or another bank's file, and what it reads holds no address, borrower or loan id.
+test('the routes action reads only its own bank\'s SBA 504 file, built from a real pull; the loans, the base, the review list and other banks stay unloaded', async () => {
+  const dir = await world();
+  await pull(dir, fakeSba({ quarters: [Q1()] }));
+  await runSba504Search({ dir, sba504: { ...rules.config.sba504, minIntervalMs: 0 }, buybox: rules.buybox, metros: rules.metros, filters: { state: 'UT' }, name: 'utah', fetchImpl: fakeSba({ quarters: [Q1()] }).fetchImpl, now: NOW, sleep: async () => {}, nowMs: () => 0 });
+  const a = { ...account(), id: 'brand-bank', institutionKey: 'fdic:101' };
+  put(dir, 'accounts/brand-bank.json', a);
+  put(dir, 'senders.json', { senders: [SENDER] });
+  put(dir, 'suppression.json', { entries: [] });
+  const prefixes = routesLoads('brand-bank', 'fdic:101');
+  assert.deepEqual(prefixes.filter((p) => p.startsWith('sba504')), ['sba504/banks/fdic-101.json']);
+  const snap = snapshotFromDir(dir);
+  const other = Object.keys(snap.docs).find((p) => /^sba504\/banks\/fdic-\d+\.json$/.test(p) && p !== 'sba504/banks/fdic-101.json');
+  const { result } = await withUnitOfWork({ load: async () => snap, flush: async () => {} }, prefixes, async (root) => {
+    for (const p of ['sba504/loans.json', 'sba504/review.json', 'sba504/state.json', 'sba504/changes.jsonl', 'sba504/searches/utah.json', 'sba504/base/19740.json', ...(other ? [other] : [])]) assert.throws(() => readJson(join(root, p)), /was not loaded/, p);
+    return buildRoutes({ dir: root, id: 'brand-bank', rules, now: NOW, env: {} });
+  });
+  const brands = result.routes.filter((r) => r.type === 'brand');
+  assert.ok(brands.some((r) => r.target.name === 'Example Inns'), 'the invented brand is a route');
+  const text = JSON.stringify(result);
+  for (const leak of ['Zephyrine', 'Quillon', 'Mesa Drive', '4417', 'Example Development Company', 'sba504:']) assert.ok(!text.includes(leak), `the routes record holds "${leak}"`);
+  // Scoring and the triage still read neither the bank file nor the routes.
+  for (const p of ['sba504/banks/fdic-101.json', 'routes/brand-bank.json']) { assert.ok(!LOADS.score.some((x) => covers(x, p)), `score covers ${p}`); assert.ok(!LOADS.triage.some((x) => covers(x, p)), `triage covers ${p}`); }
 });

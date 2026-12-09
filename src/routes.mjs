@@ -8,6 +8,9 @@
 //            never into a bank, and every line that shows it says so.
 //   board    a director or officer who connects to someone in the firm's network: bank.board and bank.people findings.
 //   forum    a shared association or forum: bank.memberships findings, against a principal's memberships.
+//   brand    a hotel brand (a franchisor) on the bank's SBA 504 hotel first mortgages: the counts in that bank's own SBA 504 file, listed as a
+//            way in to the bank (the brand's franchise lender-relations or development team). The target is the brand as a company, never a
+//            person; the evidence is the census (the file's date, the number of hotels, the dollars as approved), never a loan or an address.
 //
 // The lender side is matched against the firm's network (src/network.mjs) by normalized names and organizations, equality only. No match
 // means no route: nothing is guessed. A lender-side name is used only when it is in a quote that was checked against retrieved text. Each
@@ -25,11 +28,12 @@ import { LOADS } from './uow.mjs';
 import { loadContext, checkTouch, touchFromAccount, norm, emailCheck } from './guard.mjs';
 import { eventsOf, actingSeller, resolveParty, isMers } from './sales.mjs';
 import { readNetwork, networkPath, entryOf, personKey, firmKey, normName } from './network.mjs';
+import { readBankBrands, bankFileRel, franchiseKey, brandUnits, clip, CENSUS_LABELS } from './brands.mjs';
 
-export const ROUTE_TYPES = Object.freeze(['direct', 'counsel', 'advisor', 'board', 'forum']);
+export const ROUTE_TYPES = Object.freeze(['direct', 'counsel', 'advisor', 'board', 'brand', 'forum']);
 export const TIERS = Object.freeze(['reported', 'observed', 'inferred']);   // strongest first
 const TOPICS = ['officer', 'board', 'counsel', 'advisor', 'membership'];
-const TYPE_LABEL = { direct: 'Direct', counsel: 'Counsel', advisor: 'Advisor', board: 'Board', forum: 'Forum' };
+const TYPE_LABEL = { direct: 'Direct', counsel: 'Counsel', advisor: 'Advisor', board: 'Board', brand: 'Brand', forum: 'Forum' };
 export const INTERNAL_NOTE = 'Internal: for the firm\'s principals only. Nothing here is sent, and nothing is drafted or sent to a network contact or an intermediary. A route relaxes no guard rule.';
 const NOTHING_SENT = 'Nothing here is drafted or sent. The system never writes to a network contact or an intermediary, and a route relaxes no guard rule: the guard still checks every touch to the bank.';
 
@@ -49,12 +53,14 @@ const pageDate = (p) => { const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(S
 const ageDays = (date, now) => Math.floor((now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY);
 
 export const routesPaths = (dir, id) => ({ json: join(dir, 'routes', `${safeId(id)}.json`), md: join(dir, 'routes', `${safeId(id)}.md`) });
-// What a routes action loads in a unit of work: LOADS.routes, narrowed to one account. A county counsel feeder, once one exists, adds its
-// own stored file here.
-export function routesLoads(id) {
+// What a routes action loads in a unit of work: LOADS.routes, narrowed to one account, plus exactly one more document: the account's own
+// bank's SBA 504 file (the brand counts), when the account has an FDIC certificate. Never the SBA 504 loans, base, searches or review list.
+// A county counsel feeder, once one exists, adds its own stored file here.
+export function routesLoads(id, institutionKey = null) {
   safeId(id);
   const narrow = { 'accounts/': [`accounts/${id}.json`], 'research/': [`research/${id}.json`], 'routes/': [`routes/${id}.json`, `routes/${id}.md`] };
-  return LOADS.routes.flatMap((p) => narrow[p] ?? [p]);
+  const bank = bankFileRel(institutionKey);
+  return [...LOADS.routes.flatMap((p) => narrow[p] ?? [p]), ...(bank ? [bank] : [])];
 }
 
 // ---- The rules file (routes.json) -----------------------------------------------------------------------------------------------
@@ -66,7 +72,7 @@ export function validateRoutesRules(r) {
   const order = r.order?.types;
   if (!Array.isArray(order) || order.length !== ROUTE_TYPES.length || [...order].sort().join() !== [...ROUTE_TYPES].sort().join()) e.push(`order.types must list each of ${ROUTE_TYPES.join(', ')} once`);
   for (const s of ['government', 'regulator', 'company', 'press', 'other']) if (!TIERS.includes(r.tiers?.finding?.[s])) e.push(`tiers.finding.${s} must be one of ${TIERS.join(', ')}`);
-  for (const k of ['supportNotYes', 'nameOnly', 'colleague']) if (!TIERS.includes(r.tiers?.[k])) e.push(`tiers.${k} must be one of ${TIERS.join(', ')}`);
+  for (const k of ['supportNotYes', 'nameOnly', 'colleague', 'brand']) if (!TIERS.includes(r.tiers?.[k])) e.push(`tiers.${k} must be one of ${TIERS.join(', ')}`);
   for (const k of ['personNameOnly', 'colleagues']) if (typeof r.matching?.[k] !== 'boolean') e.push(`matching.${k} must be true or false`);
   if (typeof r.consent?.required !== 'boolean') e.push('consent.required must be true or false');
   for (const t of ROUTE_TYPES) if (!(Number.isInteger(r.currency?.maxAgeDays?.[t]) && r.currency.maxAgeDays[t] >= 1)) e.push(`currency.maxAgeDays.${t} must be a whole number of 1 or more`);
@@ -195,7 +201,7 @@ const index = (entries, keysOf) => {
   for (const x of Object.values(entries ?? {}).sort((a, b) => cmp(a.id, b.id))) for (const k of uniq(keysOf(x).filter(Boolean))) m.set(k, [...(m.get(k) ?? []), x]);
   return m;
 };
-const targetKey = (t) => (t.kind === 'person' ? `p:${personKey(t.name)}` : t.kind === 'institution' ? `i:${t.id}` : `f:${firmKey(t.name)}`);
+const targetKey = (t) => (t.kind === 'brand' ? `b:${t.family ?? franchiseKey(t.name)}` : t.kind === 'person' ? `p:${personKey(t.name)}` : t.kind === 'institution' ? `i:${t.id}` : `f:${firmKey(t.name)}`);
 export const routeId = (type, tKey, bridgeId) => `r-${createHash('sha256').update(`${type}|${tKey}|${bridgeId ?? ''}`).digest('hex').slice(0, 10)}`;
 // The topics whose people are matched one by one: the bank's officers and directors (a board route), and the people of its counsel and
 // advisors. A person a membership finding names (a speaker, a committee member) is never a director or officer on that evidence: they
@@ -211,11 +217,11 @@ function matchRoutes({ account, mentions, net, R }) {
   const found = new Map();
   const declined = new Set(), nameOnly = new Set(), multiAssociation = new Set(), peopleElsewhere = new Set();
   const add = ({ type, target, bridge, m, match, cap = null, extra = {} }) => {
-    const id = routeId(type, targetKey(target), bridge.id);
+    const id = routeId(type, targetKey(target), bridge?.id);
     const tier = weakest(m.ev.tier, m.cap, cap);
     const r = found.get(id) ?? { id, type, target, bridge, match, tier, contributions: [], ...extra };
     if (TIERS.indexOf(tier) < TIERS.indexOf(r.tier)) Object.assign(r, { tier, match, target });   // the strongest evidence names it
-    r.contributions.push({ ev: m.ev, network: bridge.id, mention: { name: m.name, affiliation: m.affiliation } });
+    r.contributions.push({ ev: m.ev, network: bridge?.id ?? null, mention: { name: m.name, affiliation: m.affiliation } });
     if (m.fdicReceiver) r.fdicReceiver = true;
     found.set(id, r);
   };
@@ -254,6 +260,13 @@ function matchRoutes({ account, mentions, net, R }) {
       const firm = { kind: 'firm', name: m.name, role: m.role };
       for (const f of firms.get(firmKey(m.name)) ?? []) add({ type: asType, target: firm, bridge: bridgeOf('firm', f), m, match: 'firm-name' });
       for (const p of peopleAt.get(firmKey(m.name)) ?? []) { if (consentOk(p, m)) add({ type: asType, target: firm, bridge: bridgeOf('person', p), m, match: 'works-at-the-firm' }); }
+    } else if (m.type === 'brand') {
+      // A brand is a company: matched like a firm (a network firm, or a network person whose organisation is the brand or its confirmed
+      // parent), by the normalised name, equality only. The consent and hold rules apply as for any bridge.
+      for (const k of m.keys) {
+        for (const f of firms.get(k) ?? []) add({ type: 'brand', target: m.target, bridge: bridgeOf('firm', f), m, match: 'firm-name' });
+        for (const p of peopleAt.get(k) ?? []) { if (consentOk(p)) add({ type: 'brand', target: m.target, bridge: bridgeOf('person', p), m, match: 'works-at-the-firm' }); }
+      }
     } else if (m.type === 'association' && m.topic === 'membership') {
       // One association per finding. With two or more ("the bank belongs to A; its officer spoke at B"), nothing in a flat list of
       // entities says which one the bank, or each person, appears with, so the finding gives no forum route. It is counted.
@@ -269,8 +282,29 @@ function matchRoutes({ account, mentions, net, R }) {
   return { found: [...found.values()], declined: declined.size, nameOnly: nameOnly.size, multiAssociation: multiAssociation.size, peopleElsewhere: peopleElsewhere.size };
 }
 
+// ---- The brand side: the hotel brands on the bank's SBA 504 hotel first mortgages ------------------------------------------------
+// From the bank's own SBA 504 file only (its brand counts: readBankBrands). One mention per brand unit: a confirmed family from brands.json
+// (its franchise names rolled up, the parent named), otherwise one franchise name as the SBA's file gives it. The target is a company; the
+// evidence is the census (the file's date, the hotels, the dollars as approved, the labels); no loan, no address, no borrower. The keys a
+// network entry is matched on are the brand's, its family's and its confirmed parent's names, by the normalised name (equality only).
+function brandSide({ bankBrands, brands, bankKey, R }) {
+  const mentions = [];
+  if (bankBrands.status !== 'ok') return mentions;
+  const asOf = ISO.test(String(bankBrands.asOf ?? '')) ? bankBrands.asOf : null;
+  for (const u of brandUnits(bankBrands.brands.byFranchise, brands)) {
+    const target = { kind: 'brand', name: u.name, parent: u.parent, family: u.family, franchiseNames: u.franchiseNames };
+    const ev = { kind: 'census', id: `census:${String(bankKey).replace(':', '-')}:${createHash('sha256').update(u.key).digest('hex').slice(0, 10)}`, asOf, date: asOf, hotels: u.hotels, firstMortgageDollars: u.firstMortgageDollars,
+      franchiseNames: u.franchiseNames, labels: [CENSUS_LABELS.asApproved, CENSUS_LABELS.lenderAtApproval, CENSUS_LABELS.franchise], tier: 'reported', assetSpecific: false };
+    const keys = uniq([u.name, u.parent, ...(u.family ? u.franchiseNames : [])].filter(Boolean).map(firmKey).filter(Boolean));
+    mentions.push({ type: 'brand', name: u.name, affiliation: '', role: '', topic: 'brand', ev, cap: R.tiers.brand, people: [], target, keys });
+  }
+  return mentions;
+}
+
 // ---- One line of reasoning per route, from fixed templates ----------------------------------------------------------------------
-const evWords = (e) => (e.kind === 'finding' ? `finding ${e.id}: ${e.question}, ${e.sourceTier} source, ${e.published || 'undated'}`
+const dollarsOf = (n) => `$${Math.round(Number(n ?? 0)).toLocaleString('en-US')}`;
+const evWords = (e) => (e.kind === 'census' ? `SBA 504 census as of ${e.asOf}: ${plural(e.hotels, 'hotel')}, ${dollarsOf(e.firstMortgageDollars)} of first mortgages as approved`
+  : e.kind === 'finding' ? `finding ${e.id}: ${e.question}, ${e.sourceTier} source, ${e.published || 'undated'}`
   : e.kind === 'ledger' ? `ledger event ${e.id}: ${String(e.eventKind).replace(/_/g, ' ')}, ${e.date}`
     : `county record ${e.id}: ${String(e.documentType).replace(/_/g, ' ')}, ${e.date}`);
 const bridgeWords = (b) => (b.kind === 'person' ? `${b.name}${b.organization ? ` of ${b.organization}` : ''} (${b.id}), known to ${listWords(b.knownBy)}`
@@ -278,14 +312,19 @@ const bridgeWords = (b) => (b.kind === 'person' ? `${b.name}${b.organization ? `
 const ROLE_AT = { officer: 'is an officer of', board: 'is a director or senior officer of' };
 const HOW = { 'works-at-the-firm': 'works there', 'name-and-organization': 'is the person the record names, at the same organization', 'name-only': 'has the same name as the person the record names: same name only: confirm it is the same person' };
 function reasoning(r, account, R) {
-  const first = r.evidence.findings[0] ?? r.evidence.ledger[0] ?? r.evidence.county[0];
-  const ev = evWords(first), B = bridgeWords(r.bridge), T = r.target.name, bank = account.name;
+  const first = r.evidence.findings[0] ?? r.evidence.ledger[0] ?? r.evidence.county[0] ?? r.evidence.census?.[0];
+  const ev = evWords(first), B = r.bridge ? bridgeWords(r.bridge) : '', T = r.target.name, bank = account.name;
   if (r.type === 'board') {
     const on = `${T} ${ROLE_AT[R.topics[first.question]] ?? 'is named for'} ${bank} (${ev})`;
     if (r.match === 'name-and-organization') return `${on}, and is in the firm's network as ${B}: same name and organization.`;
     if (r.match === 'name-only') return `${on}; ${B}, has the same name only: confirm it is the same person.`;
     if (r.match === 'colleague') return `${on} and is with ${r.target.affiliation}; ${B}, works at the same firm.`;
     return `${on} and is with ${r.target.affiliation}, a firm in the network: ${B}.`;
+  }
+  if (r.type === 'brand') {
+    const lead = `${T}${r.target.parent ? ` (parent: ${r.target.parent})` : ''} is a hotel brand on ${plural(first.hotels, 'hotel')} that ${bank} holds first mortgages on (${ev})`;
+    if (!r.bridge) return `${lead}. No one in the firm's network is at this brand yet.`;
+    return r.bridge.kind === 'firm' ? `${lead}. The firm is in the network: ${B}.` : `${lead}. In the network: ${B}, who ${HOW[r.match] ?? 'connects'}.`;
   }
   const via = r.bridge.kind === 'firm' ? `The firm is in the network: ${B}.` : `In the network: ${B}, who ${HOW[r.match] ?? 'connects'}.`;
   if (r.type === 'counsel') return `${T} represents ${bank} as lender (${ev}). ${via}`;
@@ -326,7 +365,7 @@ function directRoute({ account, research, R, config, guard, now }) {
   const email = emailState(account, { config, now });
   const missing = [...(named ? [] : ['PERSON_NOT_NAMED']), ...(account.contact?.roleConfirmed && named ? [] : ['ROLE_UNCONFIRMED']), ...(email.verified ? [] : email.codes.length ? email.codes : ['EMAIL_UNVERIFIED'])];
   const status = { personNamed: !!named, roleConfirmed: !!(named && account.contact?.roleConfirmed), roleConfirmedBy: named && account.contact?.roleConfirmed ? account.contact.roleConfirmedBy ?? null : null, email, missing, ready: !missing.length, guardCodes: guard.contactCodes };
-  const evidence = { findings: findings.map(evOf), ledger: [], county: [], network: [] };
+  const evidence = { findings: findings.map(evOf), ledger: [], county: [], census: [], network: [] };
   const line = named
     ? (status.ready ? `${named} is named for this account, the role is confirmed${status.roleConfirmedBy ? ` by ${status.roleConfirmedBy}` : ''} and the address is verified: the drafter and the guard take it from here.` : `${named} is named for this account; still needed: ${listWords(missing.map((c) => MISSING_WORDS[c]))}.`)
     : target.names.length ? `No person is named yet; the research names ${target.names.length} candidate${target.names.length === 1 ? '' : 's'} (${listWords(target.names)}). A principal chooses one.` : 'No person is named yet, and no research names a candidate: research the institution first.';
@@ -334,7 +373,7 @@ function directRoute({ account, research, R, config, guard, now }) {
 }
 
 function finish(r, R, now) {
-  const dates = [...r.evidence.findings, ...r.evidence.ledger, ...r.evidence.county].map((e) => e.date).filter((d) => ISO.test(String(d))).sort();
+  const dates = evidenceOf(r.evidence).map((e) => e.date).filter((d) => ISO.test(String(d))).sort();
   const asOf = dates.at(-1) ?? null;
   const limit = R.currency.maxAgeDays[r.type];
   return { ...r, asOf, current: asOf ? ageDays(asOf, now) <= limit : false, maxAgeDays: limit };
@@ -353,6 +392,8 @@ function suppressedParty(r, suppression) {
 }
 
 // ---- Building ----------------------------------------------------------------------------------------------------------------
+// Every piece of evidence on a route, whatever its kind (a record stored before the census kind existed has none).
+const evidenceOf = (e) => [...(e?.findings ?? []), ...(e?.ledger ?? []), ...(e?.county ?? []), ...(e?.census ?? [])];
 const rulesHash = (r) => createHash('sha256').update(JSON.stringify(r)).digest('hex').slice(0, 16);
 const loadAccount = (dir, id) => { const a = readJson(join(dir, 'accounts', `${safeId(id)}.json`), null); if (!a) throw new Error(`No account "${id}".`); return a; };
 
@@ -377,14 +418,22 @@ export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, 
 
   const guard = guardView({ account, ctx, now });
   const { mentions, leftOut } = lenderSide({ account, research, ledger: ledgerDoc ?? { events: {} }, county, R });
-  const matched = matchRoutes({ account, mentions, net, R });
+  const bankBrands = readBankBrands({ dir, key: account.institutionKey });
+  const brandMentions = brandSide({ bankBrands, brands: rules.brands, bankKey: account.institutionKey, R });
+  const matched = matchRoutes({ account, mentions: [...mentions, ...brandMentions], net, R });
+  // A brand nobody in the network is at is still listed (a route with no bridge), and says so.
+  const bridgedBrands = new Set(matched.found.filter((r) => r.type === 'brand').map((r) => targetKey(r.target)));
+  for (const m of brandMentions) {
+    if (bridgedBrands.has(targetKey(m.target))) continue;
+    matched.found.push({ id: routeId('brand', targetKey(m.target), null), type: 'brand', target: m.target, bridge: null, match: null, tier: weakest(m.ev.tier, m.cap), contributions: [{ ev: m.ev, network: null, mention: { name: m.name, affiliation: '' } }] });
+  }
   const all = matched.found.map((r) => {
-    const evidence = { findings: [], ledger: [], county: [], network: [] };
+    const evidence = { findings: [], ledger: [], county: [], census: [], network: [] };
     const seen = new Set();
     for (const c of r.contributions) {
       const k = `${c.ev.kind}:${c.ev.id}`;
       if (!seen.has(k)) { seen.add(k); evidence[c.ev.kind === 'finding' ? 'findings' : c.ev.kind].push(c.ev); }
-      if (!evidence.network.includes(c.network)) evidence.network.push(c.network);
+      if (c.network && !evidence.network.includes(c.network)) evidence.network.push(c.network);
     }
     const { contributions, personBridgeIsTarget, ...rest } = r;
     const out = { ...rest, evidence, ...(evidence.findings.concat(evidence.county).some((e) => e.assetSpecific) ? { assetSpecific: true } : {}) };
@@ -397,7 +446,7 @@ export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, 
     else ranked.push(r);
   }
   ranked.push(directRoute({ account, research, R, config: rules.config, guard, now }));
-  const order = (a, b) => (R.order.types.indexOf(a.type) - R.order.types.indexOf(b.type)) || (TIERS.indexOf(a.tier) - TIERS.indexOf(b.tier)) || ((a.current ? 0 : 1) - (b.current ? 0 : 1))
+  const order = (a, b) => (R.order.types.indexOf(a.type) - R.order.types.indexOf(b.type)) || (a.type === 'brand' && b.type === 'brand' ? (a.bridge ? 0 : 1) - (b.bridge ? 0 : 1) : 0) || (TIERS.indexOf(a.tier) - TIERS.indexOf(b.tier)) || ((a.current ? 0 : 1) - (b.current ? 0 : 1))
     || (count(b) - count(a)) || cmp(a.id, b.id);
   ranked.sort(order);
   held.sort(order);
@@ -412,6 +461,7 @@ export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, 
       ledger: ledgerDoc ? { builtAt: ledgerDoc.builtAt ?? null, events: Object.keys(ledgerDoc.events ?? {}).length } : null,
       network: { people: Object.keys(net.people).length, firms: Object.keys(net.firms).length, memberships: Object.keys(net.memberships).length },
       county: { feeders: counselFeeders.length, events: county.length },
+      brands: { status: bankBrands.status, asOf: bankBrands.asOf ?? null, note: bankBrands.note, brands: brandMentions.length },
     },
     guard, routes: ranked, held,
     leftOut: { declined: matched.declined, nameOnly: matched.nameOnly, multiAssociation: matched.multiAssociation, peopleElsewhere: matched.peopleElsewhere, ...leftOut },
@@ -428,7 +478,7 @@ export function buildRoutes({ dir, id, rules, counselFeeders = COUNSEL_FEEDERS, 
   if (auditLine) audit(dir, { type: 'routes_built', accountId: account.id, routes: ranked.length, held: held.length });
   return record;
 }
-const count = (r) => r.evidence.findings.length + r.evidence.ledger.length + r.evidence.county.length;
+const count = (r) => evidenceOf(r.evidence).length;
 const write = (dir, record) => { const p = routesPaths(dir, record.account); writeJson(p.json, record); writeText(p.md, renderRoutes(record)); };
 // Writes a routes record and its Markdown, for a deletion request that changed a record after building it.
 export const writeRoutes = write;
@@ -444,7 +494,8 @@ export function readRoutes({ dir, id }) {
 export const routesSummary = (r) => ({ account: r.account, routes: r.routes.length, held: r.held.length, byType: Object.fromEntries(ROUTE_TYPES.map((t) => [t, r.routes.filter((x) => x.type === t).length])), chosen: r.chosen?.routeId ?? null });
 
 // ---- Choosing a route, and its checklist -------------------------------------------------------------------------------------
-const evCite = (e) => (e.kind === 'finding' ? `${e.id}: ${e.publisher || 'source'}${e.published ? `, ${e.published}` : ''} (${e.sourceTier} source): ${e.url}`
+const evCite = (e) => (e.kind === 'census' ? `${e.id}: SBA 504 census as of ${e.asOf ?? 'an unknown date'}: ${plural(e.hotels, 'hotel')}, ${dollarsOf(e.firstMortgageDollars)} of first mortgages as approved. ${e.labels.join(' ')}`
+  : e.kind === 'finding' ? `${e.id}: ${e.publisher || 'source'}${e.published ? `, ${e.published}` : ''} (${e.sourceTier} source): ${e.url}`
   : e.kind === 'ledger' ? `${e.id}: ${String(e.eventKind).replace(/_/g, ' ')}, ${e.date}${e.link ? `: ${e.link}` : ''}` : `${e.id}: ${String(e.documentType).replace(/_/g, ' ')}, recorded ${e.date}${e.link ? `: ${e.link}` : ''}`);
 const DECIDER = (bank) => `the person at ${bank} who decides on loan sales`;
 const personAt = (t, bank) => `${t.name}${t.affiliation && firmKey(t.affiliation) !== firmKey(bank) ? ` (${t.affiliation})` : ''} at ${bank}`;
@@ -476,6 +527,23 @@ export function buildChecklist({ record, route: r, guard }) {
       } else ask.push(`Verify the address (E7-S3): ${verify}. The guard refuses any email to an address that is not verified (now: ${s.email.label ?? s.email.status}).`);
     }
     after.push(`Then draft and approve as for any account: outbound draft run --account ${acct} --channel letter; the guard checks every touch.`);
+  } else if (r.type === 'brand') {
+    // A brand route goes to the brand: its franchise lender-relations or development team, about the firm's interest in the brand's hotels in
+    // general. Nothing about a hotel, a borrower, a bank or a loan reaches the brand.
+    const b = r.bridge, brand = r.target.parent && r.target.parent !== r.target.name ? `${r.target.name} (parent: ${r.target.parent})` : r.target.name;
+    const asOf = r.evidence.census?.[0]?.asOf ?? 'an unknown date';
+    ask.push(`Check that the hotels still carry the flag: the SBA's file records the franchise as of ${asOf}, and a hotel may have changed flag since.`);
+    ask.push(`Approach the franchise lender-relations or development team of ${brand}, as a prospective note buyer and future owner of its hotels, about the firm's interest in that brand's hotels in the firm's metros in general.`);
+    ask.push('Ask how the brand handles a lender\'s assignee: what it needs to see, and from whom, for a hotel to keep the flag when its loan is assigned.');
+    if (!b) ask.push('No one in the firm\'s network is at this brand yet. Ask the principals whether anyone knows its franchise lender-relations or development team; if so, enter them on the Network page and build the routes again. Nothing here looks anyone up.');
+    else if (b.kind === 'person') {
+      ask.push(`Ask ${b.name}${b.organization ? ` of ${b.organization}` : ''}${b.relationship ? ` (${b.relationship})` : ''}, known to ${listWords(b.knownBy)}, whether they would introduce you to the brand's franchise lender-relations or development team.`);
+      ask.push(b.introConsent === 'yes' ? `${b.name} has agreed to be asked for introductions.` : `${b.name} has not said whether they agree to be asked for introductions: ask whether they are willing first.`);
+    } else ask.push(`Ask your contact at ${b.name}${b.relationship ? ` (${b.relationship})` : ''}, known to ${listWords(b.knownBy)}, whether they would introduce you to the brand's franchise lender-relations or development team.`);
+    never.push('Never name a hotel, a borrower, a bank or a loan to the brand.');
+    never.push('A brand route goes to the brand, never to a hotel\'s owner or operator.');
+    never.push('Do not give the brand the counts below: they are for your own context.');
+    after.push('This route leads to the brand, not to the bank: nothing is entered on the account from it. A message you write yourself to anyone at the bank is still a touch for the guard: record it (outbound guard record), and any reply or meeting (outbound guard event).');
   } else {
     const b = r.bridge;
     if (b.kind === 'person') {
@@ -495,7 +563,7 @@ export function buildChecklist({ record, route: r, guard }) {
     after.push(`If they introduce you: name the person, with the introduction as the source (outbound account set-person --account ${record.account} --name NAME --source correspondence --by NAME), confirm the role after reading the sources (outbound account confirm-role --account ${record.account} --by NAME), then set the address with where it was seen and verify it (outbound account set-email, then verify-email). The drafter and the guard then work as for any account.`);
     after.push('A message you write yourself to anyone at the bank is still a touch for the guard: record it (outbound guard record), and record any reply or meeting (outbound guard event), so the caps and the stop rules count it.');
   }
-  for (const e of [...r.evidence.findings, ...r.evidence.ledger, ...r.evidence.county]) cite.push(e.assetSpecific ? `${evCite(e)}. For your own context only: never mention its property, loan or borrower.` : evCite(e));
+  for (const e of evidenceOf(r.evidence)) cite.push(e.kind === 'census' ? `${evCite(e)}. For your own context only: never name a hotel, a borrower, a bank or a loan to the brand.` : e.assetSpecific ? `${evCite(e)}. For your own context only: never mention its property, loan or borrower.` : evCite(e));
   return { routeId: r.id, type: r.type, stops, inConversation: guard.inConversation, ask, cite, never, after, drafted: false, note: NOTHING_SENT };
 }
 
@@ -580,16 +648,21 @@ export function dropNetworkEntries({ dir, removed, now = new Date(), reason }) {
 // ---- The written routes (routes/<id>.md) -----------------------------------------------------------------------------------------
 // Fixed templates over the record; nothing here adds a fact the record does not hold.
 const bridgeShort = (b) => (!b ? '' : b.kind === 'membership' ? ` via ${b.association} (${b.id})` : ` via ${b.name} (${b.id})`);
-const targetShort = (t) => (t.kind === 'candidates' ? (t.names.length ? `candidates: ${t.names.join(', ')}` : 'no one named yet') : t.name);
-const evLink = (e) => (e.kind === 'finding' ? `[${e.id}](${e.url}) (${e.question}, ${e.sourceTier}, ${e.published || `undated, seen ${e.date ?? 'on an unknown date'}`})`
+const targetShort = (t) => (t.kind === 'brand' ? `${clip(t.name)}${t.parent && t.parent !== t.name ? ` (parent: ${t.parent})` : ''}` : t.kind === 'candidates' ? (t.names.length ? `candidates: ${t.names.join(', ')}` : 'no one named yet') : t.name);
+const evLink = (e) => (e.kind === 'census' ? `SBA 504 census as of ${e.asOf ?? 'an unknown date'} (${plural(e.hotels, 'hotel')}, ${dollarsOf(e.firstMortgageDollars)} of first mortgages as approved)`
+  : e.kind === 'finding' ? `[${e.id}](${e.url}) (${e.question}, ${e.sourceTier}, ${e.published || `undated, seen ${e.date ?? 'on an unknown date'}`})`
   : e.link ? `[${e.id}](${e.link}) (${String(e.eventKind ?? e.documentType).replace(/_/g, ' ')}, ${e.date})` : `${e.id} (${String(e.eventKind ?? e.documentType).replace(/_/g, ' ')}, ${e.date})`);
 function routeLines(r, prefix) {
   const L = [`${prefix}**${TYPE_LABEL[r.type]}**: ${targetShort(r.target)}${bridgeShort(r.bridge)} · ${r.tier}${r.current || !r.asOf ? '' : ' · NOT CURRENT'} · id \`${r.id}\``];
   L.push(`   - ${r.reasoning}`);
   if (r.status) L.push(`   - Status: person named: ${r.status.personNamed ? 'yes' : 'no'}; role confirmed: ${r.status.roleConfirmed ? `yes${r.status.roleConfirmedBy ? ` (by ${r.status.roleConfirmedBy})` : ''}` : 'no'}; address: ${r.status.email.present ? r.status.email.label ?? r.status.email.status : 'none on the account'}${r.status.ready ? '. Ready.' : '.'}`);
-  const ev = [...r.evidence.findings, ...r.evidence.ledger, ...r.evidence.county].map(evLink);
+  const ev = evidenceOf(r.evidence).map(evLink);
   if (ev.length || r.evidence.network.length) L.push(`   - Evidence: ${[...ev, ...(r.evidence.network.length ? [`network ${r.evidence.network.join(', ')}`] : [])].join(' · ')}`);
   if (!r.current) L.push(r.asOf ? `   - Not current: the newest evidence is from ${r.asOf} (limit ${r.maxAgeDays} days, routes.json). Check it is still true.` : '   - No dated evidence: no finding names this target yet.');
+  if (r.type === 'brand') {
+    L.push(`   - Franchise name${r.target.franchiseNames.length === 1 ? '' : 's'} as the SBA's file gives ${r.target.franchiseNames.length === 1 ? 'it' : 'them'}: ${r.target.franchiseNames.map((n) => `"${n}"`).join('; ')}`);
+    L.push(`   - ${r.evidence.census?.[0]?.labels?.join(' ') ?? ''}`);
+  }
   if (r.assetSpecific) L.push('   - Its evidence names a particular property or borrower: for your own context only, never to mention.');
   if (r.heldBecause) L.push(`   - Held: ${r.heldBecause}. ${r.heldWhy}`);
   return L;
@@ -608,6 +681,7 @@ export function renderRoutes(r) {
   const L = [`# Routes to the decision-maker: ${r.name}`, '', r.internal, ''];
   const i = r.inputs ?? {};
   L.push(`- Built ${String(r.builtAt).slice(0, 10)}. Research: ${i.research ? `${i.research.date} (${i.research.findings} findings)` : 'none yet'}. Sale ledger: ${i.ledger ? `built ${String(i.ledger.builtAt ?? '').slice(0, 10)}` : 'none yet'}. Network: ${plural(i.network?.people ?? 0, 'person', 'people')}, ${plural(i.network?.firms ?? 0, 'firm')}, ${plural(i.network?.memberships ?? 0, 'membership')}. County counsel records: ${i.county?.events ?? 0} (no adapter yet).`);
+  if (i.brands) L.push(`- Brand routes (the bank's SBA 504 file${i.brands.asOf ? `, as of ${i.brands.asOf}` : ''}): ${i.brands.note ?? `${plural(i.brands.brands, 'brand')} on the bank's hotel first mortgages.`}`);
   L.push(`- The order and every limit are placeholders in routes.json (rules ${r.rulesHash}).`);
   if (r.guard?.hardStops?.length) L.push('', '## Stop', '', ...r.guard.hardStops.map((h) => `- **${h.code}:** ${h.message}`), ...(r.guard.blocksChoice ? ['', 'No route can be chosen: an introduction must not go around an opt-out or a suppression.'] : []));
   if (r.guard?.inConversation) L.push('', `**Already in conversation:** a ${r.guard.inConversation.type} was recorded on ${r.guard.inConversation.date}.`);

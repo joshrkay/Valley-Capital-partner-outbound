@@ -695,6 +695,8 @@ table.plain.loans td.nowrap, table.plain.loans td.amount > div:not(.small) { whi
 .sba-actions { margin-top: 12px; }
 .pager { gap: 12px; align-items: center; margin: 8px 0; }
 table.sba-loans td { min-width: 0; }
+table.sba-brands td.brand-name, td.route-target { max-width: 34rem; overflow-wrap: anywhere; }
+table.sba-brands td.brand-name details { margin-top: 2px; color: var(--muted); }
 table.sba-loans td.nowrap { white-space: nowrap; }
 .stat-line { margin-top: 4px; }
 .sba-form select.ctl { width: 100%; }

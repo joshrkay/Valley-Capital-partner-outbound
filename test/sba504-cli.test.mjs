@@ -101,3 +101,39 @@ test('base rebuilds the stored base from the cached raw files with no network, a
   assert.match(out, /Denver: \d+ loans, 0\.\d\d MB/);
   assert.doesNotMatch(out, /Zephyrine|Quillon|Way\b/, 'counts and sizes only');
 });
+
+test('brands prints each whole franchise string once, with hotels, dollars, matched banks and whether a confirmed family covers it; --json says the same; no network, no address', async () => {
+  const dir = await world();
+  const text = cli(dir, 'sba504', 'brands');
+  assert.match(text, /^Hotel brands on the standing list, SBA file as of 2026-12-31: \d+ project\(s\), \$[\d,]+ of first mortgages as approved; \d+ carry a franchise name \(\d+ distinct name\(s\), \d+ not covered by a confirmed family\)/);
+  assert.match(text, /"Example Inns"\n    \d+ hotel\(s\), \$[\d,]+ of first mortgages as approved, \d+ matched bank\(s\); NOT COVERED: add this whole string to a family in brands.json/);
+  assert.match(text, /brands.json: 0 confirmed families, \d+ placeholder\(s\) that cover nothing until a principal confirms them/);
+  assert.match(text, /franchise is as the SBA's file records it/);
+  assert.doesNotMatch(text, /Zephyrine|Quillon|Way\b|site:/);
+  const j = JSON.parse(cli(dir, 'sba504', 'brands', '--json'));
+  assert.equal(j.asOf, '2026-12-31');
+  assert.deepEqual(j.brands.filter((b) => b.name === 'Example Inns').map((b) => [b.covered, b.family]), [[false, null]]);
+  assert.equal(j.projects, j.withFranchiseName + j.withoutFranchiseName.projects);
+  assert.ok(j.matchedBanksWithABrand <= j.matchedBanks);
+  assert.equal(new Set(j.brands.map((b) => b.name)).size, j.brands.length, 'each whole string once');
+  assert.ok(!JSON.stringify(j).match(/Zephyrine|Quillon|sba504:/));
+});
+
+test('a store whose bank files were written before brand counts is rebuilt by a refresh that finds the SBA file unchanged, from the stored loans, with no download', async () => {
+  const dir = await world();
+  const { readJson, writeJson } = await import('../src/store.mjs');
+  const { sba504Paths } = await import('../src/sba504.mjs');
+  const P = sba504Paths(dir);
+  const before = readJson(P.bank('fdic:101'));
+  assert.ok(before.brands.byFranchise.length >= 0);
+  const { brands, ...old } = before;
+  writeJson(P.bank('fdic:101'), old);
+  const site = fakeSba({ quarters: [Q1(), Q2()] });
+  site.state.q = 1;
+  const r = await runSba504({ dir, sba504: { ...loadJson('config.json').sba504, minIntervalMs: 0 }, buybox: loadJson('buybox.json'), metros: loadJson('metros.json'), fetchImpl: site.fetchImpl, now: new Date('2027-02-01T12:00:00Z'), sleep: async () => {}, nowMs: () => 0 });
+  assert.equal(r.action, 'unchanged');
+  assert.match(r.notes.join(' '), /rebuilt from the stored loans \(1 written\); nothing was downloaded/);
+  assert.deepEqual(readJson(P.bank('fdic:101')).brands, before.brands);
+  const again = await runSba504({ dir, sba504: { ...loadJson('config.json').sba504, minIntervalMs: 0 }, buybox: loadJson('buybox.json'), metros: loadJson('metros.json'), fetchImpl: site.fetchImpl, now: new Date('2027-02-02T12:00:00Z'), sleep: async () => {}, nowMs: () => 0 });
+  assert.doesNotMatch(again.notes.join(' '), /rebuilt from the stored loans/, 'once rebuilt, an unchanged refresh touches nothing');
+});

@@ -1,9 +1,36 @@
 // The SBA 504 page's results: the counts, the banks, the loan list (paged, never cut short), the lenders to review, the honest-label notes, the
 // saved searches and the actions. Server components with no data of their own: the page reads them with the principal's own token.
 import { longDate } from '../../lib/loans-view.mjs';
-import { bankRows, reviewRows, loanRows, paging, filtersInWords, savedRows, quarterChanges, changeSentences, searchHref, suggestName, valuesOfFilters, dollars, SBA504_CONTEXT, PAGE_SIZE } from '../../lib/sba504-view.mjs';
+import { brandRows, bankRows, reviewRows, loanRows, paging, filtersInWords, savedRows, quarterChanges, changeSentences, searchHref, suggestName, valuesOfFilters, dollars, SBA504_CONTEXT, PAGE_SIZE } from '../../lib/sba504-view.mjs';
 import { Disclosure, Note } from '../ui.jsx';
 import { queueSearchAction, saveSearchAction, refreshAction } from './actions.js';
+
+// The hotel brands on the standing list (the default view only): which brand relationships reach the most banks, and which franchise names no
+// confirmed family in brands.json covers yet. A name is matched whole, as the SBA's file gives it, and can be long: the table shows the start
+// and the whole name opens under it.
+export function Brands({ d }) {
+  const b = brandRows(d.brands);
+  return (
+    <section className="sec" aria-labelledby="h-sba-brands">
+      <h2 id="h-sba-brands">Hotel brands on the standing list</h2>
+      <p className="sub">
+        {b.withFranchise} hotel{b.withFranchise === 1 ? '' : 's'} carry a franchise name ({b.distinct} distinct name{b.distinct === 1 ? '' : 's'}, {b.uncovered} not covered by a confirmed family in brands.json); {b.noFranchise.projects} carry none ({b.noFranchise.dollars}). {b.banksWithBrand} of {b.banks} matched bank{b.banks === 1 ? '' : 's'} hold at least one. The franchise is as the SBA&apos;s file records it: a hotel may have changed flag since. A name is matched whole, never in parts; to cover one, copy it into a family in brands.json.
+      </p>
+      {b.rows.length ? (
+        <div className="scroll"><table className="plain sba-brands">
+          <thead><tr><th>Franchise name (as the SBA&apos;s file gives it)</th><th className="num">Hotels</th><th className="num">First mortgages (as approved)</th><th className="num">Matched banks</th><th>Family</th></tr></thead>
+          <tbody>{b.rows.map((r) => (
+            <tr key={r.name}>
+              <td className="brand-name">{r.short}{r.long ? <details className="small"><summary>Whole name</summary>{r.name}</details> : null}</td>
+              <td className="num">{r.projects}</td><td className="num">{r.dollars}</td><td className="num">{r.banks}</td>
+              <td className="small">{r.family ?? <span className="chip ex">Not covered</span>}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      ) : <p className="muted">No loan on the standing list carries a franchise name.</p>}
+    </section>
+  );
+}
 
 export function Notes({ d }) {
   return (
@@ -90,6 +117,8 @@ export function Results({ d, values, page, extra = {} }) {
           </>
         )}
       </section>
+
+      {r.standing && d.brands ? <Brands d={d} /> : null}
 
       <section className="sec" id="lenders-to-review" aria-labelledby="h-sba-review">
         <h2 id="h-sba-review">Lenders to review ({review.length})</h2>

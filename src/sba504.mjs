@@ -11,7 +11,8 @@
 //   - it lives in the data folder's sba504/ and the platform database, never in this repository, a log or a message;
 //   - nothing scores it: LOADS.score does not cover sba504/, scoring.json has no signal for it, and no score, weight or tier reads it;
 //   - no model-facing action loads it (src/uow.mjs; test/sba504-handoff.test.mjs proves it as test/loans-handoff.test.mjs does for loans/);
-//   - a bank's file holds counts and dollars, never a borrower or an address; the change log names a field and the status values, never a
+//   - a bank's file holds counts and dollars, never a borrower or an address (its brand counts: the hotel loans by franchise name as the
+//     SBA's file gives it, the number of projects and the first-mortgage dollars, plus a line for loans with no franchise name); the change log names a field and the status values, never a
 //     borrower, an address or an amount.
 //
 // HONEST LABELS travel with the data (LABELS below, written into every bank file): the amounts are as approved, not current balances; the
@@ -46,15 +47,18 @@ import { CONTEXT_ONLY_VALUE, sourceBlock } from './sources/runlog.mjs';
 import { matchLender, reviewKey, bankLike, cleanLenderName, SET_ASIDE, PERSON_WITHHELD } from './lenders.mjs';
 import { resolveParty } from './sources/enforcement.mjs';
 import { CONTEXT_NOTE, validYmd } from './loans.mjs';
+import { brandCounts, CENSUS_LABELS } from './brands.mjs';
 
 export { CONTEXT_NOTE };
 
-// The four statements every stored summary carries (the principal's decision of 2026-12-09: honest labels travel with the data).
+// The statements every stored summary carries (the principal's decision of 2026-12-09: honest labels travel with the data). The first two and
+// the franchise's travel with the brand counts too (src/brands.mjs CENSUS_LABELS), so a brand route can carry them without reading this module.
 export const LABELS = Object.freeze({
-  asApproved: 'Amounts are as approved, not current balances: the file gives the first mortgage as it stood when the SBA approved the project, and says nothing of what has been paid since.',
-  lenderAtApproval: 'The lender is the one named at approval. It may since have sold the loan, or the borrower may have refinanced it away.',
+  asApproved: CENSUS_LABELS.asApproved,
+  lenderAtApproval: CENSUS_LABELS.lenderAtApproval,
   debentureTerm: 'TermInMonths is the term of the SBA debenture (the second loan), not of the bank\'s first mortgage.',
   bankTerms: 'The bank loan\'s interest rate and maturity are not in the file.',
+  franchise: CENSUS_LABELS.franchise,
 });
 export const LABEL_LIST = Object.freeze(Object.values(LABELS));
 export const AREA_NOTE = 'A holdings census, not a distress list: a loan here is a first mortgage a bank made on a project the SBA also lent to, not a loan in trouble.';
@@ -848,6 +852,9 @@ export function buildSba504Index({ dir, rules, now = new Date(), runId = null, i
     if (l.statusChangedAsOf === asOf && l.previousStatus) plus(t.statusChanges, `${l.previousStatus} > ${l.status}`);
     if (listed(l) && !rules.active.has(upper(l.status))) plus(t.closed, l.status ?? 'unknown');
   }
+  // The standing view's loans of each matched bank, for its brand counts (counts and dollars by franchise name: no address, no borrower, no id).
+  const loansOf = new Map();
+  for (const l of live) { const m = match(l.lender, l.projectState); if (m.status === 'matched') loansOf.set(m.key, [...(loansOf.get(m.key) ?? []), l]); }
   let bankFilesWritten = 0;
   const known = new Set(listFiles(P.banksDir, '.json').map((f) => f.replace(/\.json$/, '')).filter((f) => /^fdic-\d+$/.test(f)).map((f) => `fdic:${f.slice(5)}`));
   for (const key of [...new Set([...sum.perBank.keys(), ...known])].sort()) {
@@ -857,6 +864,7 @@ export function buildSba504Index({ dir, rules, now = new Date(), runId = null, i
       bank: e?.bank ?? null,
       counts: { projects: e?.projects ?? 0, firstMortgageDollars: e?.firstMortgageDollars ?? 0, largestFirstMortgage: e?.largestFirstMortgage ?? 0, byStatus: sorted(e?.byStatus ?? {}), byMetro: sorted(e?.byMetro ?? {}),
         bySector: sorted(e?.bySector ?? {}), byApprovalYear: sorted(e?.byApprovalYear ?? {}) },
+      brands: brandCounts(loansOf.get(key) ?? []),
       closed: sorted(t.closed), lastQuarter: { asOf, baseline, new: t.new, statusChanges: sorted(t.statusChanges) } };
     const old = readJson(P.bank(key), null);
     if (old && sansStamp(old) === sansStamp(rec)) continue;
@@ -872,6 +880,13 @@ export function buildSba504Index({ dir, rules, now = new Date(), runId = null, i
     banks: sum.perBank.size, lendersMatched: t.lendersMatched, lendersAmbiguous: t.lendersAmbiguous, lendersUnmatched: t.lendersUnmatched, review: sum.review.length, bankFilesWritten };
   writeJson(P.state, { ...readSba504State(dir), index: { builtAt: at, runId, asOf, counts } });
   return counts;
+}
+
+// Whether a stored bank file was written before brand counts were kept (a refresh that finds the SBA's file unchanged rebuilds the bank files
+// from the stored loans when one is, with no download: src/sources/sba504.mjs).
+export function bankFilesLackBrands(dir) {
+  const P = sba504Paths(dir);
+  return listFiles(P.banksDir, '.json').some((f) => /^fdic-\d+\.json$/.test(f) && !Array.isArray(readJson(join(P.banksDir, f), null)?.brands?.byFranchise));
 }
 
 // The per-bank summary, for printing: every bank file, largest first-mortgage total first. Counts and dollars only.

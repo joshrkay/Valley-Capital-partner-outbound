@@ -58,6 +58,31 @@ test('the routes section: nothing until built; building runs in a unit of work n
   assert.equal(routeRow(rec.routes.at(-1)).bridge, '–');
 });
 
+test('the brand route on the page: building loads the account and exactly one SBA 504 document (its own bank\'s file), and the row shows a long name shortened with the whole name kept', async () => {
+  const { fake, client } = await seeded({ network: false });
+  const longName = `Invented Lodge / ${'Invented Lodge Express - '.repeat(6)}Suites`;
+  await client.flush({ docs: [
+    { path: 'sba504/banks/fdic-99999.json', kind: 'json', baseVersion: 0, body: { key: 'fdic:99999', asOf: '2026-09-30', brands: { byFranchise: [{ name: longName, projects: 2, firstMortgageDollars: 4100000 }, { name: 'Example Inns', projects: 1, firstMortgageDollars: 900000 }], noFranchise: { projects: 0, firstMortgageDollars: 0 } } } },
+    { path: 'sba504/loans.json', kind: 'json', baseVersion: 0, body: { 'sba504:aa': { site: { street: '1 Quillon Way' } } } },
+  ] });
+  fake.calls.length = 0;
+  const summary = await ro.buildAccountRoutes(client, { id: ID });
+  assert.equal(summary.byType.brand, 2);
+  const loads = fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).join(' ');
+  assert.match(loads, /sba504\/banks\/fdic-99999\.json/);
+  for (const leak of ['sba504/loans.json', 'sba504/base', 'sba504/review', 'sba504/searches', 'sba504/state']) assert.ok(!loads.includes(leak), `the build loaded ${leak}`);
+  const rec = await ro.accountRoutes(client, ID);
+  const brand = rec.routes.find((r) => r.target?.name === longName);
+  const row = routeRow(brand);
+  assert.equal(row.type, 'Brand');
+  assert.ok(row.target.length <= 81 && row.target.endsWith('…'), 'shortened on screen');
+  assert.deepEqual(row.targetFull, [longName], 'the whole name is kept');
+  assert.equal(row.bridge, '–');
+  assert.match(evidenceLinks(brand)[0].label, /SBA 504 census, file as of 2026-09-30: 2 hotels/);
+  assert.deepEqual(rec.routes.map((r) => r.type), ['brand', 'brand', 'direct']);
+  assert.ok(!JSON.stringify(rec).includes('Quillon'));
+});
+
 test('choosing from the page records the choice and its checklist; nothing is drafted, queued or recorded as a touch', async () => {
   const { fake, client } = await seeded({ network: true });
   await ro.buildAccountRoutes(client, { id: ID });

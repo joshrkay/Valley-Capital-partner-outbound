@@ -85,6 +85,10 @@ export const LOADS = Object.freeze({
   // Routes to the decision-maker (PRD E22, src/routes.mjs): the guard's files (for its view: an opt-out or a suppression stops a route),
   // the account, its research, the sale ledger, the firm's network and the account's own routes file. accounts/, research/ and routes/
   // are narrowed to one account by routesLoads(). No model-facing action (research, draft, call prep) loads network/ or routes/.
+  // THE ONE WIDENING toward SBA 504 data (the brand route): routesLoads(id, institutionKey) adds exactly one more document, that bank's own
+  // sba504/banks/fdic-<cert>.json (its brand counts: counts and dollars by franchise name, no address, no borrower, no loan id). It is never
+  // a folder here: the list below names no sba504/ path, so a routes action cannot load the SBA 504 loans, the base, a saved search or the
+  // review list (test/sba504-handoff.test.mjs, test/routes-handoff.test.mjs).
   routes: [...GUARD, 'accounts/', 'research/', 'sales/ledger.json', 'network/', 'routes/'],
   // The firm's network (src/network.mjs). routes/ is here because removing an entry rewrites every routes file that stored it, and the
   // network page shows how many chosen routes use each entry.
@@ -100,7 +104,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', ...GUARD, 'outcomes.jsonl'],
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs); a deletion request never reads the SBA 504 loans
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],

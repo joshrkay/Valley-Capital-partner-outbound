@@ -22,9 +22,12 @@ export async function accountRoutes(client, id) {
 }
 
 export async function buildAccountRoutes(client, { id }) {
-  const { routes } = await mods();
+  const { routes, store } = await mods();
+  store.safeId(need(id, 'An account id'));
   const rules = await loadRules();
-  const { result } = await client.unitOfWork(routes.routesLoads(need(id, 'An account id')), (dir) => routes.routesSummary(routes.buildRoutes({ dir, id, rules })));
+  // The one extra document: that bank's own SBA 504 file (its brand counts), named by the account's FDIC certificate. Nothing else of the SBA 504 data.
+  const key = ((await client.load([`accounts/${id}.json`])).docs[`accounts/${id}.json`] ?? {}).institutionKey ?? null;
+  const { result } = await client.unitOfWork(routes.routesLoads(need(id, 'An account id'), key), (dir) => routes.routesSummary(routes.buildRoutes({ dir, id, rules })));
   return result;
 }
 

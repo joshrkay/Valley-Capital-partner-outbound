@@ -50,7 +50,7 @@ export async function Routes({ client, id }) {
   return (
     <>
       <h2>Routes to the decision-maker</h2>
-      <p className="small muted">Who decides, and the best way in: the lender's own counsel, an advisor it has used, a director or officer someone in the firm's network knows, a shared association, or the direct route. Matched in code against the firm's network; no model sees it. Nothing here is drafted or sent, and a route relaxes no guard rule. The order and limits are placeholders in routes.json.</p>
+      <p className="small muted">Who decides, and the best way in: the lender's own counsel, an advisor it has used, a director or officer someone in the firm's network knows, a shared association, a hotel brand on the bank's SBA 504 hotel loans, or the direct route. Matched in code against the firm's network; no model sees it. Nothing here is drafted or sent, and a route relaxes no guard rule. The order and limits are placeholders in routes.json.</p>
       <form action={buildRoutesAction} className="inline">
         <input type="hidden" name="id" value={id} />
         <button className="secondary" type="submit">{rec ? 'Build again' : 'Build routes'}</button>
@@ -58,6 +58,7 @@ export async function Routes({ client, id }) {
       {!rec ? <p className="muted small">No routes yet. Build them after the research has run and the firm's network is entered on the Network page.</p> : (
         <>
           <p className="small">Built {String(rec.builtAt).slice(0, 10)} from {rec.inputs.research ? `the research of ${rec.inputs.research.date}` : 'no research yet'}, {rec.inputs.ledger ? 'the sale ledger' : 'no sale ledger'}, and a network of {rec.inputs.network.people} people, {rec.inputs.network.firms} firms and {rec.inputs.network.memberships} memberships.</p>
+          {rec.inputs.brands?.note ? <p className="small muted">Brand routes: {rec.inputs.brands.note}</p> : null}
           {rec.guard.hardStops.length ? <div className="banner error small" role="alert"><strong>Stop.</strong>{rec.guard.blocksChoice ? ' No route can be chosen: an introduction must not go around an opt-out or a suppression.' : ''}<ul>{rec.guard.hardStops.map((h) => <li key={h.code}>{guardSentence(h)}</li>)}</ul><RuleCodes codes={rec.guard.hardStops.map((h) => h.code)} /></div> : null}
           {rec.guard.inConversation ? <div className="banner ok small">Already in conversation: a {rec.guard.inConversation.type} was recorded on {rec.guard.inConversation.date}.</div> : null}
           {direct ? <div className="panel"><h3>The direct route</h3><Direct r={direct} /><p className="small">{direct.reasoning}</p></div> : null}
@@ -67,9 +68,11 @@ export async function Routes({ client, id }) {
               const row = routeRow(r);
               return (
                 <tr key={r.id}>
-                  <td>{row.rank}</td><td>{row.type}</td><td>{row.target}</td><td>{row.bridge}</td>
+                  <td>{row.rank}</td><td>{row.type}</td>
+                  <td className="route-target">{row.target}{row.targetFull.length ? <details className="small"><summary>{row.targetFull.length === 1 ? 'Franchise name' : `${row.targetFull.length} franchise names`} as the SBA gives {row.targetFull.length === 1 ? 'it' : 'them'}</summary><ul>{row.targetFull.map((n) => <li key={n}>{n}</li>)}</ul></details> : null}</td>
+                  <td>{row.bridge}</td>
                   <td>{row.tier}{row.current || !row.asOf ? null : <span className="pill">not current</span>}</td>
-                  <td className="small">{row.reasoning}{r.assetSpecific ? <div className="muted">Its evidence names a particular property or borrower: for your own context only.</div> : null}<div><Evidence r={r} /></div></td>
+                  <td className="small">{row.reasoning}{r.assetSpecific ? <div className="muted">Its evidence names a particular property or borrower: for your own context only.</div> : null}{r.type === 'brand' ? <div className="muted">{r.evidence.census?.[0]?.labels?.join(' ')}</div> : null}<div><Evidence r={r} /></div></td>
                   <td>{rec.guard.blocksChoice ? null : (
                     <form action={chooseRouteAction} className="inline"><input type="hidden" name="id" value={id} /><input type="hidden" name="route" value={r.id} />
                       <button className={rec.chosen?.routeId === r.id ? '' : 'secondary'} type="submit">{rec.chosen?.routeId === r.id ? 'Chosen' : 'Choose'}</button></form>

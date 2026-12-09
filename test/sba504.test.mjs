@@ -310,7 +310,7 @@ test('each matched bank gets one file of counts and dollars, with the honest lab
   const text = JSON.stringify(b);
   for (const leak of [...BORROWERS, 'Way', '80000', 'Anytown, CO 8', 'maturity date', 'matures']) assert.ok(!text.replace(/rate and maturity are not in the file/, '').includes(leak), `the bank file holds "${leak}"`);
   assert.ok(!/maturesOn|maturityDate/.test(text));
-  assert.deepEqual(Object.keys(b), ['key', 'builtAt', 'runId', 'asOf', 'contextOnly', 'note', 'area', 'notes', 'bank', 'counts', 'closed', 'lastQuarter']);
+  assert.deepEqual(Object.keys(b), ['key', 'builtAt', 'runId', 'asOf', 'contextOnly', 'note', 'area', 'notes', 'bank', 'counts', 'brands', 'closed', 'lastQuarter']);
   const review = readJson(sba504Paths(dir).review);
   assert.deepEqual(review.entries.map((e) => [e.name, e.status]), [['Sample Mesa Bank', 'ambiguous']]);
   assert.equal(review.contextOnly, true);
@@ -400,4 +400,21 @@ test('small helpers: a county\'s name as the file and metros.json each give it; 
   assert.equal(sectorOf('721110', R.sectors), 'hospitality');
   assert.equal(sectorOf('445110', R.sectors), null);
   assert.equal(street('x'), 'x');
+});
+
+test('the bank file carries brand counts: the standing hotel loans by franchise name as the file gives it, a line for none, and nothing else (no address, no borrower, no loan id)', () => {
+  const { dir } = indexed();
+  for (const key of ['fdic:101', 'fdic:102']) {
+    const b = readJson(sba504Paths(dir).bank(key));
+    const all = [...b.brands.byFranchise, b.brands.noFranchise];
+    assert.equal(all.reduce((n, x) => n + x.projects, 0), b.counts.projects, 'every project is in exactly one line');
+    assert.equal(all.reduce((n, x) => n + x.firstMortgageDollars, 0), b.counts.firstMortgageDollars);
+    assert.deepEqual(Object.keys(b.brands), ['byFranchise', 'noFranchise']);
+    for (const x of b.brands.byFranchise) assert.deepEqual(Object.keys(x), ['name', 'projects', 'firstMortgageDollars']);
+    assert.match(b.notes.join(' '), /franchise is as the SBA's file records it/, 'the franchise label travels with the counts');
+  }
+  const found = [...readJson(sba504Paths(dir).bank('fdic:101')).brands.byFranchise, ...readJson(sba504Paths(dir).bank('fdic:102')).brands.byFranchise];
+  assert.ok(found.some((x) => x.name === 'Example Inns'), 'the invented brand is counted by the name the file gives');
+  const text = JSON.stringify(found);
+  for (const leak of [...BORROWERS, 'Way', '80000', 'sba504:']) assert.ok(!text.includes(leak), `the brand counts hold "${leak}"`);
 });

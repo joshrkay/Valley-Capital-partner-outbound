@@ -14,7 +14,7 @@ import { snapshotFromDir } from '../../src/uow.mjs';
 import { fakeSba, Q1, Q2, INSTITUTIONS, row } from '../../test/sba504-fake.mjs';
 import * as ops from '../lib/ops.mjs';
 import {
-  readQuery, parseDollars, queryOf, plainRefusal, filtersInWords, suggestName, yearsText, bankRows, reviewRows, loanRows, paging, quarterChanges, changeSentences, savedRows, bankBlock, statusWord,
+  readQuery, parseDollars, queryOf, plainRefusal, filtersInWords, suggestName, yearsText, bankRows, reviewRows, loanRows, paging, quarterChanges, brandRows, changeSentences, savedRows, bankBlock, statusWord,
   spFromString, valuesOfFilters, dollars, titleCase, PAGE_SIZE, statusChoices, STATUS_CHOICES,
 } from '../lib/sba504-view.mjs';
 
@@ -140,10 +140,25 @@ test('no parameters: the standing list from the stored loans, with the quarter\'
   assert.deepEqual(streets(d), ['14 Quillon Brand Way', '16 Quillon Café Row', '4417 Quillon Way', '6 Quillon Mesa', '77 Mesa Drive'].sort());
   assert.deepEqual(d.result.totals.projects, 5);
   assert.ok(d.known.has('fdic:101'));
-  assert.ok(d.notes.length === 4 && d.notes[0].includes('not current balances'));
+  assert.ok(d.notes.length === 5 && d.notes[0].includes('not current balances'));
   const c = quarterChanges(d.changeLines, d.asOf);
   assert.equal(c.baseline, true);
   assert.deepEqual(d.metros.map((m) => m.label).sort(), ['Austin', 'Denver', 'Las Vegas', 'Los Angeles', 'Phoenix', 'San Diego']);
+});
+
+test('the standing view carries the hotel brands roll-up (names whole, counts, matched banks, no address); a search has none; a long name is shortened with the whole name kept', async () => {
+  const { client, rest } = await world();
+  const d = await pg(client, {}, { rest });
+  assert.ok(d.brands && d.brands.rows.length >= 1, 'the standing view has a brands roll-up');
+  const t = brandRows(d.brands);
+  const inns = t.rows.find((r) => r.name === 'Example Inns');
+  assert.ok(inns && inns.projects >= 1 && inns.banks >= 1 && inns.family === null, 'an invented brand, not covered by any confirmed family');
+  assert.equal(t.uncovered, t.rows.length, 'the shipped placeholders cover nothing');
+  assert.ok(!JSON.stringify(d.brands).match(/Quillon|Zephyrine|sba504:/), 'counts and names only');
+  const long = brandRows({ rows: [{ name: `Invented Lodge / ${'Invented Lodge Express - '.repeat(8)}`, projects: 1, firstMortgageDollars: 5, banks: 1, family: null }], families: [], noFranchise: { projects: 0, firstMortgageDollars: 0 }, uncovered: 1, withFranchise: 1 }).rows[0];
+  assert.ok(long.long && long.short.length <= 80 && long.name.length > 80 && long.short.endsWith('…'));
+  const search = await pg(client, { state: 'CO' }, { rest });
+  assert.equal(search.brands, undefined, 'only the default (standing) view has the table');
 });
 
 test('a change of search is answered at once from the base, with the same engine search; the loans come back with their matched bank', async () => {
@@ -363,7 +378,7 @@ test('W10: the bank page\'s card shows that bank\'s counts, labels and a link, a
   assert.ok(b.projects >= 1);
   assert.match(b.dollars, /^\$[\d,]+$/);
   assert.equal(b.href, '/sba504?lender=fdic%3A101');
-  assert.ok(b.notes.length === 4 && b.notes.every((n) => typeof n === 'string'), 'the four honest labels travel with the card');
+  assert.ok(b.notes.length === 5 && b.notes.every((n) => typeof n === 'string'), 'the four honest labels and the franchise label travel with the card');
   assert.match(b.context, /principals only/i);
   assert.equal(bankBlock(null, 'fdic:101'), null);
   assert.equal(bankBlock({ counts: { projects: 0 } }, 'fdic:101'), null);

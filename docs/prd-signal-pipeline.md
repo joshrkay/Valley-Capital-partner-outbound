@@ -1139,6 +1139,7 @@ Rules across the epic:
 | **counsel** | The lender's own law firm | `bank.counsel` findings, and county foreclosure filings that name the lender's counsel (shape only; no adapter yet) |
 | **advisor** | A loan-sale advisor or broker the lender has used | `bank.advisors` findings, and the sale ledger's named parties where the lender sold (E16) |
 | **board** | A director or officer who connects to someone in the firm's network | `bank.board` and `bank.people` findings |
+| **brand** | A hotel brand (a franchisor) on the bank's SBA 504 hotel first mortgages: the brand's franchise lender-relations or development team (E22-S8) | The bank's own SBA 504 file (its brand counts), and `brands.json` |
 | **forum** | A shared industry forum or association roster (CREFC, state bankers' associations, RMA, conference speaker lists) | `bank.memberships` findings |
 
 **Status: built** (stories S1, S2 and S4 to S7, and the shape and seam of S3), tested on invented data only. The county feeder, the first live research run, and every decision below are open.
@@ -1230,6 +1231,13 @@ Rules across the epic:
 - [x] Choosing a held route is refused, with the reason.
 - [x] Choosing checks the stored route again against the network and the suppression list as they are now: a contact who has since said no, an entry that is gone, or a party suppressed since the build refuses the choice.
 
+**E22-S8. Hotel brands as a way in to the bank (the brand route).** *As a principal, I want the hotel brands on a bank's SBA 504 hotel first mortgages listed as a way in to that bank, so that one relationship at a brand reaches the banks that lend on its hotels.* P1, R2. **Built** (`src/brands.mjs`, `brands.json`, `src/routes.mjs`, `src/sba504.mjs`, `docs/sba-504.md` section 11), tested on invented data only. A hotel franchisor sees trouble at a franchised hotel early and usually has a letter agreement with the hotel's lender; whoever buys the lender's note needs the brand's consent to keep the flag.
+- [x] **Brand counts in the per-bank SBA 504 file:** the standing hotel loans grouped by franchise name as the SBA's file gives it (projects, first-mortgage dollars as approved), a line for none, and a franchise label. Counts and dollars only. A store from before it says the SBA 504 data needs a refresh; `outbound sba504 match`, or a refresh that finds the file unchanged, rebuilds the bank files with no download.
+- [x] **`brands.json`:** families (name, parent, exact franchise names, source page, day checked, note); companies only; a login, portal, members-only or tracking URL is refused; a name under two families is refused; `[CONFIRM]` marks a placeholder that is never used. Every shipped entry is a placeholder. Franchise names are matched whole by the engine's normal form: the SBA's strings are long and compound, and are never split.
+- [x] **The route:** built only for a bank with an FDIC certificate whose SBA 504 file holds brand counts; one route per confirmed family, else per franchise name; target a company; evidence a census (as-of date, hotels, dollars as approved, labels), no loan and no address; bridged as firms are; a brand nobody in the network is at is listed after the bridged ones and says so; tier capped at observed; 200 days of currency from the file's as-of date. A checklist, not a message.
+- [x] **A deliberate, narrow widening of a data rule.** "Only the SBA 504 action reads SBA 504 data" now has one exception: the routes action loads that bank's own `sba504/banks/fdic-<cert>.json` (`routesLoads(id, institutionKey)`), and nothing else under `sba504/`. No model-facing action, scoring or the triage loads `sba504/` or `routes/`; nothing renders a route into a message, a draft or a prompt. `test/sba504-handoff.test.mjs` and `test/routes-handoff.test.mjs` prove it.
+- [x] **The roll-up across banks:** `outbound sba504 brands [--json]` and a table on `/sba504` (the standing view only): each whole franchise string once, with its hotels, dollars, matched banks and covering family, so a principal sees which brand relationships reach the most banks and which names still need an entry.
+
 **E22-S7. The screens.** *As a principal, I want the routes on the account page and the network on its own page, so that I can work both from a browser.* P1, R2. **Built** (`web/app/accounts/[id]/routes.jsx`, `web/app/network/`, `web/lib/routes-ops.mjs`). Tested against the fake Supabase API, not yet against a real project (E12-S7).
 - [x] **Account page:** a routes section in its own component (`web/app/accounts/[id]/routes.jsx`), added to the page with one import and one element. It shows the direct route's status, the ranked routes with their tier, bridge, reasoning and evidence links, the held routes, a build button and a choose button, and the chosen route's checklist.
 - [x] **Network page** (`/network`): the people, firms and memberships, with forms to add each and a button to remove each, and how many chosen routes use each entry. Viewing it writes an audit line.
@@ -1253,9 +1261,9 @@ Rules across the epic:
 
 | # | Decision | Default |
 |---|---|---|
-| D-R1 | The route order (`routes.json` `order.types`) | Board, counsel, advisor, forum, then direct (a placeholder) |
+| D-R1 | The route order (`routes.json` `order.types`) | Board, counsel, advisor, brand, forum, then direct (a placeholder) |
 | D-R2 | Must a network contact have agreed to be asked for introductions before a route through them is listed? (`consent.required`) | No: the consent state is shown and the checklist says to ask first. A contact who said no is never a route. |
-| D-R3 | How long a finding stays current (`currency.maxAgeDays`) | Board, forum and direct 365 days; counsel and advisor 730; from the page's date, or the research run's when the page is undated (placeholders) |
+| D-R3 | How long a finding stays current (`currency.maxAgeDays`) | Board, forum and direct 365 days; counsel and advisor 730; brand 200, from the SBA file's as-of date; from the page's date, or the research run's when the page is undated (placeholders) |
 | D-R4 | Buy a contact database? It ties to E7-S2, the vendor test being built: no vendor until it passes on 50 people we know. A vendor's data would feed the lender side only, never the network, and only under a license that allows it (research agenda B8). | No |
 | D-R5 | Same-name matches for people, with no shared organization: show them as inferred, or drop them? (`matching.personNameOnly`) | Shown, inferred, labelled "same name only" |
 | D-R6 | A known buyer of the bank's loans (E16) who is in the network: a route? It is not one of the five. | Not a route |

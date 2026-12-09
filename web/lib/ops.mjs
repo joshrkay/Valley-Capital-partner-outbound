@@ -495,7 +495,7 @@ export async function sba504SavedList(rest) {
 // The page's data. `filters` are the engine's filters as the form gave them (web/lib/sba504-view.mjs readQuery); `saved` names a saved search.
 // kind: 'none' (no SBA file read yet) | 'standing' | 'results' | 'outside' | 'refused' | 'saved' | 'savedMissing'.
 export async function sba504Page(client, { filters = {}, saved = null } = {}, { rest = null } = {}) {
-  const { S, R, metros, sectors } = await sbaContext();
+  const { S, R, rules, metros, sectors } = await sbaContext();
   const out = { kind: 'none', metros, sectors, statusGroups: [...R.statusGroups.keys()].filter((g) => g !== 'active'), notes: [...S.LABEL_LIST], area: S.AREA_NOTE, context: S.CONTEXT_NOTE, baseNote: S.BASE_NOTE, maxSearchLoans: R.maxSearchLoans };
   const [snap, known, savedList] = await Promise.all([client.load(['sba504/state.json', 'sources/fdic/institutions.json', 'candidates/aliases.json']), knownBankKeys(rest), sba504SavedList(rest)]);
   const state = snap.docs['sba504/state.json'] ?? {};
@@ -516,7 +516,10 @@ export async function sba504Page(client, { filters = {}, saved = null } = {}, { 
   if (!Object.keys(filters).length) {
     const more = await client.load(['sba504/loans.json', 'sba504/changes.jsonl']);
     const r = S.standingView({ loans: more.docs['sba504/loans.json'] ?? {}, state, rules: R, institutions, aliases });
-    return { ...out, kind: 'standing', result: shape(r), changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
+    const shaped = shape(r);
+    // The hotel brands on the standing list: from the same stored loans, grouped by franchise name (counts and dollars only). Placeholders cover nothing.
+    const brands = (await engine('src/brands.mjs')).brandRollup(shaped.loans, rules.brands);
+    return { ...out, kind: 'standing', result: shaped, brands, changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
   }
   let resolved;
   try { resolved = S.resolveFilters(filters, R, { lenders: policy }); } catch (e) { return { ...out, kind: 'refused', message: e.message }; }

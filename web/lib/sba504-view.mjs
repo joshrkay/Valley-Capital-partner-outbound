@@ -234,3 +234,17 @@ export function bankBlock(file, key) {
   return { projects: c.projects, dollars: dollars(c.firstMortgageDollars), largest: dollars(c.largestFirstMortgage), metros: metrosText(c.byMetro) || '–', years: y.range, yearsDetail: y.detail, notes: file.notes ?? [],
     asOf: file.asOf ? longDate(file.asOf) : '', href: searchHref({ lender: key ?? file.key }), context: SBA504_CONTEXT, area: file.area ?? '' };
 }
+
+// The hotel brands on the standing list (src/brands.mjs brandRollup): one row per franchise name as the SBA's file gives it. A name can be
+// over a hundred characters (the field lists several variants of one brand), so the row carries a short form for the table and the whole name.
+export const BRAND_SHORT = 80;
+export function brandRows(rollup) {
+  if (!rollup) return { rows: [], families: [], uncovered: 0, withFranchise: 0, noFranchise: { projects: 0, dollars: dollars(0) } };
+  const short = (n) => (n.length <= BRAND_SHORT ? n : `${n.slice(0, BRAND_SHORT - 1).trimEnd()}…`);
+  return {
+    rows: rollup.rows.map((r) => ({ name: r.name, short: short(r.name), long: r.name.length > BRAND_SHORT, projects: r.projects, dollars: dollars(r.firstMortgageDollars), banks: r.banks, family: r.family ? `${r.family.name} (parent: ${r.family.parent})` : null })),
+    families: rollup.families.map((f) => ({ id: f.id, name: f.name, parent: f.parent, names: f.names, projects: f.projects, dollars: dollars(f.firstMortgageDollars), banks: f.banks })),
+    uncovered: rollup.uncovered, withFranchise: rollup.withFranchise, distinct: rollup.distinct, banksWithBrand: rollup.banksWithBrand, banks: rollup.banks,
+    noFranchise: { projects: rollup.noFranchise.projects, dollars: dollars(rollup.noFranchise.firstMortgageDollars) },
+  };
+}

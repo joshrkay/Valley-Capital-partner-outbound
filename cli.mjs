@@ -45,6 +45,7 @@ import { runCallPrep, saveNotes, runCallExtract, buildExtractPrompt, confirmInFo
 import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
+import { brandRollup, CENSUS_LABELS } from './src/brands.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
 import { runBacktest, readReport, summarize } from './src/backtest/run.mjs';
@@ -206,6 +207,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound sba504 summary [--key fdic:CERT]       the per-bank summary of the standing view (counts and dollars, by metro and approval year), from
                                                   the stored files: no network
   outbound sba504 loans --key fdic:CERT | --metro NAME   PRINCIPALS ONLY: that bank's or that metro's loans with their site fields
+  outbound sba504 brands [--json]                 the hotel brands on the standing list: each franchise name as the SBA's file gives it (the whole string, once), with its
+                                                  hotels, first mortgages as approved, matched banks and the confirmed family in brands.json that covers it, or NOT
+                                                  COVERED; from the stored loans, no network. Copy a name into a family to cover it.
   outbound sba504 review                          lender names that matched no bank or several, with their candidates
   outbound sba504 match                           match every stored lender again (after an alias), without the network
   outbound sba504 status | changes                the last pull; the last quarter's change log (new loans; status changes by old and new value)
@@ -816,6 +820,18 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const rows = list.map((l) => { const m = match(l.lender, l.projectState); return { ...l, bank: m.status === 'matched' ? m.key : null }; });
       return out(`${CONTEXT_NOTE_504} Principals only: the borrower's address is the hotel's, or the owner's mailing address.\n${rows.length} active project(s), file as of ${readSba504State(dir).asOf}${flags.key ? ` for ${flags.key}` : ''}${flags.metro ? ` in ${flags.metro}` : ''}:\n\n${rows.map(loanLine).join('\n\n')}\n${labels()}`);
     }
+    if (sub === 'brands') {   // the hotel brands on the standing list, from the stored loans: no network (docs/sba-504.md)
+      const match = lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
+      const asOf = readSba504State(dir).asOf;
+      if (!asOf) return out('No SBA 504 file has been read yet. Pull it: outbound sources run sba504');
+      const loans = loansFor({ dir, rules: sbaRules }).map((l) => { const m = match(l.lender, l.projectState); return { ...l, bank: m.status === 'matched' ? m.key : null }; });
+      const t = brandRollup(loans, rules.brands);
+      const placeholders = rules.brands.families.filter((x) => !x.confirmed).length, confirmed = rules.brands.families.length - placeholders;
+      const dollarsOf = loans.reduce((n, l) => n + (l.firstMortgageDollars ?? 0), 0);
+      if (flags.json) return out({ asOf, projects: t.projects, firstMortgageDollars: dollarsOf, withFranchiseName: t.withFranchise, withoutFranchiseName: t.noFranchise, distinctFranchiseNames: t.distinct, notCovered: t.uncovered, matchedBanks: t.banks, matchedBanksWithABrand: t.banksWithBrand, confirmedFamilies: confirmed, placeholderFamilies: placeholders, families: t.families, brands: t.rows, labels: [CENSUS_LABELS.asApproved, CENSUS_LABELS.lenderAtApproval, CENSUS_LABELS.franchise] });
+      const row = (r) => `"${r.name}"\n    ${r.projects} hotel(s), ${dollars(r.firstMortgageDollars)} of first mortgages as approved, ${r.banks} matched bank(s); ${r.family ? `covered by ${r.family.name} (parent: ${r.family.parent})` : 'NOT COVERED: add this whole string to a family in brands.json'}`;
+      return out(`Hotel brands on the standing list, SBA file as of ${asOf}: ${t.projects} project(s), ${dollars(dollarsOf)} of first mortgages as approved; ${t.withFranchise} carry a franchise name (${t.distinct} distinct name(s), ${t.uncovered} not covered by a confirmed family), ${t.noFranchise.projects} carry none (${dollars(t.noFranchise.firstMortgageDollars)}). ${t.banksWithBrand} of ${t.banks} matched bank(s) hold at least one hotel with a franchise name.\nbrands.json: ${confirmed} confirmed famil${confirmed === 1 ? 'y' : 'ies'}, ${placeholders} placeholder(s) that cover nothing until a principal confirms them. A name is matched whole, as the SBA's file gives it, never in parts.\n\n${t.families.length ? `By family (confirmed):\n${t.families.map((x) => `  ${x.name} (parent: ${x.parent}): ${x.names} name(s), ${x.projects} hotel(s), ${dollars(x.firstMortgageDollars)}, ${x.banks} matched bank(s)`).join('\n')}\n\n` : ''}By franchise name (most matched banks first):\n${t.rows.map(row).join('\n')}\n${CONTEXT_NOTE_504}\n  - ${CENSUS_LABELS.asApproved}\n  - ${CENSUS_LABELS.lenderAtApproval}\n  - ${CENSUS_LABELS.franchise}`);
+    }
     if (sub === 'review') {
       const r = readJson(sba504Paths(dir).review, { entries: [], setAside: [] });
       const cand = (c) => `${c.key} ${c.name ?? ''}, ${c.city ?? ''}, ${c.state ?? ''}`;
@@ -859,7 +875,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const s = withheldSearch(stored, lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) }).policy);   // a search stored before the person-lender rule is withheld on the way out
       return out(`${s.note}\nSearch ${s.name}, file as of ${s.asOf}, saved ${s.builtAt}. Filters: ${JSON.stringify(s.filters)}\n${s.loans.length} loan(s), ${dollars(s.counts?.firstMortgageDollars)}.\n\n${s.perBank.map(bankLine).join('\n')}${labels(s.notes)}${flags.principals ? `\n\nPrincipals only:\n${s.loans.map(loanLine).join('\n\n')}` : '\n\nThe loan list is for principals: add --principals.'}`);
     }
-    throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | review | match | status | changes | base | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');
+    throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | brands [--json] | review | match | status | changes | base | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');
   }
 
   if (cmd === 'loans') {   // county loan documents (docs/county-loans.md): for the principals; never in a message
@@ -1161,7 +1177,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (sub === 'build') {
       const r = buildRoutes({ dir, id, rules });
       const types = r.routes.map((x) => x.type);
-      return out(`Routes for ${r.name}: ${r.routes.length} routes (${types.join(', ')}), ${r.held.length} held.${r.guard.hardStops.length ? ` STOP: ${r.guard.hardStops.map((h) => h.code).join(', ')}.` : ''}\nWritten: ${join(dir, 'routes', `${id}.md`)}. Read it with: outbound routes show --account ${id}`);
+      return out(`Routes for ${r.name}: ${r.routes.length} routes (${types.join(', ')}), ${r.held.length} held.${r.guard.hardStops.length ? ` STOP: ${r.guard.hardStops.map((h) => h.code).join(', ')}.` : ''}${r.inputs.brands?.note ? `\n${r.inputs.brands.note}` : ''}\nWritten: ${join(dir, 'routes', `${id}.md`)}. Read it with: outbound routes show --account ${id}`);
     }
     if (sub === 'show') { const r = readRoutes({ dir, id }); if (!r) return out(`No routes yet for ${id}. Run: outbound routes build --account ${id}`); return out(flags.json ? r.record : r.markdown); }
     if (sub === 'choose') {
