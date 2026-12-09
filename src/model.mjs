@@ -71,7 +71,7 @@ export const canonUrl = (u) => {
   } catch { return String(u ?? '').trim().toLowerCase(); }
 };
 
-export function newLedger() { return { queries: [], fetches: [], sources: new Map(), pool: [], errors: [], searchRequests: 0, blocked: [] }; }
+export function newLedger() { return { queries: [], fetches: [], sources: new Map(), pool: [], errors: [], searchRequests: 0, searchFailures: 0, blocked: [], maxPromptTokens: 0 }; }
 
 function addSource(ledger, url, patch = {}) {
   const k = canonUrl(url);
@@ -169,9 +169,12 @@ export async function callResearch({ client, cfg, system, user, ledger = newLedg
 // Every result carries page text, which goes into the ledger so checkQuote can verify a quote against it. Results from blocked
 // domains are dropped here, before the model sees them and before they become ledger sources: a code guarantee, not a prompt rule.
 
+// Fails closed: a URL that does not parse as http or https cannot be checked against the list, so it is treated as blocked ("unparseable").
 export const hostBlocked = (url, blocked = []) => {
-  let host;
-  try { host = new URL(String(url).trim()).hostname.toLowerCase().replace(/\.$/, ''); } catch { return null; }
+  let u;
+  try { u = new URL(String(url).trim()); } catch { return 'unparseable'; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'unparseable';
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
   for (const raw of blocked) { const d = String(raw).toLowerCase().replace(/^\*?\./, ''); if (d && (host === d || host.endsWith(`.${d}`))) return d; }
   return null;
 };
@@ -185,53 +188,71 @@ const SEARCH_TOOL = {
 const toolResult = (id, content, isError = false) => ({ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) });
 const FATAL_SEARCH = new Set(['missing_key', 'auth']);
 
-// Same return shape as callResearch. cfg.maxRequests caps search requests (default cfg.maxSearches), cfg.maxRounds caps model turns
-// (default 12). Never throws.
+// Same return shape as callResearch. Caps (cfg): maxRequests (search attempts, successful and failed; default maxSearches), maxRounds
+// (model turns, default 12), maxResultTokens (estimated at characters / 4 over the result text sent to the model, default 60000).
+// Once any cap is reached, or on the last round, the next model call is sent with tool_choice "none" and a note to answer now, so no
+// search ever runs whose results the model will not see. Never throws.
+const FINAL_NOTE = 'The search budget is used up. Do not search again. Write the final answer now, from what you have already read.';
 export async function callResearchWithSearch({ client, cfg, system, user, ledger = newLedger(), search }) {
   const maxRequests = cfg.maxRequests ?? cfg.maxSearches ?? 25;
   const maxRounds = cfg.maxRounds ?? 12;
+  const maxResultTokens = cfg.maxResultTokens ?? 60000;
   const blocked = cfg.fetchBlockedDomains ?? [];
-  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], tools: [SEARCH_TOOL], output_config: { effort: cfg.effort } };
+  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], cache_control: { type: 'ephemeral' }, tools: [SEARCH_TOOL], output_config: { effort: cfg.effort } };
   const messages = [{ role: 'user', content: user }];
   let usage = {};
+  let resultTokens = 0;
+  const capReached = () => ledger.searchRequests + ledger.searchFailures >= maxRequests || resultTokens >= maxResultTokens;
   for (let turn = 1; turn <= maxRounds; turn++) {
+    const final = turn === maxRounds || capReached();
     let res;
-    try { res = await request(client, { ...params, messages }, cfg); }
+    try { res = await request(client, { ...params, ...(final ? { tool_choice: { type: 'none' } } : {}), messages }, cfg); }
     catch (e) { return { ok: false, reason: 'api_error', detail: `${e?.status ?? ''} ${String(e?.message ?? e).slice(0, 200)}`.trim(), ledger, usage, turns: turn }; }
     usage = addUsage(usage, res?.usage ?? {});
+    const u = res?.usage ?? {};
+    ledger.maxPromptTokens = Math.max(ledger.maxPromptTokens, (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0));
     if (res?.stop_reason === 'refusal') return { ok: false, reason: 'refusal', detail: res.stop_details?.category ?? '', ledger, usage, turns: turn };
     if (res?.stop_reason === 'max_tokens') return { ok: false, reason: 'max_tokens', ledger, usage, turns: turn };
+    if (res?.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: res.content }); continue; }   // resume: no extra user message
     const calls = (res?.content ?? []).filter((b) => b?.type === 'tool_use');
     if (res?.stop_reason !== 'tool_use' || !calls.length) {
       const text = (res?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
       return { ok: true, text, ledger, usage, turns: turn, model: res.model ?? cfg.model };
     }
+    if (final) return { ok: false, reason: 'turn_limit', ledger, usage, turns: turn };   // asked for no tool and still got one: nothing was run
     const results = [];
     for (const c of calls) {
       if (c.name !== 'web_search') { results.push(toolResult(c.id, `Unknown tool "${c.name}".`, true)); continue; }
       const qs = Array.isArray(c.input?.queries) ? c.input.queries.map((q) => String(q ?? '').trim()).filter(Boolean).slice(0, 5) : [];
       if (!qs.length) { results.push(toolResult(c.id, 'Give 1 to 5 queries as the "queries" array.', true)); continue; }
-      if (ledger.searchRequests >= maxRequests) { results.push(toolResult(c.id, `The search limit (${maxRequests} requests) is reached. Finish with what you have.`, true)); continue; }
-      ledger.searchRequests++;
+      if (capReached()) { results.push(toolResult(c.id, 'The search budget is used up. Finish with what you have.', true)); continue; }
       ledger.queries.push(...qs);
       let r;
       try { r = await search({ queries: qs }); } catch (e) { r = { ok: false, reason: 'search_error', detail: String(e?.message ?? e).slice(0, 100) }; }
-      if (!r?.ok) {
+      if (!r || typeof r !== 'object' || !r.ok) {
+        ledger.searchFailures++;
         ledger.errors.push(String(r?.reason ?? 'search_error'));
         if (FATAL_SEARCH.has(r?.reason)) return { ok: false, reason: `search_${r.reason}`, detail: r.detail, ledger, usage, turns: turn };
         results.push(toolResult(c.id, `The search failed (${r?.reason ?? 'error'}). You may try again with a different query.`, true));
         continue;
       }
+      ledger.searchRequests++;
+      const retrievedAt = new Date().toISOString();
       const kept = [];
-      for (const x of r.results ?? []) {
+      for (const x of Array.isArray(r.results) ? r.results : []) {
+        if (!x || typeof x !== 'object' || typeof x.url !== 'string') { ledger.blocked.push('unparseable'); continue; }
         const d = hostBlocked(x.url, blocked);
         if (d) { ledger.blocked.push(d); continue; }
-        const s = addSource(ledger, x.url, { title: x.title, retrievedAt: x.date });
-        if (x.text) s.texts.push(x.text);
-        kept.push({ url: x.url, title: x.title, date: x.date, text: x.text });
+        const text = typeof x.text === 'string' ? x.text : '';
+        const src = addSource(ledger, x.url, { title: x.title, pageAge: x.date, retrievedAt });
+        if (text) src.texts.push(text);
+        kept.push({ url: x.url, title: String(x.title ?? ''), date: String(x.date ?? ''), text });
       }
-      results.push(toolResult(c.id, `<results>${neutralize(kept)}</results>`));
+      const content = `<results>${neutralize(kept)}</results>`;
+      resultTokens += Math.ceil(content.length / 4);
+      results.push(toolResult(c.id, content));
     }
+    if (turn + 1 >= maxRounds || capReached()) results.push({ type: 'text', text: FINAL_NOTE });
     messages.push({ role: 'assistant', content: res.content }, { role: 'user', content: results });
   }
   return { ok: false, reason: 'turn_limit', ledger, usage, turns: maxRounds };

@@ -163,7 +163,7 @@ export async function runJob({ client, job, rules, deps = {} }) {
         if (!g.allowed) return { ok: false, reason: 'pilot_gate', detail: g.reason };
         return runBriefer({ client: model, dir, account: a, models: rules.models, playbooks: rules.playbooks, events, now: deps.now?.() ?? new Date(), retrieval: p.retrieval, ...(deps.search ? { search: deps.search } : {}), ...(deps.env ? { env: deps.env } : {}) });
       }, { retries: 0 });
-      return { ok: !!result.ok, summary: { mode: result.mode, findings: result.findings, draftReady: result.draftReady, dropped: result.dropped, risk: result.risk, person: result.person, costUsd: result.costUsd, reason: result.reason, ...(result.retrieval ? { retrieval: result.retrieval, searchRequests: result.searchRequests ?? 0, blockedResults: result.blockedResults ?? 0 } : {}) } };
+      return { ok: !!result.ok, summary: { mode: result.mode, findings: result.findings, draftReady: result.draftReady, dropped: result.dropped, risk: result.risk, person: result.person, costUsd: result.costUsd, reason: result.reason, ...(result.retrieval ? { retrieval: result.retrieval, searchRequests: result.searchRequests ?? 0, searchFailures: result.searchFailures ?? 0, blockedResults: result.blockedResults ?? 0 } : {}) } };
     }
     case 'draft.run': {
       if (!CHANNELS.includes(p.channel)) throw new Error(`The job needs a channel: ${CHANNELS.join(', ')}.`);

@@ -36,6 +36,8 @@ export const schemaFor = (kinds) => ({
   },
 });
 
+// models.json prices a prompt of up to 100K tokens at the lower rate; a request above that costs more, and cost is not tiered here.
+const TIER_TOKENS = 100000;
 export const RETRIEVALS = ['anthropic', 'perplexity'];
 // Which retrieval layer a run uses: the per-run override (CLI flag or job payload), else models.research.retrieval, else "anthropic".
 export function resolveRetrieval(models, override) {
@@ -279,9 +281,9 @@ export function renderBrief({ account, today, result, run }) {
   L.push('## Gaps', '', ...(gaps.length ? gaps.map((g) => `- **${g.question_id}:** ${g.why}`) : ['None reported.']), '');
   L.push('## Contradictions', '', ...(contradictions.length ? contradictions.map((c) => `- ${c.note} (${c.finding_ids.map((i) => `[${i}]`).join(' ')})`) : ['None reported.']), '');
   L.push('## Run report', '', `- Searches run: ${run.queries.length}. Pages fetched: ${run.fetches.length}. Distinct sources retrieved: ${run.sources}. Continuation turns: ${run.turns}.`, run.retrieval === 'perplexity'
-    ? `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens plus $${(run.searchCostUsd ?? 0).toFixed(2)} of Perplexity search fees at the configured price [verify].**`
+    ? `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens plus $${(run.searchCostUsd ?? 0).toFixed(2)} of Perplexity search fees at the configured price [verify].${run.costUnderstated ? ` A prompt reached ${run.maxPromptTokens} tokens, above the 100K tier, so this cost is UNDERSTATED.` : ''}**`
     : `- Tokens: ${run.usage.input_tokens ?? 0} in, ${run.usage.output_tokens ?? 0} out. **Estimated cost $${(run.costUsd ?? 0).toFixed(2)}, tokens only; search fees are not included.**`);
-  if (run.retrieval === 'perplexity') L.push(`- Retrieval: perplexity. Search requests: ${run.searchRequests}. Results dropped as blocked domains: ${run.blockedResults}${run.blockedHosts?.length ? ` (${run.blockedHosts.join(', ')})` : ''}.`);
+  if (run.retrieval === 'perplexity') L.push(`- Retrieval: perplexity. Search requests: ${run.searchRequests} (failed: ${run.searchFailures ?? 0}). Results dropped as blocked domains: ${run.blockedResults}${run.blockedHosts?.length ? ` (${run.blockedHosts.join(', ')})` : ''}.`);
   if (run.forumEvents?.length) L.push(`- Forum event pages given for ${FORUM_QUESTION} (events.json): ${run.forumEvents.join(', ')}.`);
   if (run.errors.length) L.push(`- Tool errors: ${[...new Set(run.errors)].join(', ')}.`);
   if (dropped.length) L.push('', '### Dropped findings (did not survive verification)', ...dropped.map((d) => `- ${d.reason}`));
@@ -319,12 +321,12 @@ export async function runBriefer({ client, dir, account, models, playbooks, even
     const apiKey = env.PERPLEXITY_API_KEY;
     if (!apiKey) { audit(dir, { type: 'research_failed', accountId: account.id, reason: 'missing_perplexity_key' }); return { ok: false, reason: 'missing_perplexity_key', detail: 'retrieval is "perplexity" but PERPLEXITY_API_KEY is not set. Set it, or run with retrieval "anthropic".', retrieval, queries: 0, usage: {}, costUsd: 0 }; }
     const p = models.research.perplexity ?? {};
-    runSearch = ({ queries }) => searchPerplexity({ queries, apiKey, maxResults: p.maxResults, maxTokensPerPage: p.maxTokensPerPage, recency: p.recency, timeoutMs: p.timeoutMs, excludeDomains: models.research.fetchBlockedDomains });
+    runSearch = ({ queries }) => searchPerplexity({ queries, apiKey, maxResults: Math.min(20, (p.maxResultsPerQuery ?? 4) * queries.length), maxTokensPerPage: p.maxTokensPerPage, recency: p.recency, timeoutMs: p.timeoutMs, excludeDomains: models.research.fetchBlockedDomains });
   }
 
   const ledger = newLedger();
   const res = retrieval === 'perplexity'
-    ? await callResearchWithSearch({ client, cfg: { ...models.research, maxRequests: models.research.perplexity?.maxRequests, maxRounds: models.research.perplexity?.maxRounds }, system, user, ledger, search: runSearch })
+    ? await callResearchWithSearch({ client, cfg: { ...models.research, maxRequests: models.research.perplexity?.maxRequests, maxRounds: models.research.perplexity?.maxRounds, maxResultTokens: models.research.perplexity?.maxResultTokens }, system, user, ledger, search: runSearch })
     : await callResearch({ client, cfg: models.research, system, user, ledger });
   let usage = res.usage ?? {};
   const costOf = (u, model) => estimateCost(u, models.prices[model]) ?? 0;
@@ -356,11 +358,11 @@ export async function runBriefer({ client, dir, account, models, playbooks, even
 
   const run = { queries: ledger.queries, fetches: ledger.fetches, sources: ledger.sources.size, turns: res.turns, usage, costUsd, errors: ledger.errors, auditRan: au.ok, ...(forum.length ? { forumEvents: forum.map((e) => e.id) } : {}),
     // which retrieval ran, and what it cost and filtered, so the two paths can be compared account by account
-    retrieval, ...(retrieval === 'perplexity' ? { searchRequests: ledger.searchRequests, blockedResults: ledger.blocked.length, blockedHosts: [...new Set(ledger.blocked)].sort(), searchCostUsd } : {}) };
+    retrieval, ...(retrieval === 'perplexity' ? { searchRequests: ledger.searchRequests, searchFailures: ledger.searchFailures, blockedResults: ledger.blocked.length, blockedHosts: [...new Set(ledger.blocked)].sort(), searchCostUsd, maxPromptTokens: ledger.maxPromptTokens, ...(ledger.maxPromptTokens > TIER_TOKENS ? { costUnderstated: true } : {}) } : {}) };
   const record = { account: account.id, date: today, mode, model: res.model, personCheck: result.personCheck, riskScreen: result.riskScreen, angle: result.angle, gaps: result.gaps, contradictions: result.contradictions, findings: result.findings, dropped: result.dropped, run: { ...run, sourceList: [...ledger.sources.values()].map((s) => ({ url: s.url, title: s.title, retrievedAt: s.retrievedAt, hadText: s.texts.length > 0 })) } };
   writeJson(join(dir, 'research', `${account.id}.json`), record);
   writeJson(join(dir, 'facts', `${account.id}.json`), result.findings.map((f) => ({ id: `${account.id}:${f.id}`, kind: f.kind, claim: f.claim, quote: f.quote, url: f.source_url, publisher: f.publisher, published: f.published, tier: f.evidence_tier, use: f.use, asset_specific: f.asset_specific })));
   writeText(join(dir, 'briefs', `${account.id}.md`), renderBrief({ account, today, result, run }));
   audit(dir, { type: 'research_done', accountId: account.id, findings: result.findings.length, dropped: result.dropped.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, costUsd: Math.round(costUsd * 100) / 100, ...(forum.length ? { forumEvents: forum.length } : {}) });
-  return { ok: true, mode, findings: result.findings.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, dropped: result.dropped.length, risk: result.riskScreen.approach, person: result.personCheck.status, queries: ledger.queries.length, sources: ledger.sources.size, turns: res.turns, costUsd, auditRan: au.ok, ...(retrieval === 'perplexity' ? { retrieval, searchRequests: ledger.searchRequests, blockedResults: ledger.blocked.length } : {}) };
+  return { ok: true, mode, findings: result.findings.length, draftReady: result.findings.filter((f) => f.use === 'draft').length, dropped: result.dropped.length, risk: result.riskScreen.approach, person: result.personCheck.status, queries: ledger.queries.length, sources: ledger.sources.size, turns: res.turns, costUsd, auditRan: au.ok, ...(retrieval === 'perplexity' ? { retrieval, searchRequests: ledger.searchRequests, searchFailures: ledger.searchFailures, blockedResults: ledger.blocked.length } : {}) };
 }

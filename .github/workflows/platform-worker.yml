@@ -41,7 +41,6 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -93,6 +92,8 @@ jobs:
         if: ${{ github.event.schedule == '37 23 * * 1-5' && vars.FILINGS_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.filings
       - name: Run queued jobs
+        env:
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}   # only this step: the install scripts above never see it
         run: node cli.mjs worker --max 20
       # The scraper checks (src/sources/verify.mjs): read-only, and a failure turns this run red, which is the alert. Here they print
       # check results only (counts, no names): `platform verify` leaves out the spot-check list unless --sample is given.
