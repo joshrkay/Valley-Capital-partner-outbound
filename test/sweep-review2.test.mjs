@@ -78,7 +78,9 @@ test('suppressed-name matching reads last name first, a middle name and a link p
   for (const t of ['Sample, Pat is the CCO.', 'SAMPLE, PAT A. JR. signed', 'Pat Jordan Sample joined', 'Pat J. Sample', 'Sample Pat', 'Sample, Pat Jordan', 'Pat Jordan Q Sample Jr']) assert.equal(mentionsSuppressed(hashed, [t], INST), true, t);
   assert.equal(mentionsSuppressed(hashed, ['no name here'], INST, [PATH_URL]), true, 'a link path');
   assert.equal(mentionsSuppressed(hashed, [], INST, ['https://x.test/team/sample_pat.html']), true, 'a link path, last name first');
-  assert.equal(mentionsSuppressed(hashed, ['Patrick Sample'], INST), false, 'only the forms above (the sweep scrub in forget also reads a longer first name)');
+  assert.equal(mentionsSuppressed(hashed, ['Patrick Sample'], INST), true, 'a longer first name on the same last name (as forget\'s scrub reads it)');
+  assert.equal(mentionsSuppressed(hashed, ['Pa Sample', 'Pam Sample'], INST), false, 'a different first name');
+  assert.equal(mentionsSuppressed([{ type: 'person', hashes: personHashes('Patricia Sample', INST) }], ['Pat Sample'], INST), false, 'the reverse cannot be matched from a hash');
   assert.equal(mentionsSuppressed(hashed, ['Pat Sample'], ['Other Bank']), false, 'a hashed person at an institution is that bank\'s');
   assert.equal(mentionsSuppressed([{ type: 'person', hashes: nameHashes('Pat Sample') }], ['Pat Sample'], ['Other Bank']), true, 'a name-only entry matches anywhere');
   // A known cost, accepted: a suppressed "Grant Price" drops a fact that says "grant price concessions".
@@ -157,7 +159,7 @@ test('amounts are read from a quote in any common form, within one percent; cues
   for (const q of ['a $6.2 million loan', 'a loan of $6,200,000', 'a loan of 6.2 million', 'a $6.2m loan', 'a $6,150 thousand loan', 'a loan of $6.2MM']) assert.equal(has(q, 6200000), true, q);
   assert.equal(has('a loan of $6.5 million', 6200000), false);
   const base = { quoteCheck: 'verified', amountUsd: 6200000 };
-  for (const q of ['one loan of $6.2 million', 'the loan was $6.2 million', 'a loan relationship of $6.2 million', 'a credit of $6.2 million', 'the note for $6.2 million']) assert.deepEqual(quoteReadsAsLoan({ ...base, quote: q }), [], q);
+  for (const q of ['one loan of $6.2 million', 'the loan was $6.2 million', 'a loan relationship of $6.2 million', 'a credit facility of $6.2 million', 'the note for $6.2 million']) assert.deepEqual(quoteReadsAsLoan({ ...base, quote: q }), [], q);
   assert.ok(quoteReadsAsLoan({ ...base, quote: 'Loans of $6.2 million were nonaccrual' }).includes('reads_as_category_total'));
 });
 
