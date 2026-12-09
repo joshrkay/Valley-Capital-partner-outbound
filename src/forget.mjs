@@ -40,7 +40,7 @@
 // records, where it can only mean them. A name in another institution's records may be someone else, and is left alone.
 import { join } from 'node:path';
 import { readJson, writeJson, readText, writeText, listFiles, audit, safeId, redactJsonl, REDACTED } from './store.mjs';
-import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, nameHashesStored, personHashesStored, suppressedEmail, suppressedPerson } from './guard.mjs';
+import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, nameHashesStored, personHashesStored, namePattern, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { renderBrief } from './research.mjs';
 import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
@@ -57,14 +57,6 @@ const str = (v) => (typeof v === 'string' ? v.trim() : '');
 const lower = (v) => str(v).toLowerCase();
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// The Latin letters with accents, by their plain letter: a name written with accents ("José") is found with or without them in a text.
-const ACCENTED = (() => {
-  const m = {};
-  for (let c = 0xc0; c <= 0x17f; c++) { const ch = String.fromCharCode(c); const base = ch.normalize('NFD').replace(/\p{M}/gu, ''); if (/^[A-Za-z]$/.test(base)) (m[base.toLowerCase()] ??= new Set()).add(ch); }
-  return m;
-})();
-const letterPat = (c, upper) => { const alts = [...(ACCENTED[c.toLowerCase()] ?? [])].filter((x) => (x === x.toUpperCase()) === upper); return alts.length ? `[${upper ? c.toUpperCase() : c.toLowerCase()}${alts.join('')}]` : esc(upper ? c.toUpperCase() : c.toLowerCase()); };
-const accentPat = (t, mode) => [...t].map((c, i) => letterPat(c, mode === 'upper' || (mode === 'cap' && i === 0))).join('');
 export { canonBank };
 const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', phoneType: '', timezone: '', mailingAddress: '' });
 
@@ -74,7 +66,7 @@ const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', 
 export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [] } = {}) {
   const toks = nameTokens(name);
   const fancy = /[^\x00-\x7f]/.test(String(name));   // only a name with accents or another script gets the accent-tolerant patterns; an ASCII name is matched exactly as before
-  const P = (t, mode = 'lower') => (fancy ? accentPat(t, mode) : esc(mode === 'lower' ? t : mode === 'cap' ? t[0].toUpperCase() + t.slice(1) : t.toUpperCase()));
+  const P = (t, mode = 'lower') => (fancy ? namePattern(t, mode) : esc(mode === 'lower' ? t : mode === 'cap' ? t[0].toUpperCase() + t.slice(1) : t.toUpperCase()));
   const instToks = new Set(institutionNames.flatMap((n) => norm(n).split(' ')).filter(Boolean));
   const contact = [];
   if (lower(email)) contact.push(`(?<![A-Za-z0-9._%+-])${esc(lower(email))}(?![A-Za-z0-9-])`);

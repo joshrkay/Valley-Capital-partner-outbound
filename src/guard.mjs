@@ -21,24 +21,49 @@ const phrase = (haystackNorm, needle) => { const n = norm(needle); return n.leng
 // Stored suppression hashes were made with the old form (legacyNormName), so nameHashes and personHashes return both wherever they
 // differ, and no entry stored before stops matching.
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
-const LETTER_FOLD = { ø: 'o', ł: 'l', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i' };
-const foldName = (s) => String(s ?? '').normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(/[øłđðßæœþı]/g, (c) => LETTER_FOLD[c]).replace(/&/g, ' and ');
+// Credentials that follow a name ("Jordan Sample, MBA"). Dropped only at the end of the name and only while two tokens remain, so a surname
+// that is also a credential ("Jordan Mai") stays a name.
+const CREDENTIALS = new Set(['mba', 'cfp', 'jd', 'ccim', 'mai', 'sior', 'cmb', 'cma', 'cia', 'frm', 'pmp', 'cams', 'crcm']);
+// Letters that fold to Latin letters without decomposing under NFD. Exported so that the redaction of a name in a text is built from the SAME
+// table the name's tokens are (src/forget.mjs), and the two cannot drift.
+export const LETTER_FOLD = Object.freeze({ ø: 'o', ł: 'l', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i' });
+const FOLD_RE = new RegExp(`[${Object.keys(LETTER_FOLD).join('')}]`, 'g');
+const foldName = (s) => String(s ?? '').normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(FOLD_RE, (c) => LETTER_FOLD[c]).replace(/\bph\.\s?d\b/g, 'phd').replace(/&/g, ' and ');
 const tokensOf = (s) => foldName(s).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
 const initialOrHonorific = (t) => /^[a-z0-9]$/.test(t) || HONORIFICS.has(t);   // a single non-Latin character can be a whole name, so it stays
+const keepName = (tokens) => { const t = tokens.filter((x) => !initialOrHonorific(x)); while (t.length > 2 && CREDENTIALS.has(t.at(-1))) t.pop(); return t; };
 export function nameTokens(name) {
-  const parts = String(name ?? '').split(',');
-  if (parts.length === 2) {   // "Sample, Jordan": one comma, a name on both sides, the right not made only of suffixes
-    const left = tokensOf(parts[0]).filter((t) => !initialOrHonorific(t));
-    const right = tokensOf(parts[1]).filter((t) => !initialOrHonorific(t));
-    if (left.length && right.length) return [...right, ...left];
+  const s = String(name ?? '');
+  const parts = s.split(',');
+  if (parts.length === 2) {   // "Sample, Jordan": one comma, ONE token on the left, one to three on the right, none of them a suffix or a credential
+    const left = keepName(tokensOf(parts[0]));
+    const rawRight = tokensOf(parts[1]);
+    const right = rawRight.filter((t) => !initialOrHonorific(t));
+    if (left.length === 1 && right.length >= 1 && right.length <= 3 && !rawRight.some((t) => HONORIFICS.has(t) || CREDENTIALS.has(t))) return [...right, ...left];
   }
-  return tokensOf(name).filter((t) => !initialOrHonorific(t));
+  return keepName(tokensOf(s));   // otherwise the comma is ignored and the order is as written ("Jordan Sample, Chief Credit Officer", "Jordan Sample, MBA")
 }
 export const normName = (name) => nameTokens(name).join(' ');
 // The words of a text, folded the same way (honorifics kept, no reordering, initials dropped): to look for a suppressed name in a page.
 export const nameWords = (text) => tokensOf(text).filter((t) => !/^[a-z0-9]$/.test(t));
 const legacyNormName = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t)).join(' ');
-const nameForms = (name) => [...new Set([normName(name), legacyNormName(name)].filter(Boolean))];
+// What a name is checked as. The old form and the new; and, for a name with a comma whose left side is two tokens or more ("Jordan Sample,
+// Chief Credit Officer"), the left side alone. More candidate forms is the safe direction on the check side. Never used to STORE an entry.
+const leftOfComma = (name) => { const parts = String(name ?? '').split(','); const l = parts.length >= 2 ? keepName(tokensOf(parts[0])) : []; return l.length >= 2 ? l.join(' ') : ''; };
+// With exactly one comma, every reading is a candidate: the written order, the swapped order whatever the length of the left side (what the
+// first version of this rule stored: right side then left side), and the left side alone.
+const commaForms = (name) => {
+  const parts = String(name ?? '').split(',');
+  if (parts.length !== 2) return [];
+  const L = tokensOf(parts[0]);
+  const R = tokensOf(parts[1]);
+  const l = L.filter((t) => !initialOrHonorific(t));
+  const r = R.filter((t) => !initialOrHonorific(t));
+  const out = [keepName([...L, ...R]).join(' ')];
+  if (l.length && r.length) out.push([...r, ...l].join(' '), [...keepName(R), ...keepName(L)].join(' '));
+  return out;
+};
+const nameForms = (name) => [...new Set([normName(name), legacyNormName(name), leftOfComma(name), ...commaForms(name)].filter(Boolean))];
 const ascii = (s) => !/[^\x00-\x7f]/.test(String(s ?? ''));
 
 // Suppression without plain text (PRD E7-S3): a forgotten person stays suppressed as hashes, so the list never holds their name or
@@ -65,7 +90,10 @@ export function suppressedEmail(entries, email) {
 export function suppressedPerson(entries, name, institutions = []) {
   if (!normName(name)) return null;
   const hs = [...nameHashes(name), ...personHashes(name, institutions)];
-  const plain = (v) => (ascii(v) && ascii(name) ? norm(v) === norm(name) : normName(v) === normName(name));   // an ASCII pair is compared as before
+  // A plain entry matches as it always did (the same words), and, when either name has a letter outside ASCII, when any form of the one
+  // (new, old, left of a comma) is a form of the other: "Jordan Sample" is still "Jordan Sample (李明)", in either direction.
+  const mine = new Set(nameForms(name));
+  const plain = (v) => (!!legacyNormName(name) && norm(v) === norm(name)) || (!(ascii(v) && ascii(name)) && nameForms(v).some((f) => mine.has(f)));
   return entries.find((x) => x?.type === 'person' && ((x.value && plain(x.value)) || hit(x, hs))) ?? null;
 }
 
@@ -316,4 +344,38 @@ export function dueList(accounts, ctx, { date, sender }) {
     const probe = checkTouch(touchFromAccount(a, { channel: expected.channel, step: expected.step, date, sender }), ctx);
     return { accountId: a.id, step: expected.step, channel: expected.channel, state: probe.allowed ? 'due' : 'blocked', due: probe.next?.due ?? null, blockedBy: probe.errors.map((e) => e.code) };
   });
+}
+
+// A regular-expression pattern for one name token (already folded: lower case, plain letters) that also matches the token as it is written
+// with accents or with the letters of LETTER_FOLD ("oyvind" matches "Øyvind", "gross" matches "Groß"). Built from the same table the tokens
+// are folded with. mode: 'lower' (the letters as they are), 'cap' (first letter capital), 'upper' (all capitals).
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const VARIANTS = (() => {
+  const m = {};
+  const add = (base, ch) => { (m[base] ??= new Set()).add(ch); };
+  for (let c = 0xc0; c <= 0x24f; c++) { const ch = String.fromCodePoint(c); const base = ch.normalize('NFD').replace(/\p{M}/gu, ''); if (/^[A-Za-z]$/.test(base)) add(base.toLowerCase(), ch); }
+  for (const [ch, v] of Object.entries(LETTER_FOLD)) if (v.length === 1) { add(v, ch); add(v, ch.toUpperCase()); }
+  return m;
+})();
+const MULTI = Object.entries(LETTER_FOLD).filter(([, v]) => v.length > 1).map(([ch, v]) => [v, ch]);
+export function namePattern(token, mode = 'lower') {
+  const chars = [...String(token)];
+  let out = '';
+  for (let i = 0; i < chars.length;) {
+    const upper = mode === 'upper' || (mode === 'cap' && i === 0);
+    const rest = chars.slice(i).join('');
+    const multi = MULTI.find(([v]) => rest.startsWith(v));
+    if (multi) {
+      const [v, ch] = multi;
+      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)})`;
+      i += v.length;
+      continue;
+    }
+    const c = chars[i];
+    const lc = c.toLowerCase();
+    const alts = [...(VARIANTS[lc] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
+    out += alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+    i++;
+  }
+  return out;
 }
