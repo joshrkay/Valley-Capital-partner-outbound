@@ -322,6 +322,11 @@ export function importProblems(rel, text) {
   return out;
 }
 
+// The published market benchmarks panel on the deal page (display only): its panel component and its wording module are deal-side web files, like the area panel and deals-area.mjs.
+// Added as separate statements so the long lists above stay untouched. The engine module it loads, src/opportunities-market.mjs, is already on DEAL_SRC.
+IMPORT_OK.add('web/lib/deals-market.mjs');
+IMPORT_OK.add('web/app/deals/[id]/market-panel.jsx');
+
 test('the deal-side modules and the deals pages import only the allow-list; a model-facing or sending import fails, and the checker is itself checked', () => {
   const files = [...DEAL_SRC, 'web/lib/opportunities-pages.mjs', 'web/lib/opportunity-qualification.mjs', 'web/lib/opportunity-pilot.mjs', 'web/lib/opportunity-rollout.mjs','web/app/opportunities/rollout/page.jsx', 'web/app/opportunities/pilot-report/page.jsx', 'web/app/opportunities/qualify/[id]/page.jsx', 'web/app/opportunities/qualify/[id]/actions.js', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', 'web/app/opportunities/market-benchmarks.jsx', 'web/app/opportunities/sec-evidence.jsx', 'web/app/opportunities/maricopa-section.jsx', 'web/app/opportunities/recorded-debt-section.jsx', ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
   assert.ok(files.length >= 16, `checked ${files.length} files`);

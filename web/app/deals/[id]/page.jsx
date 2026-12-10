@@ -11,6 +11,7 @@ import CompsPanel from './comps-panel.jsx';
 import AreaPanel from './area-panel.jsx';
 import DenverPanel from './denver-panel.jsx';
 import AustinPanel from './austin-panel.jsx';
+import MarketPanel from './market-panel.jsx';
 import Outputs from './outputs.jsx';
 import Grade from './grade.jsx';
 import StagePanel from './stage-panel.jsx';
@@ -42,8 +43,10 @@ export default async function Deal({ params, searchParams }) {
           <Note tone="info" role="note"><span>Showing <b>saved run {d.chosen.n}</b>, saved {dateWords(d.chosen.ranOn)} by {d.chosen.by}, with the inputs and assumptions it used. <a href={`/deals/${id}`}>Back to today&apos;s numbers and the inputs.</a></span></Note>
         ) : (
           <>
+            {d.opportunityLink ? <p className="small" aria-label="This deal's opportunity review"><a href={d.opportunityLink.reviewHref}>Collateral review</a> · <a href={d.opportunityLink.qualifyHref}>Qualification and route</a></p> : null}
             <InputsForm d={d} />
             <CompsPanel d={d} />
+            <MarketPanel d={d} />
             <AreaPanel d={d} />
             <DenverPanel d={d} id={id} />
             <AustinPanel d={d} />

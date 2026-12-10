@@ -125,6 +125,43 @@ function austinOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   return out;
 }
 
+// ---- The published market benchmarks -----------------------------------------------------------------------------------------------------------------
+// The principals' private store of manually imported benchmarks (docs/origination.md, "Sector-specific aggregate benchmarks"): ONE separate read-only load of exactly that one document,
+// through the principal's own reader, never in a unit of work with deals/. Display only: nothing is written, and nothing from it reaches the grade, the calculator, a saved run or an assumption.
+// A failed read is `failed: true`; the panel then says so and the page still renders. None is read for a deal with no kind of property or no metro.
+export async function marketLoad(client, deal) {
+  const p = deal?.property ?? {};
+  if (!p.type || !p.metro) return { skipped: true, failed: false, stored: null };
+  const { MARKET_EVIDENCE_REL } = await engine('src/opportunities-market.mjs');
+  try {
+    const snap = await client.load([MARKET_EVIDENCE_REL]);
+    return { skipped: false, failed: false, stored: Object.hasOwn(snap.docs, MARKET_EVIDENCE_REL) ? snap.docs[MARKET_EVIDENCE_REL] : null };
+  } catch { return { skipped: false, failed: true, stored: null }; }
+}
+// What the panel draws, from what was loaded. The matching, the validation and the stale test are the engine's marketEvidenceFor, run on the one property row this deal makes; the ZIP and
+// the county are the ones the area panel reads (placeOf). A stored file that does not validate is `unreadable`, with no error text, path or stack passed on.
+function marketOfDeal(m, loaded, deal, t, { evidenceFor = null } = {}) {
+  const p = deal?.property ?? {};
+  if (!p.type || !p.metro) return { state: 'choose' };
+  if (loaded.failed) return { state: 'loadFailed' };
+  const { zip, county } = placeOf(deal);
+  let ev;
+  try { ev = (evidenceFor ?? m.market.marketEvidenceFor)({ row: { properties: [{ metro: p.metro, sector: p.type, zip, countyFips: county }] }, stored: loaded.stored, now: t }); } catch { return { state: 'unreadable' }; }
+  const one = ev.properties[0];
+  const base = { caveat: ev.caveat, staleAfterDays: ev.staleAfterDays, benchmarks: one.benchmarks, unmatchedScopeCount: one.unmatchedScopeCount, missing: one.missing };
+  if (!ev.sourcePresent) return { state: 'none', ...base, benchmarks: [] };
+  return { state: one.benchmarks.length ? 'matches' : 'noMatch', ...base };
+}
+// The two links to this deal's opportunity review, only when the deal was started from a CMBS row and the stored loans the page already loaded produce that very opportunity. Nothing is read
+// beyond those loans; any failure is "no links", never an error.
+function opportunityLinkOf(m, loans, deal, id) {
+  try {
+    if (deal?.startedFrom?.kind !== 'cmbs') return null;
+    const found = m.opps.discoverOpportunities({ loans: loans ?? null }).rows.find((r) => r.reviewId === id && r.id === deal.startedFrom.rowId);
+    return found ? { reviewHref: `/opportunities?review=${id}`, qualifyHref: `/opportunities/qualify/${id}` } : null;
+  } catch { return null; }
+}
+
 // ---- The bank rows the holder part reads ------------------------------------------------------------------------------------------------------------------
 // One request to the candidates table through the principal's own reader (never inside a deals unit of work, never from candidates/latest.json). It selects
 // only the score's own columns, filters by the certificates in view, and sends nothing from a deal but those numbers. A failed read is `error: true`, and the
@@ -189,8 +226,8 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null, loadAustinRules = null } = {}) {
-  const M = await mods();
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null, loadAustinRules = null, marketEvidenceFor = null } = {}) {
+  const M = { ...(await mods()), market: await engine('src/opportunities-market.mjs'), opps: await engine('src/opportunities.mjs') };
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
   idOf(id);
@@ -214,6 +251,8 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
   const denver = denverOfDeal(M, await denverLoad(client, deal), deal, t, { loadRules: loadDenverRules });   // a separate read-only load, never in a unit of work with deals/, and none unless the county is Denver's
   const austin = austinOfDeal(M, await austinLoad(client, deal), deal, t, { loadRules: loadAustinRules });   // a separate read-only load of the Austin documents, never in a unit of work with deals/, and none unless the deal is an Austin deal
+  const market = marketOfDeal(M, await marketLoad(client, deal), deal, t, { evidenceFor: marketEvidenceFor });   // a separate read-only load of the one benchmarks document, never in a unit of work with deals/; display only
+  const opportunityLink = opportunityLinkOf(M, snap.docs['sources/edgar/loans.json'], deal, id);   // from the loans this page already loaded: no read of its own
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
   const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
@@ -230,7 +269,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, denver, austin, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, denver, austin, market, opportunityLink, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
