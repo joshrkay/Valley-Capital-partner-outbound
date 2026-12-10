@@ -28,6 +28,7 @@ import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
 import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
+import { normalizeMaricopaRaw } from './src/maricopa-raw-layout.mjs';
 import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
 import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { reviewLoanIdentity,readLoanIdentity } from './src/origination-identity.mjs';
@@ -80,6 +81,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
   outbound opportunities list                    private, read-only property-first research leads from stored data
+  outbound opportunities normalize-maricopa-raw --file FILE --manifest FILE --out FILE   authorized raw layout preflight; no import
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities import-pinal --file FILE --manifest FILE      separately approved offline Pinal assessor pilot
@@ -585,6 +587,7 @@ async function main() {
       }catch{throw new Error('The benchmark input must be a regular JSON file no larger than 2 MiB.');}
       return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
     }
+    if (sub === 'normalize-maricopa-raw')return out(normalizeMaricopaRaw({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),out:need(flags,'out'),config:rules.config}));
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'collateral') {
       const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
@@ -605,7 +608,7 @@ async function main() {
       const result=(sub==='recorded-qualify'?reviewRecordedOpportunity:reviewOpportunity)({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | normalize-maricopa-raw | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
     return out(readOpportunities(dir, { rules }));
   }
 
