@@ -89,8 +89,9 @@ export function contactDetail(text) {
 const digitValue = (c) => { const cp = c.codePointAt(0); let z = cp; while (/\p{Nd}/u.test(String.fromCodePoint(z - 1))) z--; return (cp - z) % 10; };
 const asciiDigits = (s) => s.replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : String(digitValue(c)))).replace(/\p{Pd}/gu, '-');
 const AT_CODES = /%40|&#0*64;|&#x0*40;|&commat;/gi;
-const REAL_EMAIL = /[^\s@<>()[\]]+@(?:[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*|[0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|\[[0-9A-Fa-f.:]+\])/;
-const SPACED_REAL_EMAIL = /[A-Za-z0-9][\w.+-]*\s*@\s*[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/;   // jordan @ samplebank.com (spaces around the @, the domain written with real dots)
+// A domain is written in any script ("service@école.fr", "service@例子.公司"); an address literal may carry the "IPv6:" tag ("service@[IPv6:2001:db8::1]").
+const REAL_EMAIL = /[^\s@<>()[\]]+@(?:\p{L}[\p{L}\p{M}0-9-]*(?:\.[\p{L}\p{M}0-9-]+)*|[0-9][\p{L}\p{M}0-9-]*(?:\.[\p{L}\p{M}0-9-]+)*\.\p{L}{2,}|\[(?:IPv6:)?[0-9A-Fa-f.:]+\])/iu;
+const SPACED_REAL_EMAIL = /[\p{L}0-9][\p{L}\p{M}0-9_.+-]*\s*@\s*\p{L}[\p{L}\p{M}0-9-]*(?:\.[\p{L}\p{M}0-9-]+)*\.\p{L}{2,}(?![\p{L}\p{M}0-9_-])/u;   // jordan @ samplebank.com (spaces around the @, the domain written with real dots)
 function realPhone(s) {
   const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
   if (SHORT_PHONE.test(t)) return true;

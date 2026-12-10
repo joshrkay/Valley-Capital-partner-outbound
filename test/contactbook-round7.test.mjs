@@ -55,6 +55,13 @@ test('real addresses, in any of the encoded forms, are still refused outright', 
     assert.equal(itemDetails(t).refuse, 'email', t);
 });
 
+test('an email whose domain is written in another script, or is an IPv6 address literal, is refused outright', () => {
+  for (const t of ['service@école.fr', 'service@例子.公司', 'service@[IPv6:2001:db8::1]', 'service@[ipv6:2001:db8::1]', 'Reach service@école.fr for the tape.', 'service @ école.fr', 'jordan@münchen-samplebank.de', 'jordan@samplebank.com'])
+    assert.deepEqual(itemDetails(t), { refuse: 'email' }, t);
+  for (const t of ['They bought 40 loans@92.5 in March.', 'Pricing: 2@99.5, 3@98.75', 'Bids: 5mm@99.5', 'Data tape @ v2.1 is final.', 'tape @ Rev.3', 'Bid list @ Q3.2026', 'Café tab was 40 @ 12.50 each.'])
+    assert.deepEqual(itemDetails(t), {}, t);
+});
+
 test('a digit run with U+2027 or a star between the digits is read as a phone number', () => {
   assert.equal(itemDetails('Call 555 \u2027 867 \u2027 5309').refuse, 'phone');
   assert.equal(itemDetails('Call 555*867*5309').refuse, 'phone');
