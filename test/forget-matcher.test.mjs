@@ -30,7 +30,7 @@ test('a name whose initial and surname spell an ordinary word leaves that word a
   }
 });
 
-const PHRASES = ['Sample Bank & Trust', 'cash management services', 'the lender of record', 'Bank of the West', 'Trust Company', 'the loan sale closes in March', 'credit committee approval', 'special assets group', 'the bank will sell the pool', 'participation in the senior tranche',
+const PHRASES = ['Sample Bank & Trust', 'cash management services', 'the lender of record', 'Bank of the Sample Valley', 'Trust Company', 'the loan sale closes in March', 'credit committee approval', 'special assets group', 'the bank will sell the pool', 'participation in the senior tranche',
   'a rate lock for the apartment loan', 'the lender wants a bid', 'asset sale process', 'trust preferred securities', 'banking relationship manager', 'chief credit officer sign-off', 'the sale of nonperforming loans', 'a community bank and trust company',
   'loan tape and data room', 'regulatory capital ratio', 'the Ash Street branch', 'leader of the workout group', 'cash collateral account', 'rust belt manufacturing loans', 'ban on new lending', 'tim the toolman', 'sample size of the pool', 'example of a sale',
   'Rust Belt Bank', 'bankruptcy trustee', 'a trust deed', 'lending standards', 'ender of the quarter', 'the sale of ash', 'Mr Sample at Sample Bank', 'sale price talk', 'cmbs special servicer', 'mortgage servicing rights', 'a hotel loan in Austin, Texas', 'the CA hotel loans',
