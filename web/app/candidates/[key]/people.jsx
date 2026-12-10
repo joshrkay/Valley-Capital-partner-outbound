@@ -1,9 +1,10 @@
 // "People at this bank" on a bank's page (docs/people-directory.md): one row per seat with who the tool has already seen there and the pages that say
-// so, then the people whose title matches no seat. Read-only: no button, no form, nothing here writes. A server component with no data of its own: the
+// so, then the people whose title matches no seat. The one form queues a rebuild of this bank's list (web/lib/people-actions.mjs); nothing else here writes. A server component with no data of its own: the
 // seat table comes from the page (candidateDetail, read as the signed-in principal), and web/lib/people-view.mjs picks and formats it.
 // The LinkedIn link is a plain link a principal opens in their own browser; this page never requests it.
 import { peopleCard } from '../../../lib/people-view.mjs';
 import { Tile } from '../../icons.jsx';
+import { rebuildPeopleAction } from './people-actions.js';
 
 function Holder({ h }) {
   return (
@@ -33,7 +34,7 @@ function Holder({ h }) {
   );
 }
 
-export function PeopleCard({ table }) {
+export function PeopleCard({ table, bankKey = null, job = null }) {
   const c = peopleCard(table);
   if (!c) return null;
   return (
@@ -70,6 +71,13 @@ export function PeopleCard({ table }) {
       {c.hiddenLine ? <p className="card-body xs muted">{c.hiddenLine}</p> : null}
       <ul className="card-body xs muted">{c.legend.map((l) => <li key={l.id}><b>{l.label}:</b> {l.help}</li>)}</ul>
       {c.built ? <p className="card-body xs muted">{c.builtLine}</p> : null}
+      {bankKey ? (
+        <form action={rebuildPeopleAction} className="card-body row">
+          <input type="hidden" name="key" value={bankKey} />
+          <button type="submit" className="btn">Rebuild this list</button>
+          {job ? <span className="small muted">{job.line}</span> : null}
+        </form>
+      ) : null}
     </section>
   );
 }

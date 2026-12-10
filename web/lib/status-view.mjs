@@ -77,11 +77,32 @@ export function sendingLine(kill) {
     : { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. Nothing is ever sent from this app: a principal sends from their own mailbox.' };
 }
 
+// The people directory build's failure codes (src/platform/worker.mjs runPeopleBuild) in plain words. Counts and fixed wording only.
+export const PEOPLE_FAILURE_WORDS = Object.freeze({ bad_parameters: 'the job was given a request it does not accept', suppression_unreadable: 'the suppression list cannot be read, so nothing was built',
+  directory_unreadable: 'a bank\'s directory file cannot be read, so it was left as it was', conflict: 'the data changed while it ran', nothing_to_build: 'there was nothing to build it from', error: 'it failed for another reason' });
+export function peopleFailureWords(r) {
+  const codes = r?.reason ? [r.reason] : Object.keys(r?.failedBy ?? {});
+  return [...new Set(codes.map((c) => PEOPLE_FAILURE_WORDS[c] ?? PEOPLE_FAILURE_WORDS.error))].join('; ');
+}
+const n = (v) => (Number.isFinite(Number(v)) && v !== null && typeof v !== 'boolean' ? Number(v) : null);
+const peopleCount = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+function peopleBuildLine(status, r) {
+  const parts = [];
+  if (n(r.built) !== null) parts.push(`${peopleCount(n(r.built), 'bank', 'banks')} built`);
+  if (n(r.records) !== null) parts.push(peopleCount(n(r.records), 'person', 'people'));
+  if (n(r.suppressed)) parts.push(`${n(r.suppressed)} hidden by the suppression list`);
+  if (n(r.failed)) parts.push(`${peopleCount(n(r.failed), 'bank', 'banks')} failed`);
+  const why = peopleFailureWords(r);
+  if (status === 'failed' || r.reason) return `Failed${why ? `: ${why}` : ''}${parts.length ? ` (${parts.join(', ')})` : ''}.`;
+  return `Done${parts.length ? `: ${parts.join(', ')}` : ''}${n(r.failed) && why ? `. ${why[0].toUpperCase()}${why.slice(1)}` : ''}.`;
+}
+
 // A job's result in one line instead of its raw JSON.
 export function jobResultLine(job) {
   if (job?.status === 'queued') return 'Waiting for the worker.';
   if (job?.status === 'running') return 'Running now.';
   const r = job?.result;
+  if (job?.kind === 'people.build' && r && typeof r === 'object' && (job.status === 'failed' || job.status === 'done')) return peopleBuildLine(job.status, r);
   if (job?.status === 'failed') {
     const why = typeof r === 'string' ? r : r?.error ?? r?.message ?? '';
     return `Failed${why ? `: ${String(why).slice(0, 160)}` : '.'}`;
