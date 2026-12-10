@@ -1250,7 +1250,8 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
         refused.length ? `Refused: ${refused.map(([k, n]) => `${n} ${reasonWords(k)}`).join('; ')}.` : ''].filter(Boolean);
       // The hosts the closed lists refused are shown once, here, to the person running the build: they are not stored and not logged.
       const hosts = r.refusedHosts.length ? `\n  Hosts refused (shown once, not stored): ${r.refusedHosts.map((h) => `${h.host} ${h.count} (${reasonWords(h.reason)})`).join('; ')}` : '';
-      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}`;
+      const titles = r.refusedTitles.length ? `\n  Pages whose title is not a bank job title (shown once, not stored): ${r.refusedTitles.map((t) => `${t.url} ${t.count}`).join('; ')}` : '';
+      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}${titles}`;
     };
     if (sub === 'build' && flags.all) {
       const keys = bankKeysWithAccounts(dir);
@@ -1266,7 +1267,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (!key) throw new Error('--bank KEY (a bank key such as fdic:12345) is required.');
     if (sub === 'show') return out(renderPeople(seatTable({ dir, institutionKey: key, rules: peopleRules, today: today() })));
     const r = rejectPerson({ dir, institutionKey: key, key: need(flags, 'person'), by: need(flags, 'by') });
-    return out(`Rejected. The directory for ${r.institutionKey} will not propose that person again.`);
+    return out(`Rejected and removed from the directory for ${r.institutionKey}: ${r.removed.join(', ')} (one record). A later spelling with the same identity stays rejected; a different identity is a different candidate.`);
   }
 
   if (cmd === 'backtest') {   // PRD E17: run from the command line against the data folder; never writes scoring.json

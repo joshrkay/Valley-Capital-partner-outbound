@@ -9,7 +9,7 @@ function Holder({ h }) {
   return (
     <li>
       <span>
-        <b>{h.name}</b>{h.titleKnown ? <>, {h.title}</> : <span className="muted">, {h.title}</span>}
+        <b>{h.name}</b>{h.titleKnown ? <>, {h.title}</> : <span className="muted">, {h.title}</span>}{h.marker ? <span className="muted"> ({h.marker})</span> : null}
         {h.badges.map((b) => <span key={b.id} className="pill">{b.label}</span>)}
       </span>
       <span className="rel-m">
@@ -25,6 +25,8 @@ function Holder({ h }) {
         ) : null}
       </span>
       {h.disagreeNote ? <span className="rel-m">{h.disagreeNote}{h.titles.length ? <> {h.titles.join('; ')}.</> : null}</span> : null}
+      {h.multiSeatNote ? <span className="rel-m">{h.multiSeatNote}</span> : null}
+      {h.sameAs.map((n) => <span key={n} className="rel-m">{n}</span>)}
       <span className="rel-m">{h.lastSeen}</span>
       {h.linkedIn ? <span className="rel-m xs"><a href={h.linkedIn.href} target={h.linkedIn.target} rel={h.linkedIn.rel}>{h.linkedIn.label}</a></span> : null}
     </li>
@@ -38,7 +40,8 @@ export function PeopleCard({ table }) {
     <section className="card" aria-labelledby="h-people">
       <div className="card-head"><Tile icon="people" tone="t-net" size="sm" /><h2 id="h-people">{c.title}</h2></div>
       <p className="card-body xs muted">{c.context}</p>
-      {!c.built ? <p className="card-body muted">{c.builtLine}</p> : null}
+      {c.blocked ? <p className="card-body">{c.blocked}</p> : null}
+      {!c.built && !c.blocked ? <p className="card-body muted">{c.builtLine}</p> : null}
       <ul className="rel-list">
         {c.rows.map((r) => (
           <li key={r.id}>

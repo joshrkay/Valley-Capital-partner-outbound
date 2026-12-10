@@ -11,8 +11,10 @@ import { snapshotFromDir } from '../../src/uow.mjs';
 import { buildPeople, seatTableFrom, linkedInSearchUrl } from '../../src/people.mjs';
 import { personHashesStored } from '../../src/guard.mjs';
 import { world, rules, KEY, NOW, BANK } from '../../test/people-kit.mjs';
+import { finding, person } from '../../test/people-kit.mjs';
+import { put } from '../../test/kit.mjs';
 import * as ops from '../lib/ops.mjs';
-import { peopleCard, holderView, sourceLine, safeHref, linkedInLink, LINKEDIN_LABEL, NOBODY, PEOPLE_CONTEXT, NOT_BUILT } from '../lib/people-view.mjs';
+import { peopleCard, holderView, sourceLine, safeHref, linkedInLink, LINKEDIN_LABEL, NOBODY, PEOPLE_CONTEXT, NOT_BUILT, SUPPRESSION_LINE, DAMAGED_LINE } from '../lib/people-view.mjs';
 
 const URL_ = 'https://example-project.supabase.test';
 const PAT = 'user:pat@example.test';
@@ -114,13 +116,14 @@ test('with no directory built, every seat says nobody found yet and the card say
 test('a record whose pages disagree says so and shows each title with its page date; refused pages are counted for a principal', () => {
   const { doc } = builtTable();
   const pat = doc.people.find((p) => p.name === 'Pat Example');
+  pat.sources[0].title = 'Chief Credit Officer';
   pat.sources.push({ ...pat.sources[0], url: 'https://acmebank.test/other', title: 'Treasurer', pageDate: '2025-02-01' });
   doc.refused = { unlisted: 2, signin: 1 };
   const c = peopleCard(seatTableFrom({ doc, rules: R, today: TODAY, institutionKey: KEY }));
-  const h = c.unplaced.find((x) => x.name === 'Pat Example');
+  const h = rowOf(c, 'chief_credit_officer').holders.find((x) => x.name === 'Pat Example');
   assert.deepEqual(h.badges.map((b) => b.label), ['Sourced', 'Roles disagree']);
-  assert.equal(h.disagreeNote, 'Two roles on file; this may be two people.');
-  assert.deepEqual(h.titles, ['Vice President (page dated 2026-10-01, acmebank.test)', 'Treasurer (page dated 2025-02-01, acmebank.test)']);
+  assert.equal(h.disagreeNote, 'Sources name different roles.');
+  assert.deepEqual(h.titles, ['Chief Credit Officer (page dated 2026-10-01, acmebank.test)', 'Treasurer (page dated 2025-02-01, acmebank.test)']);
   assert.equal(c.refusedLine, 'Refused at the last build (counts only): 2 press or event pages on hosts nobody listed; 1 sign-in or private pages.');
   assert.equal(peopleCard(seatTableFrom({ doc: { ...doc, refused: {} }, rules: R, today: TODAY })).refusedLine, '');
 });
@@ -180,6 +183,47 @@ test('a person suppressed after the build is hidden on the bank page, counted an
   const c = peopleCard(t);
   assert.equal(c.hiddenLine, '1 person or page hidden: on the suppression list.');
   assert.doesNotMatch(JSON.stringify(c), /Sam Example|"quote"/);
+});
+
+test('fail closed on the bank page: a suppression list that is not a list, or a directory document that is damaged, shows nobody and says why; a missing list is no suppressions', async () => {
+  const { client, fake } = await pageWorld();
+  const shown = (t) => [...t.seats.flatMap((x) => x.holders), ...t.unplaced, ...t.candidates].length;
+  assert.ok(shown(await ops.peopleDetail(client, KEY)) > 0, 'no suppression document: nobody is suppressed');
+  fake.docs.set('suppression.json', { path: 'suppression.json', kind: 'json', body: { entries: 'nope' }, text: null, version: 1 });
+  const t = await ops.peopleDetail(client, KEY);
+  const c = peopleCard(t);
+  assert.deepEqual([t.suppressionUnreadable, shown(t), c.rows.length, c.unplaced.length, c.candidates.length], [true, 0, 0, 0, 0]);
+  assert.equal(c.blocked, SUPPRESSION_LINE);
+  fake.docs.set('suppression.json', { path: 'suppression.json', kind: 'json', body: { entries: [] }, text: null, version: 1 });
+  for (const body of [{ people: 'x' }, { institutionKey: KEY, people: [], rejected: 'nope' }, [1]]) {
+    fake.docs.set('people/fdic-99999.json', { path: 'people/fdic-99999.json', kind: 'json', body, text: null, version: 1 });
+    const d = await ops.peopleDetail(client, KEY);
+    assert.equal(d.damaged, true);
+    assert.equal(peopleCard(d).blocked, DAMAGED_LINE);
+    assert.equal(shown(d), 0);
+  }
+  const marked = seatTableFrom({ doc: { institutionKey: KEY, people: [], rejected: [], damaged: '2026-12-09' }, rules: R, today: TODAY, institutionKey: KEY });
+  assert.match(peopleCard(marked).blocked, /could not be read on 2026-12-09 and was emptied during a deletion request/);
+});
+
+test('the card shows the marker beside the holder, a person placed in several seats once under each with a note, a candidate seat as "No confirmed holder", and the split-record note', () => {
+  const dir = world({ research: false, sweep: false });
+  put(dir, 'research/acme-bank.json', { account: 'acme-bank', date: '2026-11-20', mode: 'person', dropped: [], run: {}, findings: [
+    finding('A', { source_url: 'https://acmebank.test/a', quote: 'q', entities: [person('Gale Demo', 'Interim Chief Credit Officer')] }),
+    finding('B', { source_url: 'https://acmebank.test/b', quote: 'q', entities: [person('Hal Demo', 'Chief Credit Officer and Chief Lending Officer')] }),
+    finding('C', { source_url: 'https://acmebank.test/c', quote: 'q', entities: [person('Kim A. Demo', 'President')] }), finding('D', { source_url: 'https://acmebank.test/d', quote: 'q', entities: [person('Kim B. Demo', 'President')] }),
+    finding('E', { source_url: 'https://news.test/e', quote: 'q', entities: [person('Ivy Demo', 'Chief Financial Officer')] }),
+  ] });
+  const { doc } = buildPeople({ dir, institutionKey: KEY, rules: R, now: NOW });
+  const c = peopleCard(seatTableFrom({ doc, rules: R, today: TODAY, institutionKey: KEY }));
+  const cco = rowOf(c, 'chief_credit_officer'), clo = rowOf(c, 'chief_lending_officer'), cfo = rowOf(c, 'chief_financial_officer'), pres = rowOf(c, 'president_ceo');
+  assert.equal(cco.holders.find((h) => h.name === 'Gale Demo').marker, 'interim');
+  assert.deepEqual([cco, clo].map((r) => r.holders.some((h) => h.name === 'Hal Demo')), [true, true]);
+  assert.equal(cco.holders.find((h) => h.name === 'Hal Demo').multiSeatNote, 'Listed under each seat its title names.');
+  assert.deepEqual([cfo.empty, cfo.nobody], [true, 'No confirmed holder; 1 candidate below'], 'a seat with only a candidate never says nobody found');
+  assert.equal(rowOf(c, 'sba_department').nobody, 'Nobody found yet');
+  assert.deepEqual(pres.holders.map((h) => [h.name, h.sameAs]), [['Kim A. Demo', ['may be the same person as Kim B. Demo']], ['Kim B. Demo', ['may be the same person as Kim A. Demo']]]);
+  assert.doesNotMatch(JSON.stringify(c), /"quote"/);
 });
 
 // ---- The card's source ---------------------------------------------------------------------------------------------------------------------

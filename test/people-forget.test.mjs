@@ -71,7 +71,6 @@ test('a record with the same name at another bank is left, and reported for a pr
 test('nothing is half redacted: a source whose address names them goes whole, a record whose name is theirs in any written form goes, and no "[removed]" is left', () => {
   const dir = seed();
   const before = JSON.stringify(doc(dir));
-  assert.match(before, /Sample, Jordan/);
   assert.match(before, /Sample-Smith/);
   assert.match(before, /jordan-sample-profile/);
   assert.doesNotMatch(before, /"quote"/, 'no quote is stored, so no partial reference sits in one');

@@ -50,7 +50,7 @@ import { forgetFromBook } from './contactbook.mjs';
 import { roleWordsOf } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
-import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, sameKeys } from './people.mjs';
+import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -410,13 +410,13 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       try { doc = readJson(p, null); } catch { unreadable = true; }
       if (!unreadable && doc === null) continue;
       const cert = (f.match(/^fdic-(\d{1,10})\.json$/) ?? [])[1];
-      const readable = !unreadable && doc && typeof doc === 'object' && Array.isArray(doc.people);
+      const readable = !unreadable && doc && typeof doc === 'object' && Array.isArray(doc.people) && (doc.rejected === undefined || (Array.isArray(doc.rejected) && doc.rejected.every((h) => typeof h === 'string')));
       const ik = readable && typeof doc.institutionKey === 'string' ? doc.institutionKey : cert ? `fdic:${cert}` : null;
       const own = !!ik && (sameBank({ key: ik, name: readable && typeof doc.bankName === 'string' ? doc.bankName : '' }) || accounts.some((a) => a.institutionKey === ik && sameInst(a)));
       const mine = ik ? personKeys(target.name, ik) : [];   // every form of their key: a rejected hash in any form goes
       if (!readable) {
         if (!own) { peopleDamaged.push(`people/${f}`); continue; }
-        const carried = doc && typeof doc === 'object' && Array.isArray(doc.rejected) ? doc.rejected.filter((h) => typeof h === 'string' && /^sha256:[0-9a-f]{64}$/.test(h) && !mine.includes(h)) : [];
+        const carried = doc && typeof doc === 'object' && Array.isArray(doc.rejected) ? doc.rejected.filter((h) => typeof h === 'string' && /^sha256:[0-9a-f]{64}$/.test(h) && !mine.includes(h) && h !== (ik ? personKey(target.name, ik) : null)) : [];
         writeJson(p, { institutionKey: ik, bankName: '', builtAt: null, people: [], rejected: carried, damaged: ymd(at) });
         peopleDamaged.push(`people/${f}`); peopleChanged++;
         continue;
@@ -427,9 +427,10 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       if (!own && doc.people.some((x) => x && isThem(x))) peopleReview.push(ik);
       const hit = (v) => m.mentions(String(v ?? ''), lv);
       const people = [];
+      const removedKeys = new Set();   // the keys of the records removed here: they leave the rejected list too
       for (const x of doc.people) {
         if (!x || typeof x !== 'object') continue;
-        if ((own && isThem(x)) || hit(x.name)) continue;
+        if ((own && isThem(x)) || hit(x.name)) { if (typeof x.key === 'string') removedKeys.add(x.key); continue; }
         const all = Array.isArray(x.sources) ? x.sources : [];
         const srcs = all.filter((s) => !['name', 'title', 'url', 'host', 'ref'].some((k) => hit(s?.[k]))).map(({ quote, ...rest }) => rest);   // an old document's quote goes
         if (!srcs.length) continue;
@@ -438,7 +439,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       }
       const rejected = Array.isArray(doc.rejected) ? doc.rejected : [];
       const { refusedHosts, ...kept } = doc;   // no host that was refused is kept
-      const next = { ...kept, people, rejected: own ? rejected.filter((h) => !mine.includes(h)) : rejected };
+      const next = { ...kept, people, rejected: own ? rejected.filter((h) => !mine.includes(h) && !removedKeys.has(h) && h !== (ik ? personKey(target.name, ik) : null)) : rejected };
       if (!same(doc, next)) { writeJson(p, next); peopleChanged++; }
     }
   }

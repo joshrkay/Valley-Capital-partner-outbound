@@ -20,35 +20,49 @@ plus an address, plus conference attendance). Keep only what E7 needs: a name, a
 business address." So the directory stores less, not more:
 
 - a **person record**: the key, the name, the title (as the best source writes it, once it passes the title rules below), the seat or seats, a
-  `disagree` flag, the first and last dates the tool saw them, and the account that holds them (when an account at this bank has this person);
-- for each **source**: the page address, its host and kind, the name and the title that page writes, the seat that title places, the page's date,
+  `marker` (interim, acting or co), a `disagree` flag, the first and last dates the tool saw them, and the account that holds them (when an account at this bank has this person);
+- for each **source**: the page address, its host and kind, the name and the title that page writes, the seats that title places, the page's date,
   the date the tool read it, that the quote was checked, where it came from (a brief or a sweep) and a reference (`ref`) to the finding or fact.
 
 **No quote is stored.** It stays where it already lives, in the research finding or sweep fact the `ref` points to. There is no biography,
 history, education, social link, address, number, photo or notes field. The business address is not here either: it lives on the account (E7).
 **No refused host is stored.** The document keeps counts by reason (`refused`), never a host: `outbound people build` shows the hosts the closed
 lists refused once, to the person running it, so a principal can decide what to list. Around the people the document holds the bank's key and
-name, the hosts that made a page the bank's own (hosts only), the build time and the `rejected` list (hashes only). A `quote` or `refusedHosts`
+name and its own names (a title may end with one), the hosts that made a page the bank's own (hosts only), the build time and the `rejected` list (hashes only). A `quote` or `refusedHosts`
 in an older document is dropped on read.
 
 Where it lives: `people/<bank>.json` in the private data folder, never in this repository, named as the disclosure sweep names its own
 (`fdic:12345` is `people/fdic-12345.json`). It is built by code from what is already stored; nothing is typed into it, and nothing in it is
 sent anywhere.
 
+## The name field
+
+Only the name is stored in the name field. A bracketed or quoted segment ("(she/her)", "(retired)", "Jordan 'Jody' Sample") is removed whole, and a
+departure word in it ("retired", "deceased", "former") refuses the source as **departed**. A comma cuts the name unless it is "Last, First" (both
+sides capitalised name words, a short left side) or the right side is a generational suffix; a credential after a comma is dropped ("Jordan Sample,
+MBA" is "Jordan Sample"). What is left must be **two to five name-shaped words** (letters, hyphen, apostrophe, an initial with or without a dot),
+none of them a word of the job-title vocabulary or a departure word; otherwise the source is refused with the reason "name". The card, `people
+show` and the LinkedIn search link use the cleaned name only, and an older document's name is cleaned on read. A personal word that is also a surname
+(Christian, Bishop) cannot be told apart from a personal remark, and is not caught.
+
 ## How a person is identified
 
 A record is stored under a **strict key**: the guard's hash scheme (`src/guard.mjs`) over a strict form built in `src/people.mjs` from the guard's
-folded words. Honorifics (Mr, Dr, ...) and initials are dropped, an apostrophe between letters is kept inside the word (O'Sample is `osample`), a
-generational suffix is kept (Jr., II, ...), and the remaining words are **sorted**, so "Sample, Jordan" and "Jordan Sample" are one record whatever
-the guard does with a comma or with word order. Two written names are one record only when their strict keys are equal: "Jordán Sámple",
-"JORDAN SAMPLE", "Sample, Jordan" and "Dr. Jordan A. Sample" are one person; "Jordan O'Sample", "Jordan D'Sample", "Jordan Sample II",
-"Jordan Sample Jr." and "Jordan Sample MBA" are five. A trailing credential is **not** dropped by the directory. Names in any script get a key; a
-name that mixes scripts inside one word is refused.
+folded words, in **written order**. Honorifics (Mr, Dr, ...) are dropped, a single-letter initial is kept, an apostrophe between letters is kept inside
+the word (O'Sample is `osample`), a generational suffix is kept (Jr., II, ...), and there is one narrow comma rule: exactly one comma, both sides only
+name words, the left side one or two words, the right side then the left ("Sample, Jordan" is "Jordan Sample"). Two written names are one record only
+when their strict keys are equal: "Jordán Sámple", "JORDAN SAMPLE", "Sample, Jordan" and "Dr. Jordan Sample" are one person; "Jordan A. Sample" and
+"Jordan B. Sample", "Li Wei" and "Wei Li", "Jordan O'Sample", "Jordan Sample II", "Jordan Sample Jr." and "Jordan Sample MBA" are separate records. A
+trailing credential written without a comma is not dropped. Names in any script get a key; a name that mixes scripts inside one word is refused.
 
-**Suppression, rejection and deletion use the guard's generous forms and fail towards removing.** Rejecting or forgetting "Jordan Sample II" also
-removes "Jordan Sample Jr." (and "Jordan O'Sample") at that bank, **on purpose**: a wrong removal costs a rebuild, a wrong keeping costs a
-person's privacy. The rejected list stores the record's key and every key the guard gives for the name (there may be more than one). A key written in an older form is still recognised when an earlier
-record or a rejection is looked up.
+**Splits are shown, not merged.** When two records in one seat share the first and last name words, each row says "may be the same person as <name>".
+
+**Rejecting removes exactly one record.** `outbound people reject` removes the record named and puts its strict key (only) on the rejected list; the
+message says what was removed. A later spelling with the same strict identity stays rejected; a different strict identity is a different candidate.
+
+**Suppression and deletion use the guard's generous forms and fail towards removing.** A deletion request for "Jordan Sample II" also removes "Jordan
+Sample Jr." and "Jordan O'Sample" at that bank, **on purpose**: a wrong removal costs a rebuild, a wrong keeping costs a person's privacy. It also
+takes the removed records' own keys, and the strict key of the target, off the rejected list, so no key of a forgotten person is left behind.
 
 ## Where the people come from
 
@@ -72,29 +86,43 @@ Nothing is joined across banks. A principal who wants a person on the account us
 Whatever the kind, an address is **refused** when it: has a user name, is an IP address, is a punycode host, has a port, is not https; names a
 blocked site anywhere (models.json research list plus a floor in the code: LinkedIn, social sites, redirectors, archives, people-search sites,
 data brokers); is still changing after five rounds of percent-decoding; **holds another address** in its path or in any query value ("://", `www.`,
-a host-like token ending in a common suffix, encoded or in base64); or is a **sign-in or private area**: a host label or a whole path segment (a
-file extension allowed) that is `login`, `signin`, `auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `portal`,
-`employees`, `staff`, `secure`, `account(s)`, `online-banking`, `wp-admin`, `wp-login` and the rest of `signInWords`, or a file name starting with
-`login`. `/about/leadership` and `/about/our-staff` pass; `/staff/` does not. A stored directory is checked again on every read (address, kind,
+a host-like token ending in a common suffix, encoded or in base64); or is a **sign-in, members-only or attendee area**: a host label or a whole path segment (a file extension allowed) that is `login`, `signin`,
+`auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `extranet`, `portal`, `client-portal`, `myaccount`, `employees`, `staff`,
+`secure`, `account(s)`, `online-banking`, `olb`, `ebanking`, `member(s)`, `members-only`, `citrix`, `vpn`, `remote`, `sharepoint`, `hr`,
+`employee-directory`, `attendees`, `attendee-list`, `roster`, `participant-list`, `delegate-list`, `wp-admin`, `wp-login` and the rest of
+`signInWords`, or a file name starting with `login`, `attendee`, `registrant` or `authenticat` (`signInPrefixes`). `/about/leadership` and
+`/about/our-staff` pass; `/staff/` and `/attendees` do not. The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
+xing, theorg, the archive.today family and the common people-search sites; such a host can never be listed in `pressHosts` or `eventHosts` (a validation
+error names it), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,
 sign-in, title) and trusted no further than the rules would trust it now.
 
 ## Titles
 
-A title is stored only when it is a bank's job title, as the source writes it. It is cut at the first semicolon, " since ", " from ", " effective "
-or the first digit. A **departure word** in it or in the part cut off (`until`, `through`, `former`, `retired`, `emeritus`, `emerita`, `ex`,
-`previously`, `past`, `outgoing`, ...; `titleRules` in `people.json`) refuses the source as **departed**: the directory lists people in a seat
-now. It may use letters, spaces and `. , & / - ' ( )` only, at most 12 words; it must pass the contact book's personal-life check
-(`personalCheck`; the people build has no confirm path, so every `ok:false` is a refusal, `test/people-sources.test.mjs`); and every word must be in
-the contact book's closed job-title vocabulary (`titleProblem`, `contacts.json` `knowledge.titleWords`). "Treasurer of the Anytown Little League",
-"devoted father of three" and "SBA Loan Processor" are refused, and the source is not stored. Each refusal is counted by reason.
+A title is stored only when it is a bank's job title, as the source writes it. A **bracketed or unbalanced segment is removed whole first**
+("Chief Credit Officer (61)" is "Chief Credit Officer"; a departure word or a personal word in it still refuses the source). The title is cut at the
+first semicolon, " since ", " from ", " effective " or the first digit. A **departure word** in it or in the part cut off (`until`, `through`, `former`,
+`retired`, `emeritus`, `emerita`, `ex`, `previously`, `past`, `outgoing`, ...; `titleRules` in `people.json`) refuses the source as **departed**. It may
+use letters, spaces and `. , & / - '` only, at most 16 words; it must pass the contact book's personal-life check (`personalCheck`; the people build has
+no confirm path, so every `ok:false` is a refusal); and every word must be in the contact book's closed job-title vocabulary (`titleProblem`) extended
+by the words of `titleVocabulary` in `people.json` (interim, acting, co, clo, cfo, bancorp, ...) and the words of the bank's own names. "Treasurer of
+the Anytown Little League", "devoted father of three" and "SBA Loan Processor" are refused, and the source is not stored; each refusal is counted by
+reason. A page whose title the vocabulary refuses is listed by **address** (with its count) by `outbound people build`, on the terminal only and not
+stored, so a principal can look at it.
 
 ## Seats
 
-A person is placed only when the title, after case and spacing and a **rank prefix** (executive vice president, senior vice president, vice
-president, evp, svp, vp, first vice president, group), **equals** one of the forms listed for a seat in `people.json` `seatTitles` (placeholders
-marked `[CONFIRM]`; the seats are `contacts.json`'s). A title of two parts joined by "and" or "&" is placed when each part equals a form, in each
-seat it names. "Regional President", "Assistant to the President" and "Senior Credit Analyst, Special Assets Group" equal no form: they are shown
-under **"Not placed in a seat"**, never as a holder. Placement is recomputed on every read.
+A title is read **in parts**. A trailing "of the Company and the Bank", "of the Bank", "of the Company", "of <the bank's own name>" or ", <the bank's
+own name>" is set aside; the rest is split at commas, slashes, ampersands and "and". A part that is only a **rank** (executive vice president, senior
+executive vice president, group senior vice president, first vice president, senior vice president, vice president, evp, sevp, svp, fvp, vp, and
+"director" standing alone) is ignored, and a rank in front of a part is stripped. A person is placed in **each seat one of whose forms equals a part**
+(`people.json` `seatTitles`, placeholders marked `[CONFIRM]`; the seats are `contacts.json`'s). "Chairman and CEO", "Chairman, President and CEO",
+"President, CEO and Director", "Senior Executive Vice President, CCO", "Chief Credit Officer & EVP", "Chief Credit Officer, Acme Bancorp" and "Executive
+Vice President and Chief Credit Officer of the Company and the Bank" are placed. "Regional President", "Assistant to the President", "Deputy Chief
+Credit Officer", "Vice President, Special Assets" and "Senior Credit Analyst, Special Assets Group" are not: **department-only forms are not listed**,
+so a vice president of special assets does not hold the head's seat. A leading **interim**, **acting** or **co-** is removed for placement and shown
+beside the holder. A person placed in more than one seat is listed under each, flagged ("Listed under each seat its title names."). A person who is
+placed nowhere is shown under **"Not placed in a seat"**, never as a holder. A seat with only a candidate says "No confirmed holder; 1 candidate
+below", never "Nobody found yet". Placement is recomputed on every read.
 
 ## States
 
@@ -102,24 +130,29 @@ Computed whenever a record is read, never stored (`personState`):
 
 - **candidate**: no page of the bank's own site, no confirmed filing and no regulator page;
 - **sourced**: one of those;
-- **corroborated**: two sources of different **kinds** that name the same seat, one of them the bank's own site or a confirmed filing, and the
-  sources do not disagree. Two own-site pages, on one domain or two, are one voice;
+- **corroborated**: two sources of different **kinds** that place the person in the **same seat**, one of them the bank's own site or a confirmed
+  filing, and the sources do not disagree. An unplaced title, or a source with no title, corroborates nothing. Two own-site pages, on one domain or two,
+  are one voice;
 - **on an account**: an account at this bank has this person;
-- **stale**: the newest page is more than `refreshDays` old. A dated page is as old as its date (a date in the future is no date). An undated page
-  of the bank's own site with a checked quote is as fresh as its latest read. Any other undated page is as old as the first time the person was
-  seen;
-- **roles disagree**: the sources name different seats. The record then takes its seat from the newest dated own-site, filing or regulator page
-  (press never overrides), and the table shows every title with its page date and host.
+- **stale**: the newest page is more than `refreshDays` old. A dated page is as old as its date, compared at the precision it gives (a year or a
+  month in the current period is not in the future; a later one is no date). An undated page of the bank's own site with a checked quote is as fresh
+  as its latest read. Any other undated page is as old as the first time the person was seen;
+- **roles disagree**: two sources place the person in seats with none in common ("sources name different roles"). An unplaced title disagrees with
+  nothing. The record then takes its seat from the newest dated own-site, filing or regulator page (press never overrides), and the table shows every
+  title with its page date and host.
 
 A candidate is **shown apart**, under its own heading, never as the person in a seat, and with no LinkedIn link. Nothing here lifts a guard rule.
 
-## Suppression on read
+## Suppression on read, and failing closed
 
 A person suppressed after the last build is hidden on read: `outbound people show` and the web card drop any person, and any source, that the
-suppression list covers (the guard's generous check, with the bank's names and key), and count them ("1 person or page hidden"), never naming
-them. `LOADS.peopleShow` is therefore the directory and `suppression.json`. A person is also never written by a build when the address on an
-account that holds them is suppressed. Rebuilding is idempotent, keeps `firstSeen` and the rejected list, and never deletes a person only
-because the latest brief no longer mentions them: they go stale instead.
+suppression list covers (the guard's generous check, with the bank's names and key), and count them ("1 person or page hidden"), never naming them.
+`LOADS.peopleShow` is therefore the directory and `suppression.json`. A missing suppression file means no suppressions (as the guard's own loader
+reads it). A file that **cannot be read**, or whose `entries` are not a list, stops the read and the build: the CLI stops with a message naming the file,
+and the web card says the suppression list could not be read and shows nobody. A directory document that cannot be read (including one whose `rejected`
+list is not a list of strings) is damaged: the card says so and shows nobody. A person is also never written by a build when the address on an account
+that holds them is suppressed. Rebuilding is idempotent, keeps `firstSeen` and the rejected list, and never deletes a person only because the latest
+brief no longer mentions them: they go stale instead.
 
 ## LinkedIn: by hand only
 
@@ -169,18 +202,18 @@ outbound people reject --bank KEY --person KEY --by NAME     the record goes; la
 
 ## Known limits
 
+- A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only;
+  a members area under an unusual name passes. The directory cannot tell a leadership page from other content on the same host.
 - A misspelling ("Jordan Sammple") is another name, to the guard and here; a suppressed name does not catch it.
-- A person's surname alone in a page address (`/news/sample`) is not read as the person.
+- A personal word that is also a surname (Christian, Bishop) in a name, and a personal remark in Title Case after a comma ("Robin Example, Cancer
+  Survivor") can be mistaken for "Last, First" only when the left side is one word; otherwise it is cut.
+- A person's surname alone in a page address (`/news/sample`) is not read as the person, and forget's matcher decides what else it removes from an
+  address (a form such as `j-sample` is for the guard's shared matcher; `test/people-round4.test.mjs` has a `todo` test for it).
 - The host-like test on a path segment or query value refuses a segment such as `acme.com` or `report.io` that is a file or page name ending in a
   common suffix: a false positive, accepted.
-- A title outside the contact book's vocabulary ("SBA Loan Processor") is refused, so that person is not listed at all.
-- A bank's own pages are trusted as the bank's own: a page on the bank's site that a principal's account lists as its domain is own-site, whatever
-  it holds. The directory cannot tell a leadership page from a customer's post on the same host.
-- A title the contact book's list does not know, and a seat form `people.json` does not list, are decisions for a principal (below).
-- The generational-suffix and apostrophe rule keeps two such names apart, which can also keep one person apart if a page drops the suffix.
-- "Jordan Sample MBA" is its own strict name: the directory does not drop trailing credentials, so a page that writes one makes a second record
-  for the same person. Suppression, rejection and deletion (the guard's generous check) still reach it if the guard reads it as the same name.
-- Sorting the words means "Jordan Sample" and "Sample Jordan" are one record, even if they were two people.
+- A title outside the contact book's vocabulary ("SBA Loan Processor") is refused, so that person is not listed at all; the build prints the page.
+- "Jordan Sample MBA" (a credential without a comma) is its own strict name, and "Jordan Sample" and "Jordan Sample Jr." are two records: a page that
+  drops or adds a suffix or a credential makes a second record. Suppression and deletion (generous) still reach both.
 - Dates: a page without a date on a press host is as old as the first sighting, so a still-current press page can show as stale.
 
 ## What later phases add (not built)

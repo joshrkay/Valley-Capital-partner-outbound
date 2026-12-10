@@ -107,7 +107,14 @@ export async function peopleDetail(client, key) {
     const loads = pe.peopleLoads('show', key);
     const snap = await client.load(loads);
     // The suppression list is read with the directory: a person suppressed after a build is hidden here, and counted, never named.
-    return pe.seatTableFrom({ doc: snap.docs[loads[0]] ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10), suppression: snap.docs['suppression.json']?.entries ?? [] });
+    // Fail closed. A missing suppression list is no suppressions; one whose entries are not a list is unreadable, and then nobody is shown. A directory
+    // document that is not a directory (or whose rejected list is not a list of strings) is damaged, and is said to be.
+    const sup = snap.docs['suppression.json'];
+    const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+    const supOk = sup === undefined || sup === null || (isObj(sup) && Array.isArray(sup.entries));
+    const doc = snap.docs[loads[0]];
+    const damaged = doc !== undefined && doc !== null && !(isObj(doc) && Array.isArray(doc.people) && (doc.rejected === undefined || (Array.isArray(doc.rejected) && doc.rejected.every((h) => typeof h === 'string'))));
+    return pe.seatTableFrom({ doc: damaged ? null : doc ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10), suppression: supOk ? sup?.entries ?? [] : [], suppressionOk: supOk, damaged });
   } catch { return null; }
 }
 

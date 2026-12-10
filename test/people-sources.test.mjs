@@ -14,7 +14,8 @@ const R = rules();
 const build = (dir, r = R) => buildPeople({ dir, institutionKey: KEY, rules: r, now: NOW });
 const by = (d, name) => d.people.find((p) => p.name === name);
 const F = (id, url, quote, name, role, over = {}) => finding(id, { source_url: url, quote, entities: [person(name, role)], ...over });
-const casey = (i, url, quote = null) => F(`H${i}`, url, quote ?? `Casey Probe${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${i}, Chief Lending Officer at Acme Community Bank.`, `Casey Probe${'abcdefghijklmnopqrstuvwxyz'[i % 26]}${i}`, 'Chief Lending Officer');
+const alpha = (i) => { let n = i, out = ''; do { out = String.fromCharCode(97 + (n % 26)) + out; n = Math.floor(n / 26) - 1; } while (n >= 0); return out; };
+const casey = (i, url, quote = null) => F(`H${i}`, url, quote ?? `Casey ${alpha(i)}probe, Chief Lending Officer at Acme Community Bank.`, `Casey ${alpha(i)}probe`, 'Chief Lending Officer');
 
 // ---- Addresses: a closed list, and every address checked ------------------------------------------------------------------------------
 const BAD_URLS = [
@@ -158,10 +159,10 @@ test('sources that name different seats are flagged, show each title with its pa
   const rows = [...t.seats.flatMap((s) => s.holders), ...t.unplaced];
   const row = rows.find((r) => r.name === 'Blake Changer');
   assert.deepEqual(row.badges, ['sourced', 'disagree'], 'never corroborated');
-  assert.equal(row.disagreeNote, 'Two roles on file; this may be two people.');
+  assert.equal(row.disagreeNote, 'Sources name different roles.');
   assert.deepEqual(row.titles, [{ title: 'Chief Lending Officer', pageDate: '2015-01-01', host: 'acmebank.test' }, { title: 'President and Chief Executive Officer', pageDate: '2026-11-30', host: 'news.test' }]);
   assert.deepEqual(rows.find((r) => r.name === 'Casey Same').titles.map((x) => x.title), ['Chief Credit Officer', 'Treasurer']);
-  assert.match(renderPeople(t), /Two roles on file; this may be two people\. "Chief Lending Officer" \(2015-01-01, acmebank.test\); "President and Chief Executive Officer" \(2026-11-30, news.test\)/);
+  assert.match(renderPeople(t), /Sources name different roles\. "Chief Lending Officer" \(2015-01-01, acmebank.test\); "President and Chief Executive Officer" \(2026-11-30, news.test\)/);
   const agree = by(build(world()).doc, 'Jordan Sample');
   assert.equal(agree.disagree, false);
 });
@@ -179,9 +180,10 @@ test('a candidate is shown apart from the seat\'s holder, under its own heading,
 // ---- Seats: a table ----------------------------------------------------------------------------------------------------------------------
 const CCO = 'chief_credit_officer', SA = 'special_assets', CLO = 'chief_lending_officer', PRES = 'president_ceo', CFO = 'chief_financial_officer', SBA = 'sba_department';
 const SEAT_TABLE = [
+  ['Vice President, Special Assets', []], ['SVP, Special Assets', []], ['Vice President - Special Assets', []], ['Special Assets', []], ['Commercial Lending', []], ['Credit Administration', []], ['SBA Lending', []],
   ['Vice President', []], ['Senior Vice President', []], ['Executive Vice President and Chief Credit Officer', [CCO]], ['President', [PRES]], ['President and Chief Executive Officer', [PRES]], ['Interim President', [PRES]],
-  ['Acting Chief Credit Officer', [CCO]], ['Assistant Treasurer', []], ['Treasurer', [CFO]], ['Vice President, Special Assets', [SA]], ['SVP, Special Assets', [SA]], ['SVP - Commercial Lending', [CLO]],
-  ['Senior Vice President - Commercial Lending', [CLO]], ['Chief Credit Officer', [CCO]], ['Chief Executive Officer', [PRES]], ['EVP & CCO', [CCO]], ['EVP/CCO', [CCO]], ['Executive Vice-President', []],
+  ['Acting Chief Credit Officer', [CCO]], ['Assistant Treasurer', []], ['Treasurer', [CFO]], ['SVP - Commercial Lending', []],
+  ['Senior Vice President - Commercial Lending', []], ['Chief Credit Officer', [CCO]], ['Chief Executive Officer', [PRES]], ['EVP & CCO', [CCO]], ['EVP/CCO', [CCO]], ['Executive Vice-President', []],
   ['Chief Executive Officer and President', [PRES]], ['Deputy Chief Credit Officer', []], ['SBA Lending Manager', [SBA]], ['Regional President', []], ['Assistant to the President', []],
   ['President of Acme Insurance Agency', []], ['Senior Credit Analyst, Special Assets Group', []], ['SBA Loan Processor', []], ['Treasurer of the Anytown Little League', []], ['Head of Problem Asset Resolution', [SA]],
   ['Head of Special Assets', [SA]], ['Director of Special Assets', [SA]], ['Special Assets Manager', [SA]], ['Workout Officer', [SA]], ['Managing Director, Special Assets', [SA]], ['Chief Financial Officer and Treasurer', [CFO]],
@@ -196,17 +198,17 @@ test('a seat is placed by exact title forms: the title (after a rank prefix) mus
 test('a person whose title equals no form is shown under "Not placed in a seat", never as a holder', () => {
   const dir = world({ research: false, sweep: false });
   put(dir, 'research/acme-bank.json', { account: 'acme-bank', date: '2026-11-20', mode: 'person', dropped: [], run: {}, findings: [
-    F('P1', 'https://acmebank.test/p1', 'Blair Regional, Regional President', 'Blair Regional', 'Regional President'),
-    F('P2', 'https://acmebank.test/p2', 'Cam Assistant, Assistant to the President', 'Cam Assistant', 'Assistant to the President'),
-    F('P3', 'https://acmebank.test/p3', 'Dee Analyst, Senior Credit Analyst, Special Assets Group', 'Dee Analyst', 'Senior Credit Analyst, Special Assets Group'),
+    F('P1', 'https://acmebank.test/p1', 'Blair Demo, Regional President', 'Blair Demo', 'Regional President'),
+    F('P2', 'https://acmebank.test/p2', 'Cam Demo, Assistant to the President', 'Cam Demo', 'Assistant to the President'),
+    F('P3', 'https://acmebank.test/p3', 'Dee Demo, Senior Credit Analyst, Special Assets Group', 'Dee Demo', 'Senior Credit Analyst, Special Assets Group'),
     F('P4', 'https://acmebank.test/p4', 'Eli Both, Chief Credit Officer and Chief Lending Officer', 'Eli Both', 'Chief Credit Officer and Chief Lending Officer'),
   ] });
   build(dir);
   const t = seatTable({ dir, institutionKey: KEY, rules: R, today: '2026-12-09' });
-  assert.deepEqual(t.unplaced.map((u) => u.name), ['Blair Regional', 'Cam Assistant', 'Dee Analyst']);
-  assert.ok(!t.seats.some((x) => x.holders.some((h) => ['Blair Regional', 'Cam Assistant', 'Dee Analyst'].includes(h.name))));
+  assert.deepEqual(t.unplaced.map((u) => u.name), ['Blair Demo', 'Cam Demo', 'Dee Demo']);
+  assert.ok(!t.seats.some((x) => x.holders.some((h) => ['Blair Demo', 'Cam Demo', 'Dee Demo'].includes(h.name))));
   assert.deepEqual(t.seats.filter((x) => x.holders.some((h) => h.name === 'Eli Both')).map((x) => x.id), [CCO, CLO], 'a title of two parts is placed in each seat it names');
-  assert.match(renderPeople(t), /Not placed in a seat \(the title equals none of the forms listed for a seat\)\n {2}Blair Regional/);
+  assert.match(renderPeople(t), /Not placed in a seat \(the title equals none of the forms listed for a seat\)\n {2}Blair Demo/);
 });
 
 // ---- Names -----------------------------------------------------------------------------------------------------------------------------------
@@ -224,7 +226,7 @@ test('a name that mixes scripts inside a word, or that no key can be made for, i
   const { doc, summary } = build(dir);
   assert.deepEqual(doc.people.map((p) => p.name), ['Plain Name']);
   assert.equal(summary.dropped.mixedScript, 1);
-  assert.equal((summary.dropped.noName ?? 0) + (summary.dropped.noKey ?? 0), 1);
+  assert.equal((summary.dropped.name ?? 0) + (summary.dropped.noName ?? 0) + (summary.dropped.noKey ?? 0), 1);
   assert.ok(sameKeys(personKeys('Plain Name', KEY), [personHashes('Plain Name', [KEY])[0]]));
   assert.equal(sameKeys(personKeys('Plain Name', KEY), personKeys('Other Name', KEY)), false);
 });

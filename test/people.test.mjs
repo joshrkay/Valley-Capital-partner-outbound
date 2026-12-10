@@ -53,7 +53,11 @@ test('a typo in people.json is named in plain words, and stops only the director
   assert.match(bad((c) => { c.signInWords = []; }).join(), /signInWords must be a list/);
   assert.match(bad((c) => { c.rankPrefixes = ['Vice President']; }).join(), /rankPrefixes must be a list of lower-case phrases/);
   assert.match(bad((c) => { c.pressHosts = ['not a host']; }).join(), /pressHosts must be a list of host names/);
-  assert.match(bad((c) => { c.eventHosts = ['linkedin.com']; }).join(), /eventHosts must be a list of host names/, 'a blocked site cannot be listed');
+  assert.match(bad((c) => { c.eventHosts = ['linkedin.com']; }).join(), /eventHosts lists linkedin.com, a blocked site/, 'a blocked site cannot be listed');
+  assert.match(bad((c) => { c.pressHosts = ['www.linkedin.cn']; }).join(), /pressHosts lists www.linkedin.cn, a blocked site/, 'LinkedIn under any suffix');
+  assert.match(bad((c) => { c.pressHosts = ['xing.de', 'archive.today']; }).join(), /xing.de, a blocked site[\s\S]*archive.today, a blocked site/);
+  assert.match(bad((c) => { delete c.titleVocabulary; }).join(), /titleVocabulary must be a list/);
+  assert.match(bad((c) => { c.signInPrefixes = ['Login']; }).join(), /signInPrefixes must be a list/);
   assert.match(bad((c) => { delete c.pressHosts; }).join(), /pressHosts must be a list/);
   assert.match(bad((c) => { c._note = ''; }).join(), /_note is required/);
   assert.deepEqual(validatePeopleRules(null), ['people.json is not an object']);
@@ -70,17 +74,18 @@ test('a typo in people.json is named in plain words, and stops only the director
 test('the directory holds a name, a title, a seat and its sources, with the guard\'s own hash as the key, and nothing more', () => {
   const dir = world();
   const { doc: d, summary } = build(dir);
-  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'bankHosts', 'builtAt', 'people', 'rejected', 'refused']);
+  assert.deepEqual(Object.keys(d), ['institutionKey', 'bankName', 'bankNames', 'bankHosts', 'builtAt', 'people', 'rejected', 'refused']);
   assert.deepEqual(d.bankHosts, ['acmebank.test'], 'the hosts that make a page the bank\'s own, hosts only');
+  assert.deepEqual(d.bankNames, ['Acme Bancorp', 'Acme Community Bank'], 'the bank\'s own names (a title may end with one)');
   assert.equal(d.institutionKey, KEY);
   assert.equal(d.bankName, BANK);
   assert.deepEqual(d.rejected, []);
   assert.deepEqual(readJson(join(dir, peopleRel(KEY))), d, 'written as returned');
   for (const p of d.people) {
-    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'seats', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
+    assert.deepEqual(Object.keys(p), ['key', 'name', 'title', 'seat', 'seats', 'marker', 'disagree', 'sources', 'firstSeen', 'lastSeen', 'accountId']);
     assert.equal(p.key, personHashesStored(strictForm(p.name), [KEY])[0], 'the guard\'s hash scheme over the strict name, never the lookup input');
     assert.match(p.key, /^sha256:[0-9a-f]{64}$/);
-    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seat', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
+    for (const s of p.sources) assert.deepEqual(Object.keys(s), ['url', 'host', 'kind', 'name', 'title', 'seats', 'pageDate', 'retrievedAt', 'quoteChecked', 'from', 'ref']);
   }
   assert.deepEqual(d.people.map((p) => p.name), ['Jordan Sample', 'Pat Example', 'Robin Lee', 'Sam Example']);
   assert.equal(summary.people, 4);
@@ -396,8 +401,11 @@ test('no code path requests a page: the module has no network call, and building
 
 test('personKey is the guard\'s hash scheme over the strict form, and differs by bank', () => {
   assert.equal(personKey('Jordan Sample', KEY), personHashesStored('jordan sample', [KEY])[0]);
-  assert.equal(personKey('Sample, Jordan', KEY), personKey('Jordan Sample', KEY), 'the strict form sorts its words, so a comma form is the same record');
-  assert.equal(personKey('Dr. Jordan A. Sample', KEY), personKey('jordan sample', KEY), 'honorifics and initials do not make another person');
+  assert.equal(personKey('Sample, Jordan', KEY), personKey('Jordan Sample', KEY), 'one comma, both sides only name words, a short left side: right then left');
+  assert.notEqual(personKey('Sample Jordan', KEY), personKey('Jordan Sample', KEY), 'without a comma the written order is kept');
+  assert.equal(personKey('Dr. Jordan Sample', KEY), personKey('jordan sample', KEY), 'an honorific does not make another person');
+  assert.notEqual(personKey('Jordan A. Sample', KEY), personKey('Jordan B. Sample', KEY), 'an initial is kept: two initials, two people');
+  assert.notEqual(personKey('Li Wei', KEY), personKey('Wei Li', KEY), 'the written order is kept');
   assert.notEqual(personKey('Jordan Sample MBA', KEY), personKey('Jordan Sample', KEY), 'a trailing credential is not dropped here: it is its own strict name');
   assert.notEqual(personKey('Jordan Sample Jr.', KEY), personKey('Jordan Sample', KEY), 'a generational suffix is kept');
   assert.notEqual(personKey('Jordan Sample', KEY), personKey('Jordan Sample', OTHER));

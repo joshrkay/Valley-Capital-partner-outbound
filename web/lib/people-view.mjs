@@ -5,6 +5,8 @@
 import { longDate } from './loans-view.mjs';
 
 export const PEOPLE_CONTEXT = 'Internal: for the firm\'s principals only. Names, titles and the pages that say so, read earlier by this tool. Never sent to anyone and never given to a model.';
+export const SUPPRESSION_LINE = 'The suppression list could not be read, so nobody is shown: a suppressed person must never appear. The list is the file suppression.json.';
+export const DAMAGED_LINE = 'The directory file for this bank could not be read, so nobody is shown. Move it aside, or restore it, and build it again from the command line.';
 export const NOBODY = 'Nobody found yet';
 export const LINKEDIN_LABEL = 'Search LinkedIn (opens in your browser; nothing comes back to this tool)';
 export const NOT_BUILT = 'No directory has been built for this bank yet. Build it from the command line: outbound people build --bank';
@@ -14,9 +16,9 @@ const BADGE_WORDS = Object.freeze({ candidate: 'Candidate', sourced: 'Sourced', 
 const BADGE_HELP = Object.freeze({
   candidate: 'Seen only on a press or event page, not yet on the bank\'s own site, in a confirmed filing or on a regulator\'s page. Shown apart, never as the holder of a seat.',
   sourced: 'Seen on the bank\'s own site, in a confirmed filing or on a regulator\'s page.',
-  corroborated: 'Seen on two different sites that name the same seat, one of them the bank\'s own or a confirmed filing.',
+  corroborated: 'Seen in two kinds of source that place the person in the same seat, one of them the bank\'s own site or a confirmed filing.',
   'on an account': 'An account at this bank has this person.',
-  disagree: 'The pages name different roles. This may be two people with one name.',
+  disagree: 'The sources name different roles.',
   stale: 'Not seen again recently. Check the page before relying on it.',
 });
 const REFUSED_WORDS = Object.freeze({ unlisted: 'press or event pages on hosts nobody listed', filerNotConfirmed: 'filings under filers nobody confirmed', signin: 'sign-in or private pages', blockedHost: 'pages on blocked sites', blockedInPath: 'addresses that name a blocked site', embedded: 'addresses that wrap another address',
@@ -51,6 +53,9 @@ export function holderView(h) {
     badges: (h.badges ?? []).map((id) => ({ id, label: BADGE_WORDS[id] ?? id, help: BADGE_HELP[id] ?? '' })),
     state: h.state,
     seatLabel: h.seatLabel || '',
+    marker: h.marker || '',
+    multiSeatNote: h.multiSeatNote || '',
+    sameAs: (h.sameAs ?? []).map((n) => `may be the same person as ${n}`),
     disagreeNote: h.disagreeNote || '',
     titles: (h.titles ?? []).map((t) => `${t.title} (${t.pageDate ? `page dated ${t.pageDate}` : 'page undated'}, ${t.host})`),
     sourceLine: sourceLine(h),
@@ -64,11 +69,15 @@ export function holderView(h) {
 // tool saw whose title matches no seat.
 export function peopleCard(table) {
   if (!table || !Array.isArray(table.seats)) return null;
-  const rows = table.seats.map((s) => ({ id: s.id, label: s.label, empty: !s.holders.length, nobody: NOBODY, holders: s.holders.map(holderView) }));
+  // A suppression list that could not be read, or a directory that could not be read: nobody is shown, and the card says so.
+  const blocked = table.suppressionUnreadable ? SUPPRESSION_LINE : table.damaged ? DAMAGED_LINE : table.damagedOn ? `The directory for this bank could not be read on ${table.damagedOn} and was emptied during a deletion request. Build it again from the command line.` : '';
+  const rows = blocked ? [] : table.seats.map((s) => ({ id: s.id, label: s.label, empty: !s.holders.length, nobody: s.note || NOBODY, holders: s.holders.map(holderView) }));
+  if (blocked) { table = { ...table, unplaced: [], candidates: [] }; }
   const found = rows.reduce((n, r) => n + r.holders.length, 0) + (table.unplaced ?? []).length + (table.candidates ?? []).length;
   const refused = Object.entries(table.refused ?? {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([reason, n]) => `${n} ${REFUSED_WORDS[reason] ?? reason}`);
   return {
     title: 'People at this bank',
+    blocked,
     built: !!table.built,
     context: PEOPLE_CONTEXT,
     rows,
