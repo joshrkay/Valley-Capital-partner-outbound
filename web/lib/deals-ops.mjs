@@ -4,6 +4,7 @@
 // engine's load lists name (src/uow.mjs LOADS.deals, LOADS.dealShow, dealLoads, dealShowLoads, dealStartLoads).
 import { join } from 'node:path';
 import { engine } from './engine.mjs';
+import * as board from './deals-board.mjs';
 
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
 const mods = async () => {
@@ -42,6 +43,18 @@ const certOf = (deal) => deal?.loan?.fdicCert?.value ?? null;
 export const GRADE_UNAVAILABLE = { unavailable: true, text: 'Grade unavailable: the grade rules could not be read' };
 const gradeInputs = (grade, loadGrade) => { try { return (loadGrade ?? grade.loadGradeInputs)(); } catch { return null; } };
 
+// The grade of one deal from what the calculator worked out, the comparables, the bank rows read through the principal's own reader and the grade rules. One
+// function for the list, the board and the move, so a card and the check at a move can never disagree about "incomplete".
+function gradeOfDeal(m, { deal, result, rules, c, banks, gi, t }) {
+  if (!gi) return GRADE_UNAVAILABLE;
+  const { comps, grade, uw } = m;
+  const group = deal.property?.metro && deal.property?.type ? comps.compsFor(c, deal.property.metro, deal.property.type) : null;
+  const cert = certOf(deal);
+  return grade.gradeDeal({ deal, result: result.ok === false ? null : result, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount, bank: cert ? banks.rows.get(grade.certKey(cert)) ?? null : null, bankError: banks.error, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t });
+}
+// "Incomplete" for the move checks: the overall figure is not worked out, or the grade could not be read at all.
+export const gradeIsIncomplete = (g) => !g || g.unavailable === true || g.overall?.status !== 'ok';
+
 // ---- The list -----------------------------------------------------------------------------------------------------------------------
 export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
@@ -55,12 +68,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   const gi = gradeInputs(grade, loadGrade);
   const c = comps.buildComps({ loans: snap.docs['sources/edgar/loans.json'] ?? {}, rules: rules.comps, now: t });
   const banks = await bankRows(rest, rows.map(certOf));
-  const gradeOf = (d, result) => {
-    if (!gi) return GRADE_UNAVAILABLE;
-    const group = d.property?.metro && d.property?.type ? comps.compsFor(c, d.property.metro, d.property.type) : null;
-    const cert = certOf(d);
-    return grade.gradeDeal({ deal: d, result: result.ok === false ? null : result, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount, bank: cert ? banks.rows.get(grade.certKey(cert)) ?? null : null, bankError: banks.error, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t });
-  };
+  const gradeOf = (d, result) => gradeOfDeal({ uow, deals, fields, uw, comps, grade }, { deal: d, result, rules, c, banks, gi, t });
   return {
     today: todayOf(now),
     // The calculator runs once per deal and its result is shared by the summary and the grade.
@@ -74,6 +82,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
 export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
+  const st = await engine('src/dealstages.mjs');
   idOf(id);
   const snap = await client.load(uow.dealShowLoads(id));
   const deal = snap.docs[`deals/${id}.json`] ?? null;
@@ -97,7 +106,12 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
     : !gi ? GRADE_UNAVAILABLE
       : chosen ? grade.gradeFromRun({ frozen: chosen.grade, ...common, rulesHash: gi.rulesHash })
         : grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount });
+  const stage = st.stageOf(deal);
+  const checks = st.checksOf(gi?.rules);
+  const liveGrade = gi && !chosen ? gradeShown : gi ? grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount }) : GRADE_UNAVAILABLE;
   return {
+    stage, stageLabel: st.STAGE_LABELS[stage], moves: Array.isArray(deal.moves) ? deal.moves : [], moveOptions: moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
+    stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
     today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
@@ -151,4 +165,99 @@ export async function saveDealRun(client, { id, by, loadGrade = null }) {
   // The unit of work loads the deal, its runs and the stored CMBS loans (dealShowLoads): the loans give the comparables the frozen grade reads.
   const { result } = await client.unitOfWork(uow.dealShowLoads(id), (dir) => deals.saveRun({ dir, id, by: who, now: new Date().toISOString(), loans: store.readJson(join(dir, 'sources', 'edgar', 'loans.json'), null), ...(loadGrade ? { loadGrade } : {}) }), { retries: 0 });
   return result;
+}
+
+// ---- The board ----------------------------------------------------------------------------------------------------------------------
+// Everything the board page draws, from the same load as the list (every deal with its runs, and the stored CMBS loans the comparables are built from: a known
+// limit, docs/underwriting.md section 8). `params` are the page's searchParams; the query read from them holds codes only.
+const DAY = 86400000;
+const daysSince = (iso, now) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? Math.max(0, Math.floor((now.getTime() - t) / DAY)) : null; };
+
+// What a move from this card's stage can be: each target with its reasons, the warnings that would need a tick, and, when a hard check would refuse it, the
+// refusal in the engine's own words (the server refuses it as well; this only says so beside the button instead of after a click).
+function moveOptions(st, deal, checks, gradeIncomplete) {
+  const from = st.stageOf(deal);
+  const open = st.OPEN_STAGES.includes(from);
+  const targets = [...new Set([...st.allowedTo(from), ...(open && checks.wonLostFromBidOnly === 'off' ? ['won', 'lost'] : [])])];
+  return targets.map((to) => {
+    const r = st.reasonsFor(from, to);
+    const warnings = st.warningsFor({ deal, to, checks, gradeIncomplete }).filter((w) => w.check === 'warn');
+    const probe = st.checkMove({ deal, to, reason: r.required ? r.list[0] : null, flags: warnings.map((w) => w.flag), checks, gradeIncomplete });
+    return { to, label: st.STAGE_LABELS[to], reasons: { required: r.required, list: r.list.map((code) => ({ code, label: st.REASON_LABELS[code] })) }, warnings: warnings.map((w) => ({ flag: w.flag, words: w.words })), refusal: probe.ok ? null : probe.why };
+  });
+}
+
+export async function boardPage(client, { params = {}, now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
+  const { grade } = await mods();
+  const st = await engine('src/dealstages.mjs');
+  const list = await dealsList(client, { now, rest, loadGrade, calculate });
+  const query = board.readBoardQuery(params, { stages: st.STAGES, metros: list.metros.map((m) => m.cbsa), types: list.types.map((t) => t.key) });
+  const gi = gradeInputs(grade, loadGrade);
+  const checks = st.checksOf(gi?.rules);
+  const cards = list.rows.map((r, order) => {
+    if (!r.ok) return { ok: false, id: r.deal.id, title: r.title, order };
+    const d = r.deal;
+    const stage = st.stageOf(d);
+    const moves = Array.isArray(d.moves) ? d.moves : [];
+    const last = moves.at(-1) ?? null;
+    const g = r.grade;
+    const live = g && !g.unavailable;
+    const pts = (p) => (live && g.parts?.[p]?.status === 'ok' ? g.parts[p].points : null);
+    const incomplete = gradeIsIncomplete(g);
+    const days = daysSince(last && last.to === stage ? last.at : d.createdAt, now);
+    return {
+      ok: true, id: d.id, title: r.title, order, stage, type: d.property?.type ?? null, typeLabel: list.types.find((t) => t.key === d.property?.type)?.label ?? null,
+      cbsa: d.property?.metro ?? null, metroLabel: r.summary.metro ?? r.summary.state ?? null, balance: r.summary.balance, grade: g,
+      band: live && g.overall?.status === 'ok' ? g.overall.band : 'none', run: board.runOf(d, r.summary),
+      days, lastMove: last ? { by: last.by, at: last.at, to: last.to } : null, seen: d.updatedAt, expectFrom: stage, runCount: d.runCount ?? 0,
+      keys: { grade: live && g.overall?.status === 'ok' ? g.overall.points : null, place: pts('place'), position: pts('position'), holder: pts('holder'), balance: r.summary.balance ?? null, days, updated: Date.parse(d.updatedAt) || null },
+      options: moveOptions(st, d, checks, incomplete),
+    };
+  });
+  const stageInfo = { open: [...st.OPEN_STAGES], closed: [...st.CLOSED_STAGES] };
+  const { notes, ...q } = query;
+  return {
+    today: list.today, query: q, notes, total: cards.length, shown: board.filterCards(cards, q).length,
+    groups: board.groupByStage(cards, q, stageInfo), labels: st.STAGE_LABELS, gradeUnavailable: !gi,
+    metros: list.metros, types: list.types, bands: board.GRADE_BANDS, anyDeals: cards.length > 0, stagesAll: [...st.STAGES],
+  };
+}
+
+// The query a form sent back, cleaned to codes only the same way, as an address suffix. A redirect uses this, never the raw text.
+export async function cleanQuery(raw) {
+  const { fields } = await mods();
+  const st = await engine('src/dealstages.mjs');
+  const q = board.readBoardQuery(board.paramsOf(raw), { stages: st.STAGES, metros: fields.metroList().map((m) => m.cbsa), types: Object.keys(fields.TYPES) });
+  return board.queryOfBoard(q);
+}
+
+// ---- One move ---------------------------------------------------------------------------------------------------------------------
+// Everything but `by` comes from the page's form; `by` is the signed-in principal's name from the server. The grade is worked out HERE, in the same request, from
+// the deal as it is now (so a form cannot say the grade was complete): a grade that cannot be read counts as incomplete, and the board's checks fall back to
+// the built-in ones. One unit of work over the one deal, which writes only `stage` and `moves`. The bank row is read first, through the principal's own reader.
+export async function moveDealStage(client, { id, to, reason = null, expectFrom, seen, flags = [], by, now = new Date(), rest = null, loadGrade = null, calculate = null }) {
+  const { uow, deals, uw, comps, grade } = await mods();
+  const st = await engine('src/dealstages.mjs');
+  const store = await engine('src/store.mjs');
+  idOf(id);
+  const who = need(by, 'Who moved the deal');
+  const gi = gradeInputs(grade, loadGrade);
+  const checks = st.checksOf(gi?.rules);
+  const pre = await client.load(uow.dealLoads(id));
+  const banks = await bankRows(rest, [certOf(pre.docs[`deals/${id}.json`])]);
+  const iso = now.toISOString();
+  const { result } = await client.unitOfWork(uow.dealShowLoads(id), (dir) => {
+    const deal = deals.readDeal(dir, id);
+    if (!deal) throw new Error('There is no such deal.');
+    let incomplete = true;
+    try {
+      const rules = uw.loadUnderwriting();
+      const t = todayOf(now);
+      const c = comps.buildComps({ loans: store.readJson(join(dir, 'sources', 'edgar', 'loans.json'), null) ?? {}, rules: rules.comps, now: t });
+      const result0 = (calculate ?? uw.underwrite)({ deal, rules, now: t });
+      incomplete = gradeIsIncomplete(gradeOfDeal({ comps, grade, uw }, { deal, result: result0, rules, c, banks, gi, t }));
+    } catch { incomplete = true; }
+    return deals.moveDeal({ dir, id, to: String(to ?? ''), reason: reason || null, expectFrom, seen, flags, by: who, now: iso, checks, gradeIncomplete: incomplete });
+  });
+  return { ...result, toLabel: st.STAGE_LABELS[result.to] ?? result.to };
 }

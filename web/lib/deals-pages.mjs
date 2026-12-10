@@ -19,3 +19,9 @@ export async function dealData(ctx, rawId, rawRun, o = ops) {
     return d ? { kind: 'ok', id, run, d } : { kind: 'missing', text: 'There is no such deal.' };
   } catch (e) { return { kind: 'error', text: `This deal could not be loaded: ${e.message}` }; }
 }
+
+// The board's data: the principal check and the load are one function, like the list's. `params` are the page's searchParams.
+export async function boardData(ctx, params, o = ops) {
+  if (ctx.denied) return { kind: 'denied', email: ctx.email };
+  try { return { kind: 'ok', d: await o.boardPage(ctx.client, { params, rest: ctx.rest }) }; } catch (e) { return { kind: 'error', text: `The deals could not be loaded: ${e.message}` }; }
+}

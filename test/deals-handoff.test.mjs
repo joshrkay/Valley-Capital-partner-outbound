@@ -247,8 +247,9 @@ test('the grade module is a pure module: it imports only the deal field rules an
 const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs'];
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
-  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs',   // the web side
+  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs',   // the web side
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
+  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx',
 ]);
 const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
 const NODE_OK = new Set(['node:fs', 'node:path', 'node:crypto', 'node:url']);   // the built-ins the deal-side files use today

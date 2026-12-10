@@ -352,8 +352,8 @@ test('a run where nothing could be worked out reads as "Not worked out: inputs a
   const r = listRow(l.rows[0].deal, l.rows[0].summary, () => 'x');
   assert.deepEqual([r.notWorked, r.noBid, r.bidLow], [true, false, null]);
   // The pages carry the sentence in place of the Final chip, the no-bid text and the "every assumption confirmed" note.
-  for (const f of ['app/deals/page.jsx', 'app/deals/[id]/page.jsx', 'app/deals/[id]/outputs.jsx']) assert.match(readFileSync(join(WEB, f), 'utf8'), /NOT_WORKED_OUT/, f);
+  for (const f of ['app/deals/board.jsx', 'app/deals/[id]/page.jsx', 'app/deals/[id]/outputs.jsx']) assert.match(readFileSync(join(WEB, f), 'utf8'), /NOT_WORKED_OUT/, f);
   assert.match(readFileSync(join(WEB, 'app/deals/[id]/outputs.jsx'), 'utf8'), /result\.exitsWorked === 0\s*\? <Note tone="warn" role="note"><span><b>\{NOT_WORKED_OUT\}\.<\/b> None of the three ways out could be worked out, so nothing here is a finished calculation/);
-  assert.match(readFileSync(join(WEB, 'app/deals/page.jsx'), 'utf8'), /x\.notWorked \? <span className="muted">\{NOT_WORKED_OUT\}<\/span> : x\.noBid/);
-  assert.match(readFileSync(join(WEB, 'app/deals/page.jsx'), 'utf8'), /\{x\.notWorked \? <span className="muted small">\{NOT_WORKED_OUT\}<\/span> : <Chip kind=\{x\.provisional/);
+  assert.match(readFileSync(join(WEB, 'app/deals/board.jsx'), 'utf8'), /card\.run\.notWorked \? NOT_WORKED_OUT : card\.run\.noBid \? 'no bid meets the target'/);
+  assert.match(readFileSync(join(WEB, 'app/deals/board.jsx'), 'utf8'), /card\.run\.notWorked \? null : <> <Chip kind=\{card\.run\.provisional/);
 });

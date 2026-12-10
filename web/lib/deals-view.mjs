@@ -136,3 +136,12 @@ export function gradeStanding(grade) {
   if (grade.provisional) return { kind: 'provisional', showReasons, title: `Why this grade is provisional (${grade.provisionalBecause.length})`, text: `Why this grade is provisional (${grade.provisionalBecause.length})` };
   return { kind: 'confirmed', showReasons, text: 'This grade rests only on confirmed values.' };
 }
+
+// A moment as words, in UTC: "Dec 10, 2026, 12:00 UTC".
+export const timeWords = (s) => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(s ?? '')) ? `${dateWords(s)}, ${s.slice(11, 16)} UTC` : dateWords(s));
+
+// A part's confidence in words: "Sourced 35.25% · Principal's estimate 1.5% · ..." (the four shares of the weight that had data).
+export const confidenceWords = (c) => (c ? ['sourced', 'estimate', 'imprecise', 'rule'].map((b) => `${BASIS_WORDS[b]} ${c[b]}%`).join(' · ') : null);
+// How long a deal has been in its stage, and who moved it last.
+export const daysWords = (n) => (typeof n === 'number' ? `${n} day${n === 1 ? '' : 's'} in this stage` : 'Days in stage not known');
+export const lastMoveWords = (m) => (m ? `Last moved by ${m.by}, ${dateWords(m.at)}` : 'Not moved yet');

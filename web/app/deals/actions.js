@@ -11,3 +11,4 @@ export const createDealAction = async (fd) => A.create(fd, deps);
 export const startDealAction = async (fd) => A.start(fd, deps);
 export const saveInputsAction = async (fd) => A.saveInputs(fd, deps);
 export const saveRunAction = async (fd) => A.saveRun(fd, deps);
+export const moveDealAction = async (fd) => A.move(fd, deps);

@@ -10,6 +10,7 @@ import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
 import Outputs from './outputs.jsx';
 import Grade from './grade.jsx';
+import StagePanel from './stage-panel.jsx';
 
 const requirePrincipal = cache(signedIn);
 
@@ -42,6 +43,7 @@ export default async function Deal({ params, searchParams }) {
             <CompsPanel d={d} />
           </>
         )}
+        <StagePanel d={d} id={id} />
         <Grade d={d} />
         <Outputs result={d.shown} sizeUnit={sizeUnit} />
         {!d.chosen ? (

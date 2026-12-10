@@ -3,6 +3,7 @@
 // what happened, and goes back to the deal. Nothing is sent, and nothing contacts anyone. A refusal's reason is plain words: it names the field and
 // never the text of a database or engine error beyond the engine's own sentence.
 import * as ops from './deals-ops.mjs';
+import { timeWords } from './deals-view.mjs';
 
 export const SAVED_RUN_WORDS = 'Saved this run. Earlier runs stay readable under "Saved runs".';
 
@@ -17,7 +18,7 @@ const words = (e) => {
 async function run(deps, fn, back) {
   const ctx = await deps.requirePrincipal();
   if (ctx.denied) return deps.redirect('/login');
-  let to = back;
+  let to = typeof back === 'function' ? await back() : back;   // the board's query is cleaned only after the principal check
   let msg;
   try { const r = await fn(ctx); msg = r.msg; if (r.to) to = r.to; } catch (e) { msg = { kind: 'error', text: words(e) }; }
   await deps.flash(msg.kind, msg.text);
@@ -49,4 +50,21 @@ export const saveRun = (fd, deps, o = ops) => {
     const r = await o.saveDealRun(ctx.client, { id, by: ctx.principal.name });
     return { msg: { kind: 'ok', text: `${SAVED_RUN_WORDS} This is run ${r.n}${r.provisional ? ', marked provisional because it uses a rule-file value that no principal has confirmed' : ''}.` } };
   }, /^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
+};
+
+// Move a deal to another stage. The form carries the deal, the stage to go to, a reason code, the stage as it was drawn (`expectFrom`), the deal's `updatedAt`
+// as it was drawn (`seen`), a tick box for each warning shown, and the board's query as codes. Who moved it is the signed-in principal, never a form value.
+// "Already there" is said as a plain message and writes nothing. The redirect goes back to the board with the same query (cleaned to codes again), or to the
+// deal when the move was made from its page.
+export const move = (fd, deps, o = ops) => {
+  const id = String(fd.get('id') ?? '');
+  const onDeal = fd.get('back') === 'deal' && /^deal-[0-9a-f]{10}$/.test(id);
+  const where = async () => (onDeal ? `/deals/${id}` : `/deals${await Promise.resolve().then(() => o.cleanQuery(String(fd.get('q') ?? ''))).catch(() => '')}`);
+  return run(deps, async (ctx) => {
+    const flags = [...fd.keys()].filter((k) => k.startsWith('flag:') && fd.get(k)).map((k) => k.slice(5));
+    const r = await o.moveDealStage(ctx.client, { id, to: String(fd.get('to') ?? ''), reason: String(fd.get('reason') ?? '') || null, expectFrom: String(fd.get('expectFrom') ?? ''), seen: String(fd.get('seen') ?? ''), flags, by: ctx.principal.name, rest: ctx.rest });
+    const to = await where();
+    if (r.already) return { to, msg: { kind: 'ok', text: `Already at ${r.toLabel}${r.by ? `, moved by ${r.by}${r.at ? ` at ${timeWords(r.at)}` : ''}` : ''}.` } };
+    return { to, msg: { kind: 'ok', text: `Moved to ${r.toLabel}.` } };
+  }, where);
 };
