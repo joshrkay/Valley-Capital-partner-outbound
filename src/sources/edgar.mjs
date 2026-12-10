@@ -9,6 +9,7 @@
 // Every loan is ASSET-LEVEL: property names, addresses and tenants are context for a principal and never reach the drafter. The
 // signal attaches to the servicer. Code meanings are from the SEC's ABS XML Technical Specification v3.1 (eis_ABS_CMBSAssetData.xsd).
 import { join } from 'node:path';
+import { CODES } from '../edgar-codes.mjs';
 import { getText, getJson, pacer, realSleep } from './http.mjs';
 import { startRun, finishRun, sourceBlock, upsertWithChanges } from './runlog.mjs';
 import { readJson, writeJson } from '../store.mjs';
@@ -16,15 +17,9 @@ import { readJson, writeJson } from '../store.mjs';
 export const SEC = 'https://www.sec.gov';
 export const CMBS_NS = 'http://www.sec.gov/edgar/document/absee/cmbs/assetdata';
 
-export const CODES = Object.freeze({
-  propertyType: { CH: 'Cooperative housing', HC: 'Health care', IN: 'Industrial', LO: 'Lodging', MF: 'Multifamily', MH: 'Mobile home park', MU: 'Mixed use', OF: 'Office', RT: 'Retail', SE: 'Securities (defeased)', SS: 'Self storage', WH: 'Warehouse', ZZ: 'Missing information', 98: 'Other' },
-  paymentStatus: { 0: 'Current', A: 'In grace period or not yet due', B: 'Late, under 30 days', 1: '30 to 59 days delinquent', 2: '60 to 89 days delinquent', 3: '90 or more days delinquent', 4: 'Performing matured balloon', 5: 'Non-performing matured balloon' },
-  workout: { 1: 'Modification', 2: 'Foreclosure', 3: 'Bankruptcy', 4: 'Extension', 5: 'Note sale', 6: 'Discounted payoff', 7: 'REO', 8: 'Resolved', 9: 'Pending return to master servicer', 10: 'Deed in lieu of foreclosure', 11: 'Full payoff', 12: 'Reps and warranties', 13: 'To be determined', 98: 'Other' },
-  propertyStatus: { 1: 'In foreclosure', 2: 'REO', 3: 'Defeased', 4: 'Partial release', 5: 'Substituted', 6: 'Same as at securitization' },
-  modification: { 1: 'Maturity date extension', 2: 'Amortization change', 3: 'Principal write-off', 5: 'Temporary rate reduction', 6: 'Capitalization of interest', 7: 'Capitalization of taxes', 8: 'Combination', 10: 'Forbearance', 98: 'Other' },
-  // Item 2(i)(1), liquidationPrepaymentCode: unscheduled payments or liquidation proceeds received during the reporting period.
-  liquidationPrepayment: { 1: 'Partial liquidation (curtailment)', 2: 'Payoff prior to maturity', 3: 'Disposition/liquidation', 4: 'Repurchase/substitution', 5: 'Full payoff at maturity', 6: 'DPO', 7: 'Liquidated before 7/1/2006', 8: 'Payoff with penalty', 9: 'Payoff with yield maintenance', 10: 'Curtailment with penalty', 11: 'Curtailment with yield maintenance' },
-});
+// Preserve the adapter's public code-table export for existing callers.
+export { CODES } from '../edgar-codes.mjs';
+
 // Codes after which the loan has left the trust. A curtailment (1, 10, 11) is a partial payment: the loan stays, and so do its signals.
 export const LOAN_GONE_CODES = Object.freeze(['2', '3', '4', '5', '6', '7', '8', '9']);
 // Codes that make a completed sale event in the ledger (src/sales.mjs): 3 a disposition or liquidation, 6 a discounted payoff.
@@ -147,8 +142,34 @@ export function metroIndex(metros) {
   return idx;
 }
 
-const num = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+const num = (v) => typeof v === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v.trim()) && Number.isFinite(Number(v)) ? Number(v) : null;
 const mdy = (v) => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(v ?? '')); return m ? `${m[3]}-${m[1]}-${m[2]}` : null; };   // EDGAR writes MM-DD-YYYY
+
+// Schedule AL 2(d)(28) and CREFC IRP v8.4 Schedule AL field mapping. The
+// most recent operating statement is not interchangeable with underwriting at
+// securitization. Preserve both DSCR definitions and the actual statement interval.
+// Occupancy has no measurement date in this XML mapping. Never date it from NOI.
+const noiMethod = (value) => ['CREFC', 'PSA', 'UW'].includes(value) ? value : null;
+const occupancyFraction = (v) => { const n = num(v); return n !== null && n >= 0 && n <= 1 ? n : null; };
+function reportedFinancials(p) {
+  return {
+    noiUsd: num(p.mostRecentNetOperatingIncomeAmount),
+    statementFrom: mdy(p.mostRecentFinancialsStartDate),
+    statementTo: mdy(p.mostRecentFinancialsEndDate),
+    noiMethod: noiMethod(p.netOperatingIncomeNetCashFlowCode),
+    physicalOccupancyFraction: occupancyFraction(p.mostRecentPhysicalOccupancyPercentage),
+    occupancyAsOf: null,
+    dscrNoi: num(p.mostRecentDebtServiceCoverageNetOperatingIncomePercentage),
+    dscrNcf: num(p.mostRecentDebtServiceCoverageNetCashFlowpercentage),
+  };
+}
+function securitizationFinancials(p) {
+  return {
+    noiUsd: num(p.netOperatingIncomeSecuritizationAmount),
+    statementAsOf: mdy(p.financialsSecuritizationDate),
+    noiMethod: noiMethod(p.netOperatingIncomeNetCashFlowSecuritizationCode),
+  };
+}
 
 // One loan, if any of its properties is in a buy-box metro and its type maps to a buy-box sector. Otherwise null.
 export function toLoan({ asset, trust, idx, sectors, src }) {
@@ -162,6 +183,7 @@ export function toLoan({ asset, trust, idx, sectors, src }) {
       metro, type: code('propertyType', type), sector: SECTOR_OF_TYPE[type] ?? null, status: code('propertyStatus', p.propertyStatusCode),
       units: num(p.unitsBedsRoomsNumber), squareFeet: num(p.netRentableSquareFeetNumber), yearBuilt: num(p.yearBuiltNumber),
       occupancy: num(p.mostRecentPhysicalOccupancyPercentage), dscr: num(p.mostRecentDebtServiceCoverageNetCashFlowpercentage ?? p.mostRecentDebtServiceCoverageNetOperatingIncomePercentage),
+      reportedFinancials: reportedFinancials(p), securitizationFinancials: securitizationFinancials(p),
       noi: num(p.mostRecentNetOperatingIncomeAmount), valuation: num(p.mostRecentValuationAmount), valuationDate: mdy(p.mostRecentValuationDate),
     };
   });
@@ -410,7 +432,7 @@ export async function runEdgar({ dir, metros, buybox, sec, scoring = {}, fetchIm
       // Loans stored before the workout list was kept carry one code; it seeds the history.
       const before = prev[k]?.workoutHistory ?? (prev[k]?.workout ? [{ code: prev[k].workout.code, label: prev[k].workout.label, firstSeen: prev[k].period }] : []);
       loan.workoutHistory = workoutHistory(before, loan);
-      const r = upsertWithChanges(prev[k], loan, { key: k, runId: run.runId, dir, now });
+      const r = upsertWithChanges(prev[k], loan, { key: k, runId: run.runId, dir, now, contextFields: ['properties'] });
       loans[k] = r.record; changed += r.changed;
     }
     // Completed dispositions (E16-S1): recorded from the report that carries the code, and kept after the loan leaves the reports.

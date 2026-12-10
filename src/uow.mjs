@@ -178,7 +178,7 @@ export const LOADS = Object.freeze({
   deals: ['deals/'],
   dealShow: ['deals/', 'sources/edgar/loans.json'],
   // Property-first opportunity projection; principal-only, no model or job reads the derived rows.
-  opportunities: ['sources/edgar/loans.json'],
+  opportunities: ['sources/edgar/loans.json', 'place/maricopa-origination/snapshot.json'],
 });
 
 // One deal's own documents: the record and its saved runs. The id is checked before it becomes part of a path.

@@ -139,6 +139,59 @@ export async function verifyFdic({ dir, metros, fetchImpl = globalThis.fetch, sa
 // ---- SEC EDGAR ----------------------------------------------------------------------------------------------------------------
 const CMBS_NAME = /mortgage trust|commercial mortgage|\bcmbs\b|\bbank5?\b 20\d\d|benchmark 20\d\d|bbcms|\bcomm 20\d\d|\bcd 20\d\d|\bmsbam\b|\bwfcm\b|\bcsail\b|\bjpmbb\b|\bjpmcc\b|\bcgcmt\b|\bgsms\b|3650r/i;
 
+// Independent, deliberately narrower EX-102 cross-check: compare stored facts
+// to plain tags within the source asset record, without toLoan() or its mapping.
+// Split portfolio child records require manual reconciliation; they are counted
+// separately instead of assigning financials to a property by a guess.
+function reconcileReportedFields(xml, rows, stats, sample, seed) {
+  const blocks = [...xml.matchAll(/<(?:[\w-]+:)?assets\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?assets>/g)].map((m) => m[1]);
+  const value = (body, field) => new RegExp(`<(?:[\\w-]+:)?${field}\\b[^>]*>([^<]*)<\\/(?:[\\w-]+:)?${field}>`).exec(body)?.[1].trim() || null;
+  const amount = (v) => v !== null && /^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) && Number.isFinite(+v) ? +v : null;
+  const occupancy = (v) => { const n = amount(v); return n !== null && n >= 0 && n <= 1 ? n : null; };
+  const date = (v) => {
+    if (!v || !/^\d{2}-\d{2}-\d{4}$/.test(v)) return null;
+    const [m, d, y] = v.split('-'); const iso = `${y}-${m}-${d}`;
+    const t = new Date(iso);
+    return Number.isFinite(t.getTime()) && t.toISOString().slice(0, 10) === iso ? iso : null;
+  };
+  const method = (v) => ['UW', 'PSA', 'CREFC'].includes(v) ? v : null;
+  const compare = (actual, expected) => {
+    stats.fieldsCompared++;
+    if ((actual ?? null) !== expected) stats.fieldsDifferent++;
+  };
+  for (const loan of pick(rows, sample, seed)) {
+    const matches = blocks.filter((b) => value(b, 'assetNumber') === loan.assetNumber);
+    stats.loansSampled++;
+    if (matches.length !== 1) { stats.missingSourceRecords++; continue; }
+    const raw = matches[0];
+    for (const [key, field, normalize] of [
+      ['period', 'reportingPeriodEndDate', date], ['originalBalance', 'originalLoanAmount', amount],
+      ['balance', 'reportPeriodEndActualBalanceAmount', amount], ['maturity', 'maturityDate', date],
+      ['postModificationMaturity', 'postModificationMaturityDate', date],
+      ['specialServicingSince', 'mostRecentSpecialServicerTransferDate', date], ['returnedToMasterOn', 'mostRecentMasterServicerReturnDate', date],
+    ]) compare(loan[key], normalize(value(raw, field)));
+    compare(loan.paymentStatus?.code, value(raw, 'paymentStatusLoanCode'));
+    const props = [...raw.matchAll(/<(?:[\w-]+:)?property\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?property>/g)].map((m) => m[1]);
+    if (props.length !== loan.properties?.length || !props.length) { stats.splitPortfoliosForManualReview++; continue; }
+    for (let i = 0; i < props.length; i++) {
+      const p = loan.properties[i], source = props[i];
+      stats.propertyRecordsCompared++;
+      for (const [key, field, normalize] of [
+        ['noiUsd', 'mostRecentNetOperatingIncomeAmount', amount], ['statementFrom', 'mostRecentFinancialsStartDate', date],
+        ['statementTo', 'mostRecentFinancialsEndDate', date], ['noiMethod', 'netOperatingIncomeNetCashFlowCode', method],
+        ['physicalOccupancyFraction', 'mostRecentPhysicalOccupancyPercentage', occupancy],
+        ['dscrNoi', 'mostRecentDebtServiceCoverageNetOperatingIncomePercentage', amount],
+        ['dscrNcf', 'mostRecentDebtServiceCoverageNetCashFlowpercentage', amount],
+      ]) compare(p.reportedFinancials?.[key], normalize(value(source, field)));
+      for (const [key, field, normalize] of [
+        ['noiUsd', 'netOperatingIncomeSecuritizationAmount', amount], ['statementAsOf', 'financialsSecuritizationDate', date],
+        ['noiMethod', 'netOperatingIncomeNetCashFlowSecuritizationCode', method],
+      ]) compare(p.securitizationFinancials?.[key], normalize(value(source, field)));
+      compare(p.status?.code, value(source, 'propertyStatusCode'));
+    }
+  }
+}
+
 export async function verifyEdgar({ dir, sec, fetchImpl = globalThis.fetch, sample = 5, seed = 1, parseTrusts = 3, sleep = realSleep }) {
   const p = edgarPaths(dir);
   const state = readJson(p.state, null), loans = readJson(p.loans, null);
@@ -154,11 +207,15 @@ export async function verifyEdgar({ dir, sec, fetchImpl = globalThis.fetch, samp
 
   // 2. The parser against plain counting: for a few trusts, fetch the EX-102 again and compare loans and total balance.
   const ua = String(sec?.userAgent ?? '');
-  if (!ua || /\[confirm/i.test(ua)) checks.push(check('edgar.parse', false, 'Skipped: config.sec.userAgent is a placeholder, so nothing can be fetched from SEC.'));
+  if (!ua || /\[confirm/i.test(ua)) {
+    checks.push(check('edgar.parse', false, 'Skipped: config.sec.userAgent is a placeholder, so nothing can be fetched from SEC.'));
+    checks.push(check('edgar.financials', false, 'Skipped: approved SEC contact required.'));
+  }
   else {
     const pace = pacer(sec.minIntervalMs ?? 150, { sleep });
     const opts = { fetchImpl, userAgent: ua, sleep };
     const results = [];
+    const financialStats = { loansSampled: 0, missingSourceRecords: 0, splitPortfoliosForManualReview: 0, propertyRecordsCompared: 0, fieldsCompared: 0, fieldsDifferent: 0 };
     for (const o of pick(outcomes.filter((x) => x.outcome === 'cmbs'), parseTrusts, seed)) {
       const base = `${SEC}/Archives/edgar/data/${o.cik}/${o.accession.replace(/-/g, '')}`;
       await pace();
@@ -168,12 +225,17 @@ export async function verifyEdgar({ dir, sec, fetchImpl = globalThis.fetch, samp
       const xml = (await getText(`${base}/${ex.name}`, {}, opts)).text;
       const plainCount = (xml.match(/<(?:[\w-]+:)?assets[\s>]/g) ?? []).length;
       const plainSum = [...xml.matchAll(/<(?:[\w-]+:)?reportPeriodEndActualBalanceAmount>([^<]*)</g)].reduce((s, m) => s + (Number(m[1]) || 0), 0);
+      reconcileReportedFields(xml, Object.values(loans).filter((l) => l.cik === o.cik), financialStats, sample, seed);
       const parsed = parseCmbsAssets(xml);
       const parsedSum = parsed.assets.reduce((s, a) => s + Number(a.fields.reportPeriodEndActualBalanceAmount || 0), 0);
       results.push({ cik: o.cik, recorded: o.records ?? o.loans, parsed: parsed.assets.length, plainCount, balanceParsed: Math.round(parsedSum), balancePlain: Math.round(plainSum) });
     }
     const bad = results.filter((r) => r.parsed !== r.plainCount || r.parsed !== r.recorded || r.balanceParsed !== r.balancePlain);
     checks.push(check('edgar.parse', !bad.length && results.length > 0, bad.length ? `${bad.length} of ${results.length} trusts parse differently from a plain count of the file.` : `${results.length} trusts re-read from SEC: loan counts and total balances from the parser equal a plain count of each file.`, { trusts: results }));
+    const f = financialStats;
+    checks.push(f.loansSampled === 0 ? warning('edgar.financials', true, 'No stored loan in sampled trusts; financial reconciliation not completed.', f)
+      : check('edgar.financials', f.fieldsDifferent === 0 && f.missingSourceRecords === 0,
+        `${f.fieldsCompared} loan/property fields compared with EX-102 tags; ${f.fieldsDifferent} differ; ${f.missingSourceRecords} source records missing or ambiguous; ${f.splitPortfoliosForManualReview} split portfolios need manual property reconciliation.`, f));
   }
 
   // 3. Internal consistency: every stored loan belongs to a trust read in the latest run and carries its source.
