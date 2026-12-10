@@ -27,6 +27,7 @@ import { buildLedger, readLedger, listSales, groupBySeller, groupBuyers, pricing
 import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
 import { LOADS } from './src/uow.mjs';
+import { readOpportunities } from './src/opportunities.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
 import { readPaper, renderPaper, paperPath } from './src/paper.mjs';
@@ -69,6 +70,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
 
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
+  outbound opportunities list                    private, read-only property-first research leads from stored CMBS
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -517,6 +519,11 @@ async function main() {
 
   const dir = dataDir();
   const ctx = () => loadContext({ dir, config: rules.config });
+
+  if (cmd === 'opportunities') {
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list');
+    return out(readOpportunities(dir, { rules }));
+  }
 
   if (cmd === 'init') {
     if (!exists(join(dir, 'senders.json'))) writeJson(join(dir, 'senders.json'), { _note: 'Fill every field. A sender with a [CONFIRM] placeholder blocks all sending.', senders: [{ id: 'principal-1', name: '[CONFIRM: name]', title: '[CONFIRM: title]', phone: '[CONFIRM: phone]', address: '[CONFIRM: street address]', mailbox: '[CONFIRM: mailbox]' }] });
