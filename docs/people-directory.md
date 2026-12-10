@@ -10,7 +10,7 @@ web app shows it read-only.
 
 Today a person is found only as a by-product of a bank brief or a disclosure sweep. The finding sits in a file the next run overwrites, and
 nothing tracks who holds which seat at a bank. The directory keeps them: a principal opens a bank and sees, seat by seat, who the tool has
-seen, how well each is sourced, and when it last saw them. Where a seat is empty it says so ("Nobody found yet"), which is a list of what to
+seen, how well each is sourced, and when it last saw them. When records of the directory file are skipped for a missing or bad key or name, the card and `people show` say how many. Where a seat is empty it says so ("Nobody found yet"), which is a list of what to
 look for.
 
 ## What is stored, and why nothing more
@@ -42,8 +42,21 @@ departure word in it ("retired", "deceased", "former") refuses the source as **d
 sides capitalised name words, a short left side) or the right side is a generational suffix; a credential after a comma is dropped ("Jordan Sample,
 MBA" is "Jordan Sample"). What is left must be **two to five name-shaped words** (letters, hyphen, apostrophe, an initial with or without a dot),
 none of them a word of the job-title vocabulary or a departure word; otherwise the source is refused with the reason "name". The card, `people
-show` and the LinkedIn search link use the cleaned name only, and an older document's name is cleaned on read. A personal word that is also a surname
-(Christian, Bishop) cannot be told apart from a personal remark, and is not caught.
+show` and the LinkedIn search link use the cleaned name only (it is also put in NFKC form, so full-width letters become plain ones), and an older document's name is cleaned on read.
+
+**Personal words after a name.** Two lists in people.json decide, and neither can be complete:
+
+- `nameRefuseWords`: words that are never part of a name (religion, politics, health, family, status, "retired", "obit", "profile", "http", ...). A name with one of them anywhere
+  is refused with the reason "name": in any case, joined by a hyphen or not ("Sample-Catholic"), full-width or plain, and with a trailing "s" ("Catholics").
+- `nameAmbiguousWords`: words that are also ordinary first names or surnames (Christian, Bishop, Gay, Single, Sober, Grace, Faith, Mann, Latino, ...). Such a word refuses the source
+  **only when the name, as written and before any "Last, First" reversal, has three or more words (an initial such as "J." is not counted) and the word is the last one, or the one word after the comma** ("Jordan Sample Gay" is refused; "Robert Gay", "Carol Christian", "Christian Bishop" and "Mary Grace Sample" are kept).
+  A name that `personalCheck` flags only because of such a word in an allowed position is kept. The cost: a real three-word name that ends in one of these words (a "Mary Ann Grace") is refused. A descriptor that is also a very common surname (White, Black, Brown, Young, King, Rose, Love, Cross) is not on the list and is not caught; neither are Latino and Latina after a name of two words. An ordinary page whose address holds one of these words ("they", "recovering", "disabled", "cancer", ...) is refused and reported on the terminal; that is a stated limit. A never-a-name word after a comma ("Jordan Sample, Catholic") refuses the source too.
+- Whatever else `personalCheck` (the contact book's personal-life check) flags in the raw or the cleaned name also refuses the source with the reason "name".
+
+Nothing of a refused name is stored. The build prints the page address once on the terminal (as for titles), **unless the person is on the suppression list**: the suppression check
+comes first for every source, on the raw name, the cleaned name, the title and the page address, and a suppressed source is only counted. No name, address or host of it is printed or returned,
+whatever else is wrong with it (the same order is used on read). A "Jordan Sample, Ph.D." is kept as "Jordan Sample" and "Sample, Jordan A." as "Jordan A. Sample"; "fired", "terminated", "dismissed",
+"on leave" and "no longer with" are departure words.
 
 ## How a person is identified
 
@@ -55,7 +68,8 @@ when their strict keys are equal: "Jordán Sámple", "JORDAN SAMPLE", "Sample, J
 "Jordan B. Sample", "Li Wei" and "Wei Li", "Jordan O'Sample", "Jordan Sample II", "Jordan Sample Jr." and "Jordan Sample MBA" are separate records. A
 trailing credential written without a comma is not dropped. Names in any script get a key; a name that mixes scripts inside one word is refused.
 
-**Splits are shown, not merged.** When two records in one seat share the first and last name words, each row says "may be the same person as <name>".
+**Splits are shown, not merged.** When two records in one seat share the first and last name words, each row says "may be the same person as <name>". Credentials (MBA, CPA) and
+generational suffixes (Jr., III) are left out of the comparison, so "Jordan Sample MBA" and "Jordan Sample" are shown as two rows that may be one person; they are not merged.
 
 **Rejecting removes exactly one record.** `outbound people reject` removes the record named and puts its strict key (only) on the rejected list; the
 message says what was removed. A later spelling with the same strict identity stays rejected; a different strict identity is a different candidate.
@@ -87,13 +101,19 @@ Whatever the kind, an address is **refused** when it: has a user name, is an IP 
 blocked site anywhere (models.json research list plus a floor in the code: LinkedIn, social sites, redirectors, archives, people-search sites,
 data brokers); is still changing after five rounds of percent-decoding; **holds another address** in its path or in any query value ("://", `www.`,
 a host-like token ending in a common suffix, encoded or in base64); or is a **sign-in, members-only or attendee area**: a host label or a whole path segment (a file extension allowed) that is `login`, `signin`,
-`auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `extranet`, `portal`, `client-portal`, `myaccount`, `employees`, `staff`,
+`auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `extranet`, `portal`, `client-portal`, `myaccount`, `employees`,
 `secure`, `account(s)`, `online-banking`, `olb`, `ebanking`, `member(s)`, `members-only`, `citrix`, `vpn`, `remote`, `sharepoint`, `hr`,
 `employee-directory`, `attendees`, `attendee-list`, `roster`, `participant-list`, `delegate-list`, `wp-admin`, `wp-login` and the rest of
 `signInWords`, or a file name starting with `login`, `attendee`, `registrant` or `authenticat` (`signInPrefixes`). `/about/leadership` and
-`/about/our-staff` pass; `/staff/` and `/attendees` do not. The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
-xing, theorg, the archive.today family and the common people-search sites; such a host can never be listed in `pressHosts` or `eventHosts` (a validation
-error names it), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,
+`private`, `internal`, `restricted`, `password-protected`, `participants`, `delegates`, `paywall` and `registration`; a segment that **pairs** a people word (member, members,
+membership, staff, employee, attendee, participant, delegate, registrant, subscriber) with an area word (directory, list, roster, area, only, portal, zone) as hyphen or underscore parts
+(`members-area`, `staff_directory`, `attendee-list`) is refused too. `/about/leadership`, `/about/our-staff`, `/about/members-of-the-board-of-directors` and
+`/community/membership-benefits`, `/about/staff` and `/staff/` pass (a bare "staff" is an ordinary page; `staff-directory`, `staff-list` and `staff-portal` are not); `/attendees`, `/premium/` and `/subscribers/` do not. A page address that carries personal wording is refused with the reason "address" and listed on the terminal like a refused name. Only wording that needs no cue is looked for (a job title in
+a path is not a cue): the contact book's words that are personal wherever they stand, `nameRefuseWords` (except ordinary page names such as profile or bio) and "sober", "N years old", "aged N", "mother of ...", and an
+email address in a query value or the fragment. A run of digits in a path, or in a query value under an ordinary key (an id, a date, a CIK), is not read as a phone number unless it is written in a phone shape. Under a contact key (phone, tel, mobile, cell, fax, email, mail, contact) a value that holds an email address or seven or more digits refuses the page; a plain word there (`?contact=board`) does not. The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
+xing, theorg, the archive.today family and the people-search and sales-lead sites we know (the floor names known sites and is **not complete**; LinkedIn look-alikes with a host label `linkedin`, `linked-in` or `linkedln` are
+included). A trusted host is a principal's recorded decision, and the floor still wins: such a host can never be listed in `pressHosts`, `eventHosts` or the regulator hosts (a validation
+error names it, and the build refuses it again), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,
 sign-in, title) and trusted no further than the rules would trust it now.
 
 ## Titles
@@ -135,7 +155,7 @@ Computed whenever a record is read, never stored (`personState`):
   are one voice;
 - **on an account**: an account at this bank has this person;
 - **stale**: the newest page is more than `refreshDays` old. A dated page is as old as its date, compared at the precision it gives (a year or a
-  month in the current period is not in the future; a later one is no date). An undated page of the bank's own site with a checked quote is as fresh
+  month in the current period is not in the future; a later one, or an impossible one such as 2026-02-30, is no date). An undated page of the bank's own site with a checked quote is as fresh
   as its latest read. Any other undated page is as old as the first time the person was seen;
 - **roles disagree**: two sources place the person in seats with none in common ("sources name different roles"). An unplaced title disagrees with
   nothing. The record then takes its seat from the newest dated own-site, filing or regulator page (press never overrides), and the table shows every
@@ -202,8 +222,8 @@ outbound people reject --bank KEY --person KEY --by NAME     the record goes; la
 
 ## Known limits
 
-- A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only;
-  a members area under an unusual name passes. The directory cannot tell a leadership page from other content on the same host.
+- A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only: the shapes above are refused (a people word with an area word, and the listed words), but
+  a members area under an unusual name still passes. The directory cannot tell a leadership page from other content on the same host.
 - A misspelling ("Jordan Sammple") is another name, to the guard and here; a suppressed name does not catch it.
 - A personal word that is also a surname (Christian, Bishop) in a name, and a personal remark in Title Case after a comma ("Robin Example, Cancer
   Survivor") can be mistaken for "Last, First" only when the left side is one word; otherwise it is cut.

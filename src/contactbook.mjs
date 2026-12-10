@@ -23,8 +23,8 @@ import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
-import { suppressedPerson, suppressedEmail, nameTokens, norm } from './guard.mjs';
-import { personalCheck, contactDetail, normaliseStored, namesProblem, titleProblem, namesPerson, personNameTokens, roleWordsOf } from './contactcheck.mjs';
+import { suppressedPerson, suppressedEmail, nameTokens, storedForms, norm } from './guard.mjs';
+import { personalCheck, itemTextCheck, contactDetail, normaliseStored, namesProblem, titleProblem, namesPerson, personNameTokens, roleWordsOf } from './contactcheck.mjs';
 import { hostBlocked } from './model.mjs';
 import { mentionsSuppressed, canonBank } from './sweep.mjs';
 
@@ -65,13 +65,16 @@ export const contactbookLoads = (kind, id) => {
 // deletion request find "Jordan A. Sample" and "Jordan Alex Sample" as "Jordan Sample", and fails towards removing. The name is never stored.
 const KH = (s) => `sha256:${createHash('sha256').update(`valley-outbound|contactbook|${s}`).digest('hex')}`;
 export function personKeys(accountId, name) {
-  const t = nameTokens(name);
-  if (!t.length) return null;
-  return { person: KH(`person|${accountId}|${[...t].sort().join(' ')}`), alt: KH(`alt|${accountId}|${[t[0], t.at(-1)].sort().join(" ")}`) };
+  const forms = storedForms(name);   // the guard's stored forms: the words as written, and, for a name in two scripts, its Latin words alone
+  if (!forms.length) return null;
+  const t = forms[0];
+  const of = (l) => KH(`person|${accountId}|${[...l].sort().join(' ')}`);
+  return { person: of(t), alt: KH(`alt|${accountId}|${[t[0], t.at(-1)].sort().join(' ')}`), forms: forms.map(of) };
 }
 export const currentKeys = (a) => personKeys(a?.id, a?.person?.name);
 export const personKey = (name, accountId) => personKeys(accountId, name)?.person ?? null;   // the strict key of a name in one account's book
-const stamp = (keys) => ({ person: keys.person, personAlt: keys.alt });
+// `personForms` is there only for a name in two scripts: the stamps of each of its stored forms, so "Jordan Sample (李明)" and "Jordan Sample" meet.
+const stamp = (keys) => ({ person: keys.person, personAlt: keys.alt, ...(keys.forms.length > 1 ? { personForms: keys.forms } : {}) });
 const newForm = (e) => typeof e?.person === 'string' && typeof e?.personAlt === 'string';   // an entry with no stamp, or a stamp of an earlier form, is nobody's
 
 // ---- The rules (contacts.json: seats, knowledge) ---------------------------------------------------------------------------------
@@ -161,19 +164,19 @@ export { personalCheck, contactDetail, normalise } from './contactcheck.mjs';
 // a proposal is checked exactly like a confirmed item.
 function checkPersonal(rules, what, value, { notPersonal = false, overrides }) {
   if (!str(value)) return;
-  const r = personalCheck(value, rules);
+  const r = itemTextCheck(value, rules);
   if (r.ok) return;
   if (r.needsConfirmation && notPersonal) { overrides.push({ what, category: r.category }); return; }
   throw new Error(`The ${what} was not stored. ${r.reason}`);
 }
 // A principal's name: required, short, and no address or number in it (a name field is not a place for contact details).
 function byName(v, what) {
-  const s = need(v, what);
+  const s = need(normaliseStored(v), what);   // control characters never reach a stored name or a printed line
   if (s.length > 80 || contactDetail(s)) throw new Error(`${what} must be a name only, with no email address, phone number or street address in it.`);
   return s;
 }
 function proposerId(v) {
-  const s = need(v, 'Who proposed it (proposedBy)');
+  const s = need(normaliseStored(v), 'Who proposed it (proposedBy)');
   if (s.length > 40 || !PROPOSER.test(s)) throw new Error('proposedBy must be an id such as call.extract (lowercase letters, digits, underscores and dots), not a name or an address.');
   return s;
 }
@@ -230,7 +233,9 @@ const isMine = (entry, keys) => !!keys && newForm(entry) && entry.person === key
 export const stampKind = (entry, accountId, name) => {
   const k = personKeys(accountId, name);
   if (!k || !newForm(entry)) return null;
-  return entry.person === k.person ? 'strict' : entry.personAlt === k.alt ? 'alt' : null;
+  // Any stored form of the name against any stored form on the entry (whenever the guard's sameName says so, the entry is theirs).
+  const mine = [entry.person, ...(Array.isArray(entry.personForms) ? entry.personForms : [])];
+  return entry.person === k.person || k.forms.some((f) => mine.includes(f)) ? 'strict' : entry.personAlt === k.alt ? 'alt' : null;
 };
 // Does this entry carry the stamp of the account's CURRENT person?
 export const carriesCurrent = (entry, a) => isMine(entry, currentKeys(a));

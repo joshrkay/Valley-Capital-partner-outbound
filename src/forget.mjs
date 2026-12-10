@@ -40,7 +40,7 @@
 // records, where it can only mean them. A name in another institution's records may be someone else, and is left alone.
 import { join } from 'node:path';
 import { readJson, writeJson, readText, writeText, listFiles, audit, safeId, redactJsonl, REDACTED } from './store.mjs';
-import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, nameHashesStored, personHashesStored, namePattern, storedForms, sameName, suppressedEmail, suppressedPerson } from './guard.mjs';
+import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, nameHashesStored, personHashesStored, namePattern, storedForms, sameName, foldText, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { renderBrief } from './research.mjs';
 import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
@@ -63,10 +63,10 @@ const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', 
 // ---- Finding a person in text ---------------------------------------------------------------------------------------------------
 // Levels: 'contact' (address, phone, street address), 'strong' (those and the full name, as written, reversed, or as a page slug), and
 // 'weak' (those and a first or last name alone, capitalized, unless the word is part of the institution's own name).
-export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [] } = {}) {
-  const toks = nameTokens(name);
-  const fancy = /[^\x00-\x7f]/.test(String(name));   // only a name with accents or another script gets the accent-tolerant patterns; an ASCII name is matched exactly as before
-  const P = (t, mode = 'lower') => (fancy ? namePattern(t, mode) : esc(mode === 'lower' ? t : mode === 'cap' ? t[0].toUpperCase() + t.slice(1) : t.toUpperCase()));
+export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [], alsoNames = [], roleWords = new Set() } = {}) {
+  // Every spelling of the person that is known: the one typed, and the stored name of each record that `sameName` says is the same person
+  // ("Jose Garcia" typed, "José García" on the account). No new fuzzy patterns: each spelling gets the patterns the typed one gets.
+  const spellings = [name, ...alsoNames].filter((n, i, all) => typeof n === 'string' && n.trim() && all.findIndex((x) => x === n) === i);
   const instToks = new Set(institutionNames.flatMap((n) => norm(n).split(' ')).filter(Boolean));
   const contact = [];
   if (lower(email)) contact.push(`(?<![A-Za-z0-9._%+-])${esc(lower(email))}(?![A-Za-z0-9-])`);
@@ -75,38 +75,84 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
   const addr = String(mailingAddress ?? '').trim().replace(/\s+/g, ' ');
   if (addr.length >= 8) contact.push(addr.split(' ').map(esc).join('\\s+'));
   const names = [];
+  const single = [];
+  const allToks = new Set();
+  const pairs = [];   // [X, Y]: the initial of X with Y, for the page-address rule
   const gap = '(?:[\\W_]{1,3}[a-z]\\.?)?[\\W_]{0,3}';   // a space, a hyphen, an underscore, nothing ("jordansample"), or a middle initial
-  // The name as it is stored, and, for a name in two scripts ("Jordan Sample (李明)"), its Latin words alone: both are searched for.
-  for (const l of storedForms(name)) {
-    if (l.length >= 2) {
-      names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
-      names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
-      // A page address names the person when its path holds the surname with the first name or the first initial, in either order, joined by
-      // nothing or by - _ . /  ("jordan-sample", "jsample", "j-sample", "j.sample", "sample_jordan", "samplej"). The surname alone does not count.
-      const F = l[0], L = l.at(-1), f0 = P([...F][0]);
-      names.push(`(?<![a-z0-9])(?:${P(F)}|${f0})[-_./]?${P(L)}(?![a-z0-9])`);
-      names.push(`(?<![a-z0-9])${P(L)}[-_./]?(?:${P(F)}|${f0})(?![a-z0-9])`);
-    } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
+  for (const nm of spellings) {
+    const toks = nameTokens(nm);
+    toks.forEach((t) => allToks.add(t));
+    const fancy = /[^\x00-\x7f]/.test(String(nm));   // only a name with accents or another script gets the accent-tolerant patterns; an ASCII name is matched exactly as before
+    const P = (t, mode = 'lower') => (fancy ? namePattern(t, mode) : esc(mode === 'lower' ? t : mode === 'cap' ? t[0].toUpperCase() + t.slice(1) : t.toUpperCase()));
+    // The name as it is stored, and, for a name in two scripts ("Jordan Sample (李明)"), its Latin words alone: both are searched for.
+    for (const l of storedForms(nm)) {
+      if (l.length >= 2) {
+        names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
+        names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
+        // The pair of words for the page-address rule: the first word and the last word as typed, and `segmentHits` checks both orders. A doubtful
+        // spelling gets NO pair (no initial forms; the full-name patterns above are unchanged), because reading a title or a credential as a first name
+        // would remove a colleague's page ("Jordan Sample, CCO" is not "C. Sample").
+        //   no comma, or nothing left after it once known credentials are dropped ("Jordan Sample, PhD"): the written order;
+        //   one word before the comma and some after ("Sample, Jordan A."): the first word after it and the word before it, unless that word is a
+        //     title or credential word;
+        //   two or more words before the comma and a word after ("Jordan Sample, CCO", "Sample-Example, Jordan"): it can be read two ways, no pair.
+        const comma = String(nm).indexOf(',');
+        const left = comma >= 0 ? nameTokens(String(nm).slice(0, comma)) : [], right = comma >= 0 ? nameTokens(String(nm).slice(comma + 1)) : [];
+        if (!right.length) pairs.push([l[0], l.at(-1)]);
+        else if (left.length === 1 && !roleWords.has(right[0])) pairs.push([right[0], left[0]]);
+      } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
+    }
+    single.push(...toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`));
   }
-  const single = toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`);
-  const mk = (srcs, flags) => srcs.map((s) => new RegExp(s, flags));
+  const mk = (srcs, flags) => srcs.map((x) => new RegExp(x, flags));
   const sets = {
     contact: mk(contact, 'gi'),
     strong: [...mk(contact, 'gi'), ...mk(names, 'gi')],
     weak: [...mk(contact, 'gi'), ...mk(names, 'gi'), ...mk(single, 'g')],
   };
   const tests = Object.fromEntries(Object.entries(sets).map(([k, rs]) => [k, rs.map((r) => new RegExp(r.source, r.flags.replace('g', '')))]));
+
+  // A page address (an http:// or https:// token) names the person when one of its path segments spells the initial (or the first name) and the
+  // last word of the name, in either order: as separate tokens ("j-sample", "sample_j", "j.sample", "jordan-sample"), or, with no separator
+  // ("jsample", "samplej"), only when the segment sits directly under a people section ("/team/jsample") and is not a word of the institution's
+  // own name. Only inside a page address, never in free text, never in a name or alias. The pair is the first and the last word as typed, so a
+  // request typed surname-first ("Sample Jordan") relies on the natural spelling being on file too. Known limit: with a separator, an initial
+  // and a surname that spell two words ("a-sample") are removed too, and a people section not in the list below is not recognised.
+  const PEOPLE_SECTIONS = new Set(['team', 'teams', 'our-team', 'people', 'our-people', 'staff', 'leadership', 'leaders', 'executives', 'officers', 'directors', 'bios', 'bio', 'profile', 'profiles', 'authors', 'author', 'lenders', 'bankers', 'advisors', 'experts', 'employees']);
+  const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+  const TRAIL = /[.,;:!?)\]}'"]+$/;
+  const decode = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+  const stemOf = (seg) => foldText(decode(seg)).replace(/\.(?:html?|php|aspx?|jsp|shtml|xhtml|cfm|pdf)$/, '');
+  const segmentHits = (seg, parent = '') => {
+    const parts = stemOf(seg).split(/[-_.+~]+/).filter(Boolean);
+    const under = PEOPLE_SECTIONS.has(stemOf(parent));
+    return pairs.some(([X, Y]) => [[...X][0], X].some((i) => (parts.length === 1
+      ? !instToks.has(parts[0]) && (i === X || under) && (parts[0] === i + Y || parts[0] === Y + i)   // the first name with the surname: anywhere; the initial with it: only under a people section
+      : parts.some((t, k) => (t === i && parts[k + 1] === Y) || (t === Y && parts[k + 1] === i)))));
+  };
+  // The segments of a page address as [segment, parent segment]; the address, the query and the fragment are left as they are.
+  const segs = (u) => u.split('/').map((part, k) => { const mm = /^([^?#]*)(.*)$/.exec(part); return { k, seg: mm[1], rest: mm[2] }; });
+  const redactUrl = (raw) => {
+    const tail = TRAIL.exec(raw)?.[0] ?? '';
+    const u = tail ? raw.slice(0, -tail.length) : raw;
+    return segs(u).map(({ k, seg, rest }, i, all) => (k < 3 || !seg || !segmentHits(seg, all[i - 1]?.k >= 3 ? all[i - 1].seg : '') ? seg + rest : REDACTED + rest)).join('/') + tail;
+  };
+  const urlMentions = (text) => [...String(text).matchAll(URL_RE)].some((mm) => { const u = mm[0].replace(TRAIL, ''); const all = segs(u); return all.some(({ k, seg }, i) => k >= 3 && seg && segmentHits(seg, all[i - 1]?.k >= 3 ? all[i - 1].seg : '')); });
   const full = normName(name);
   return {
-    redact: (text, level) => sets[level].reduce((t, re) => t.replace(re, REDACTED), String(text)),
-    mentions: (text, level) => tests[level].some((re) => re.test(String(text))),
+    redact: (text, level) => {
+      let t = String(text);
+      if (level !== 'contact' && pairs.length) t = t.replace(URL_RE, redactUrl);
+      return sets[level].reduce((x, re) => x.replace(re, REDACTED), t);
+    },
+    mentions: (text, level) => tests[level].some((re) => re.test(String(text))) || (level !== 'contact' && pairs.length > 0 && urlMentions(text)),
     // A person record (a people list entry, a known-list row) is about them: their address, or their name (by level).
     isName(s, level) {
       if (level === 'contact' || !full) return false;
-      if (sameName(s, name)) return true;
+      if (spellings.some((n) => sameName(s, n))) return true;
       if (level !== 'weak') return false;
       const ts = nameTokens(s);
-      return ts.length > 0 && ts.every((t) => toks.includes(t) && !instToks.has(t));
+      return ts.length > 0 && ts.every((t) => allToks.has(t) && !instToks.has(t));
     },
     isEmail: (s) => !!lower(email) && lower(s) === lower(email),
   };
@@ -173,7 +219,24 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
 
   const instNames = [acct.name, ...(acct.aliases ?? []), acct.institutionKey].filter(Boolean);
   const instSet = new Set(instNames.map(norm));
-  const m = personMatcher(target, { institutionNames: instNames });
+  // Every spelling of the person that is already on file (the account's person, a known contact, the network, a people record) is searched for
+  // too, so a request typed "Jose Garcia" also finds "José García" in their own notes. Only a record `sameName` identifies as them counts.
+  // Another spelling counts only when every word of it is already a word of the typed name (after the guard's folding: accents, order and a
+  // comma do not matter). A second-script part, a middle name or any extra word makes it someone else ("Jordan Sample (王伟)" is not "Jordan Sample").
+  const sameWords = (n, t) => { const have = new Set(nameTokens(t)); const ws = nameTokens(n); return ws.length > 0 && ws.every((w) => have.has(w)); };
+  const alsoNames = (() => {
+    const out = new Set();
+    const take = (n) => { if (typeof n === 'string' && n.trim() && target.name && n.trim() !== target.name && sameName(n, target.name) && sameWords(n, target.name)) out.add(n.trim()); };
+    const safe = (f) => { try { return f(); } catch { return null; } };
+    const walk = (x, depth = 0) => { if (depth > 6 || !x || typeof x !== 'object') return; if (Array.isArray(x)) { x.forEach((e) => walk(e, depth + 1)); return; } take(x.name); (Array.isArray(x.aliases) ? x.aliases : []).forEach(take); Object.values(x).forEach((v) => walk(v, depth + 1)); };
+    for (const f of listFiles(join(dir, 'accounts'), '.json')) take(safe(() => readJson(join(dir, 'accounts', f), null))?.person?.name);
+    walk(safe(() => readJson(join(dir, 'contacts', 'known.json'), null)));
+    walk(safe(() => readJson(networkPath(dir), null))?.people);
+    for (const f of listFiles(join(dir, 'people'), '.json')) walk(safe(() => readJson(join(dir, 'people', f), null)));
+    return [...out];
+  })();
+  const roles = (() => { try { const c = routeRules().contacts; return roleWordsOf(c?.knowledge, c?.seats); } catch { return new Set(); } })();
+  const m = personMatcher(target, { institutionNames: instNames, alsoNames, roleWords: roles });
   const at = now.toISOString();
   const accounts = listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((a) => a && typeof a.id === 'string');
   const byId = new Map(accounts.map((a) => [a.id, a]));
@@ -364,7 +427,6 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const damaged = [];
   const skipped = [];
   const bookRemoved = {};
-  const roles = (() => { try { const c = routeRules().contacts; return roleWordsOf(c?.knowledge, c?.seats); } catch { return new Set(); } })();
   for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
     const aid = f.replace(/\.json$/, '');
     const p = join(dir, 'contactbook', f);

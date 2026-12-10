@@ -95,7 +95,7 @@ counting, the person it came from, and a status.
   pinned on a named person ("X said", "per X", "according to X"), where X is not a role: a subject made of title or seat words (the CCO, the
   committee, management, the special assets group) is a role, and "The CCO wants bids by Friday" is stored without the flag; (d) a quoted passage
   of `knowledge.quoteWordLimit` (6) words or more. The contact's own words belong in the source quote, which `knownFor` never returns.
-- **Every stored free-text field** (text, title, quote) is stored as `normaliseStored` makes it (NFKC, invisible characters removed), and every
+- **Every stored free-text and name field** (text, title, quote, `--by`, `proposedBy`) is stored as `normaliseStored` makes it (NFKC, invisible characters removed, every control character such as ESC, backspace, NUL or a C1 character turned into a space), and every
   detection (names, personal words, a deletion request) runs on a normalised and folded copy, so a zero-width character, a soft hyphen or
   mathematical letters cannot hide a name or a word.
 - **Ids:** an item's id comes from `nextId`, never reused, even after a deletion empties the book.
@@ -126,6 +126,10 @@ Only a confirmed, unexpired, open item of the current person, of a kind that is 
   forgotten person is no longer on file, so the names check cannot see them), found as `mentionsSuppressed` in `src/sweep.mjs` finds them (the
   suppression entries are hashes; every name the bank goes by and its key are tried), and counts it in `withheld`. It reads `accounts/` and `suppression.json`, so a later phase's load list must hold
   both. `test/contactbook-handoff.test.mjs` proves the projection holds nothing else.
+- **What `knownFor` withholds, exactly:** items stored with `--not-personal`; items whose text or title holds a name token of a person on file at the
+  bank (or of a suppressed person), written as a name; an honorific with a name; reported speech pinned on a named person; a quotation of six words or
+  more. **It does not recognise a stranger's name**: "Taylor Example on the board approves every sale." is returned. Nothing calls `knownFor` today,
+  and it must be looked at again before any model-facing step uses it.
 - `unknownKinds({ dir, id, today, rules })` lists the enabled kinds with nothing current and open: id and label.
 - `principalView({ dir, id, rules, today })` is the full reader for a principal's screen: everything, with state, split into the current
   person's and a former contact's, whether the person is suppressed, and which items a later step would not be handed. Not for a model.
@@ -134,12 +138,23 @@ Only a confirmed, unexpired, open item of the current person, of a kind that is 
 
 **What it is.** A reminder to the principal who is typing, in English only. A word list cannot recognise every way of writing something
 personal, so it is not a wall. The walls are elsewhere and are exact: contact details are refused by pattern; anything a list flags is stored only
-with a deliberate, recorded flag; nothing flagged and nothing that names a person is returned by `knownFor`; a deletion request removes whole
+with a deliberate, recorded flag; `knownFor` withholds what it can recognise as personal or as naming someone (below); a deletion request removes whole
 items; no model-facing action can load the book (`LOADS`, `src/uow.mjs`).
 
-**Refused, no override:** a contact detail found by pattern (an email address, also spelled out; a phone number, also in digit words or with any
-separator; a street address or a PO box; a long run of digits), and what is structurally invalid (a blocked source link, a quote with an address).
-The message says a business address or number belongs on the account, and that a loan, ticket or reference number does not belong in an item.
+**Refused, no override: contact details in item text, in two tiers.** Real-syntax addresses and phone-shaped numbers are refused; anything spelled out to
+get round that is a reminder only, stored under the flag with who and when.
+- *Refused, flag or no flag:* an email address in real syntax (after NFKC, and after `%40`, `&#64;`, `&#x40;` and `&commat;` are read as an at sign;
+  a domain with a dot may start with a letter or a digit ("jordan@53.com"), one with no dot must start with a letter, so "note@85" is not one; an
+  address in brackets such as "jordan@[192.0.2.1]", and "jordan @ samplebank.com" with spaces around the at sign and a real domain, are refused too); a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash
+  as a separator): 10 to 15 digits in a run that is one long group, starts with a plus, has a bracketed area code, or is at most five groups ending in a
+  group of four digits or more, or the seven-digit 3-4 form. "Branches 101 102 103 104 105 are closing" is not a phone number.
+- *Needs the flag, never refused:* "at ... dot ..." forms, digits written as words, ten to fifteen digits in groups of four or fewer that are not
+  phone-shaped ("555 867 53 09", "5 5 5 8 6 7 5 3 0 9"; a space, `_ · − ~ : | \ ・` and the usual marks all count as separators; the message says it looks
+  like a phone number written out; "Branches 101 102 103 104 105 are closing" is stored with the flag), a street address (a number, capitalised words and a capitalised
+  street word) and a PO box. "They own 3 strip centers on Main Street" stores freely; "the hotel at 450 Main Street" needs the flag. A property's
+  address is fine; where a person lives is not.
+- The strict check (`contactDetail`) stays for the name fields (`--by`) and the people directory. The message says a business address or number
+  belongs on the account, and that a loan, ticket or reference number does not belong in an item.
 
 **Stored only with `--not-personal`** (API `notPersonal: true`; recorded on the item as `notPersonal: { by, at, about }`): **every** word-list hit,
 a name on file written as a name, an honorific and a name, reported speech by a named person, and a quotation of six words or more. The message says
@@ -153,8 +168,9 @@ business. The flag is the principal's, not the model's, and it makes the item in
   recovering from, "a democrat", "voted for", ...), flagged only when a **personal cue** is in the same sentence or the one before it
   (`knowledge.personalCues`: he, she, him, his, her, hers, they, them, their, "contact", and the role nouns of the title vocabulary: CCO, CFO,
   president, officer, lender, head, ...), or the sentence opens with a bare verb with no subject (`knowledge.cueVerbs`: "Goes to temple").
-- `knowledge.ordinaryPhrases` ("surgery center", "credit union", "funeral home", "child care", "family office", "hospital loan", "Baptist
-  Health", "wheelchair ramps", "stroke of the pen", ...) are taken out of the text before any list is looked at, longest first.
+- `knowledge.ordinaryPhrases` (standing trade terms: "surgery center", "credit union", "funeral home", "child care", "family office", "hospital
+  loan", "senior living", ...) are taken out of the text before any list is looked at, longest first. A sentence that is only an example of
+  wording is not a trade term and does not go there.
 - Before the lists are matched the text is folded: accents and the letters of the guard's fold table are plain letters, Cyrillic and Greek
   look-alikes are Latin ("cáncer", "dıvorce", "ѡife", "ϲhemo"), marks inside words and spaces inside long words are allowed ("husb-and", "h u s b a n
   d").
@@ -249,6 +265,14 @@ those phases need, so the document does not change again for them.
 - A rule file that is not valid JSON stops every command at `loadRules()`; the message names the file.
 - Two writes at the same moment can lose one (`saveBook` is a plain write); two single-kind items observed on the same day are ordered by when
   they were recorded.
+- A deletion request looks for the first initial (or the first name) with the last word of the name only inside a page address (an http or https
+  address in a text or a field), on each path segment, never in free text. With a separator ("j-sample", "sample_j", "j.sample") it counts anywhere
+  in the address; with none ("jsample", "samplej") only when the segment sits directly under a people section (team, people, staff, leadership,
+  bios, profile, authors, lenders, ...; not "about", "board" or "management", which hold ordinary pages), so "/wealth/trust" stays when "Tim Rust" is forgotten and "/team/trust" does not.
+  Trailing marks (`. , ; : ! ? ) ] } ' "`) are not read as part of the address. The pair is the first and last word as typed. With a comma it depends: nothing after it once known credentials are dropped ("Jordan Sample, PhD") reads as written; one word before it and some after ("Sample, Jordan A.") is the first word after it with the word before it, unless that word is a title or credential; two or more words before it and a word after ("Jordan Sample, CCO", "Sample-Example, Jordan") can be read two ways, so that spelling gets no initial forms (the full name is still found, and so are its other spellings on file). The surname's initial with the first name ("s-jordan") is never read. A surname-first spelling with no comma ("Sample Jordan") is read as written, so it relies on the natural spelling being on file. A request typed with one spelling also finds the other spellings of the same person already on
+  file (account, contacts, network, people records) when every word of that spelling is already a word of the typed name (accents, order and a comma do
+  not matter; a second-script part, a middle name or any extra word makes it someone else); a middle name, "J. Sample" in free text and full-width text are not looked for.
+- Only double and typographic quotation marks are recognised as a quotation; a single-quoted quotation is not.
 - English only.
 
 ## Decisions for a principal and counsel

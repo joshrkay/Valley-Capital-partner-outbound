@@ -21,13 +21,14 @@ const phrase = (haystackNorm, needle) => { const n = norm(needle); return n.leng
 // there are two or more ("Jordan Sample (李明)" also stores "jordan sample"; a Latin part shared by two mixed-script names makes them match each
 // other, as the default branch already did with its lossy form). (3) A name is CHECKED in every order of each stored form (all orders up to four
 // words; above four, as written, reversed and each rotation), so "Garcia Lopez, Maria" is "Maria Garcia Lopez"; against a HASH entry also in the
-// old lossy form (below), so an entry stored before this change still matches. A plain entry (the name in clear) is matched exactly as if it were
-// a hash entry of its own stored forms, without the lossy form (which is what made "Léa Sample" equal "Léo Sample"): one rule for both kinds, so
-// they cannot disagree. (4) The first stored form of an ASCII name is byte for byte what the default branch stores.
+// old lossy form (below), so an entry stored before this change still matches. A plain entry (the name in clear) is matched by the new rule
+// exactly as if it were a hash entry of its own stored forms, without the lossy form: one rule for both kinds. (4) The first stored form of an ASCII name is byte for byte what the default branch stores.
+// The floor is the default branch's behaviour, in both directions: a plain entry also matches when the default branch's rule says so (its lossy
+// form of both names is equal), and every hash entry written here also carries the hash(es) the default branch would have written for the same
+// name, so its guard recognises it. That brings back its few false matches ("Zoë Sample" is "Zo Sample") on purpose.
 // Known limits, each pinned by a test (test/guard-names.test.mjs): a credential or a title after the name is part of the name ("Jordan Sample
 // MBA", "Jordan Sample, Chief Credit Officer"); a middle name added or dropped is a different name; a name written only in another script matches
-// only itself; and until this branch is merged the default branch's worker does not recognise an entry written by this code for an accented
-// name typed with its accents, or for a dotted "Ph.D.". Institutions keep `norm`.
+// only itself. Institutions keep `norm`.
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
 // Letters that fold to Latin letters without decomposing under NFD. Exported so that the redaction of a name in a text is built from the SAME
 // table the name's tokens are (src/forget.mjs), and the two cannot drift.
@@ -69,8 +70,11 @@ const instsOf = (institutions) => [...new Set(institutions.map(norm).filter(Bool
 const checkForms = (name) => [...new Set([...joined(storedForms(name)), ...(legacyTokens(name).length ? joined([legacyTokens(name)]) : [])])];
 export const nameHashes = (name) => checkForms(name).map((n) => H(`person|${n}`));
 export const personHashes = (name, institutions = []) => checkForms(name).flatMap((n) => instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)));
-export const nameHashesStored = (name) => storedForms(name).map((l) => H(`person|${l.join(' ')}`));
-export const personHashesStored = (name, institutions = []) => storedForms(name).flatMap((l) => instsOf(institutions).map((i) => H(`person-at|${l.join(' ')}|${i}`)));
+// What an entry is written as: the stored forms, then (when it differs) the old lossy form, which is exactly what the default branch's code writes
+// for the same name, so the default branch's guard (the hourly worker runs from it) recognises an entry written here.
+const writtenForms = (name) => { const f = storedForms(name).map((l) => l.join(' ')); const old = legacyTokens(name).join(' '); return old && !f.includes(old) ? [...f, old] : f; };
+export const nameHashesStored = (name) => writtenForms(name).map((f) => H(`person|${f}`));
+export const personHashesStored = (name, institutions = []) => writtenForms(name).flatMap((f) => instsOf(institutions).map((i) => H(`person-at|${f}|${i}`)));
 // A plain entry's stored forms, kept on the entry object (the list can be long and is read often).
 const PLAIN_FORMS = new WeakMap();
 const plainForms = (e) => { let c = PLAIN_FORMS.get(e); if (!c || c.v !== e.value) { c = { v: e.value, f: storedForms(e.value).map((l) => l.join(' ')) }; PLAIN_FORMS.set(e, c); } return c.f; };
@@ -86,13 +90,17 @@ export function sameName(a, b) {
 // A matcher for one typed name: its check forms are worked out once, and each entry is then one lookup. Returns (entry) => boolean.
 export function nameMatcher(name, institutions = []) {
   const forms = storedForms(name);
-  if (!forms.length) return () => false;
+  const old = legacyTokens(name);
+  if (!forms.length && !old.length) return () => false;
   const fresh = new Set(joined(forms));
-  const lossy = legacyTokens(name).length ? joined([legacyTokens(name)]) : [];
+  const lossy = old.length ? joined([old]) : [];
   const insts = instsOf(institutions);
   let hs = null;
   const hashSet = () => (hs ??= new Set([...fresh, ...lossy].flatMap((f) => [H(`person|${f}`), ...insts.map((i) => H(`person-at|${f}|${i}`))])));
-  return (e) => !!e && e.type === 'person' && ((!!e.value && plainForms(e).some((f) => fresh.has(f))) || (Array.isArray(e.hashes) && e.hashes.length > 0 && e.hashes.some((h) => hashSet().has(h))));
+  const typedNorm = old.length ? norm(name) : '';
+  // A plain entry matches by the new rule, or by the default branch's (the same words once everything outside a-z0-9 is a space): the floor is
+  // what the default branch already did, in both directions. That brings back the few false matches it has (two names that differ only in an accent).
+  return (e) => !!e && e.type === 'person' && ((!!e.value && (plainForms(e).some((f) => fresh.has(f)) || (!!typedNorm && norm(e.value) === typedNorm))) || (Array.isArray(e.hashes) && e.hashes.length > 0 && e.hashes.some((h) => hashSet().has(h))));
 }
 const hit = (e, hashes) => Array.isArray(e.hashes) && hashes.some((h) => e.hashes.includes(h));
 
@@ -373,20 +381,23 @@ const MULTI = Object.entries(LETTER_FOLD).filter(([, v]) => v.length > 1).map(([
 export function namePattern(token, mode = 'lower') {
   const chars = [...String(token)];
   let out = '';
+  const letter = (c, upper) => {
+    const alts = [...(VARIANTS[c.toLowerCase()] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
+    return alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+  };
   for (let i = 0; i < chars.length;) {
     const upper = mode === 'upper' || (mode === 'cap' && i === 0);
     const rest = chars.slice(i).join('');
     const multi = MULTI.find(([v]) => rest.startsWith(v));
     if (multi) {
       const [v, ch] = multi;
-      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)})`;
+      // The ligature, the two letters as written, or the two letters each with its accents ("Chloé" is c-h-l-o-é, not c-h-l-œ).
+      const byLetter = [...v].map((x, k) => letter(x, mode === 'upper' || (mode === 'cap' && i + k === 0))).join('');
+      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)}|${byLetter})`;
       i += v.length;
       continue;
     }
-    const c = chars[i];
-    const lc = c.toLowerCase();
-    const alts = [...(VARIANTS[lc] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
-    out += alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+    out += letter(chars[i], upper);
     i++;
   }
   return out;

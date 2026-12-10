@@ -537,14 +537,19 @@
         "bulimi*",
         "cancer-free",
         "in treatment",
-        "hospitali*",
         "surgical",
         "her knee",
         "his knee",
         "her back",
         "his back",
         "checked into",
-        "aa meeting*"
+        "aa meeting*",
+        "hospitalised",
+        "hospitalisation",
+        "hospitalization",
+        "suicide",
+        "psychiatrist",
+        "ptsd"
       ],
       "home": [
         "home address",
@@ -606,7 +611,11 @@
         "tithe",
         "tithing",
         "bible study",
-        "lent"
+        "for lent",
+        "during lent",
+        "observes lent",
+        "observing lent",
+        "islam"
       ],
       "politics": [
         "political party",
@@ -692,13 +701,10 @@
         "their partner"
       ],
       "age": [
-        "years old",
         "plans to retire",
         "retiring",
         "retirement party",
         "birthday",
-        "turns 6",
-        "turned 6",
         "born in 19*",
         "born in 20*"
       ],
@@ -757,7 +763,11 @@
         "er",
         "mri",
         "medication",
-        "meds"
+        "meds",
+        "therapist",
+        "alcohol",
+        "drinking",
+        "covid"
       ],
       "home": [
         "lives",
@@ -794,7 +804,25 @@
       ],
       "legal": [
         "garnished",
-        "arrest"
+        "arrest",
+        "prison",
+        "jail",
+        "incarcerated"
+      ],
+      "age": [
+        "turns #",
+        "turned #",
+        "turning #",
+        "aged #",
+        "# years old",
+        "#-year-old",
+        "# year old"
+      ],
+      "ethnicity": [
+        "black",
+        "hispanic",
+        "latino",
+        "asian"
       ]
     },
     "ordinaryPhrases": [
@@ -854,7 +882,12 @@
       "blind pool",
       "separation of duties",
       "committee voted",
-      "board voted"
+      "board voted",
+      "in the black",
+      "covid deferral",
+      "covid deferrals",
+      "covid modification",
+      "covid modifications"
     ]
   }
 }

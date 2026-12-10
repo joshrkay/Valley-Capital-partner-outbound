@@ -23,7 +23,7 @@ const fails = (dir, ...args) => { try { cli(dir, ...args); } catch (e) { return 
 
 // ---- A: the name field holds a name ---------------------------------------------------------------------------------------------------
 const NAMES = [
-  ['Jordan Sample', 'Jordan Sample'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample (she/her)', 'Jordan Sample'], ['Jordan "Jody" Sample', 'Jordan Sample'], ['Robin Example, cancer survivor', 'Robin Example'],
+  ['Jordan Sample', 'Jordan Sample'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample (she/her)', 'Jordan Sample'], ['Jordan "Jody" Sample', 'Jordan Sample'], ['Robin Example, cancer survivor', 'NAME'],
   ['Robin Example, Chief Credit Officer', 'Robin Example'], ['Casey Demo, MBA', 'Casey Demo'], ['Casey Demo, Jr.', 'Casey Demo Jr.'], ['Sample Smith, Jordan Q.', 'Jordan Q. Sample Smith'], ["Mary-Ann O'Demo", "Mary-Ann O'Demo"],
   ['J. Robin Example', 'J. Robin Example'], ['Jordan Sample [former intern]', 'DEPARTED'], ['Jordan Sample (retired)', 'DEPARTED'], ['Jordan Sample (deceased)', 'DEPARTED'], ['Jordan Sample, retired', 'DEPARTED'],
   ['Jordan Sample (in memoriam; late of Anytown)', 'DEPARTED'], ['X', 'NAME'], ['Jordan', 'NAME'], ['Chief Credit Officer', 'NAME'], ['Jordan Sample the Third Great Banker Of Anytown County', 'NAME'], ['Jordan Sample 3', 'NAME'], ['jordan@acmebank.test', 'NAME'],
@@ -40,7 +40,8 @@ test('the cleaned name is what is stored, shown, searched on LinkedIn and keyed;
   const dir = worldWith([F('A1', 'https://acmebank.test/a', 'Jordan Sample (she/her)', 'Chief Credit Officer'), F('A2', 'https://acmebank.test/b', 'Robin Example, cancer survivor', 'President'),
     F('A3', 'https://acmebank.test/c', 'Casey Demo (retired)', 'Chief Lending Officer'), F('A4', 'https://acmebank.test/d', 'Dana Demo, MBA', 'Treasurer'), F('A5', 'https://acmebank.test/e', 'Eli Demo (deceased)', 'Chief Financial Officer')]);
   const r = build(dir);
-  assert.deepEqual(r.doc.people.map((p) => p.name), ['Dana Demo', 'Jordan Sample', 'Robin Example']);
+  assert.deepEqual(r.doc.people.map((p) => p.name), ['Dana Demo', 'Jordan Sample'], 'Robin Example, cancer survivor is refused: the raw name fails the personal-life check');
+  assert.equal(r.summary.dropped.name, 1);
   assert.equal(r.summary.dropped.departed, 2);
   assert.doesNotMatch(JSON.stringify(r.doc), /she\/her|cancer|retired|deceased|MBA/);
   const t = seatTable({ dir, institutionKey: KEY, rules: R, today: '2026-12-09' });
@@ -85,7 +86,8 @@ test('the abbreviations and the bank\'s own words are reachable through the exte
 test('a title with a bracketed or unbalanced segment has it removed whole; a title the vocabulary refuses leaves the person unlisted and the build prints the page address (terminal only)', () => {
   assert.deepEqual(titleCheck('Chief Credit Officer (61)', R, OWN), { title: 'Chief Credit Officer' });
   assert.deepEqual(titleCheck('Chief Credit Officer (61', R, OWN), { title: 'Chief Credit Officer' });
-  assert.deepEqual(titleCheck('Chief Credit Officer [on leave', R, OWN).title ?? titleCheck('Chief Credit Officer [on leave', R, OWN).reason, 'Chief Credit Officer');
+  assert.equal(titleCheck('Chief Credit Officer [on leave', R, OWN).reason, 'departed', 'on leave is a departure word');
+  assert.deepEqual(titleCheck('Chief Credit Officer [acting', R, OWN), { title: 'Chief Credit Officer' });
   assert.equal(titleCheck('Chief Credit Officer (retired)', R, OWN).reason, 'departed');
   assert.equal(titleCheck('Chief Credit Officer (cancer survivor)', R, OWN).reason, 'personal');
   assert.equal(titleCheck('Chief Credit Officer (linkedin.com/in/x)', R, OWN).reason, 'personal');
@@ -166,7 +168,8 @@ test('a page address that spells the person another way ("j-sample", "sample_jor
 // ---- G: sign-in, members-only and attendee areas -----------------------------------------------------------------------------------------
 const SIGN_IN = loadPeopleRules();
 const BAD_AREAS = ['/myaccount/', '/client-portal/', '/member/', '/members/', '/members-only/', '/Citrix/', '/vpn/', '/olb/', '/ebanking/', '/extranet/', '/hr/', '/employee-directory', '/Authenticate', '/attendees', '/attendee-list', '/attendee-list.pdf', '/registrants/2026',
-  '/roster', '/participant-list', '/delegate-list.html', '/events/summit/attendees', '/online-banking/signon', '/board-portal/minutes', '/Login.aspx', '/user/sign_in', '/oauth/authorize', '/wp-login.php', '/e-banking/', '/registrant-list', '/attendee-directory'];
+  '/roster', '/participant-list', '/delegate-list.html', '/events/summit/attendees', '/online-banking/signon', '/board-portal/minutes', '/Login.aspx', '/user/sign_in', '/oauth/authorize', '/wp-login.php', '/e-banking/', '/registrant-list', '/attendee-directory',
+  '/member-directory', '/membership-directory', '/members-area/leadership', '/staff-directory', '/staff_list', '/private/', '/internal/', '/restricted/', '/password-protected/', '/delegates', '/conference/participants', '/participants', '/registration/list', '/subscriber-only/news', '/paywall/story', '/employee-zone', '/subscribers-portal'];
 const BAD_HOSTS = ['remote.acmebank.test', 'vpn.acmebank.test', 'sharepoint.acmebank.test', 'mail2.acmebank.test', 'webmail.acmebank.test', 'intranet.acmebank.test', 'employees.acmebank.test', 'extranet.acmebank.test', 'owa.acmebank.test'];
 const GOOD_ADDRESSES = ['https://acmebank.test/about/leadership', 'https://acmebank.test/about/our-staff', 'https://acmebank.test/news/staffing-update', 'https://acmebank.test/leadership/executive-team', 'https://acmebank.test/investor-relations/management',
   'https://acmebank.test/press-releases/acme-promotes-casey-demo', 'https://acmebank.test/community/membership-benefits', 'https://acmebank.test/about/members-of-the-board-of-directors', 'https://acmebank.test/who-we-are', 'https://acmebank.test/en/about/management.html',
@@ -174,7 +177,8 @@ const GOOD_ADDRESSES = ['https://acmebank.test/about/leadership', 'https://acmeb
   'https://acmebank.test/registration-statement', 'https://acmebank.test/rostering', 'https://acmebank.test/news/attending-the-summit', 'https://acmebank.test/about?section=leadership', 'https://acmebank.test/contact-us/meet-our-lenders',
   'https://www.fdic.gov/bank-examinations/x', 'https://www.federalreserve.gov/newsevents/pressreleases/enforcement20260101a.htm', 'https://www.occ.gov/news-issuances/news-releases/2026/nr-occ-2026-1.html', 'https://ir.acmebank.test/corporate-governance/management',
   'https://acmebank.test/commercial/lending-team', 'https://acmebank.test/sba-lending', 'https://acmebank.test/our-people/meet-the-team', 'https://acmebank.test/about/management-team?lang=es', 'https://acmebank.test/press/2026-05-01-annual-meeting', 'https://acmebank.test/locations/main-office',
-  'https://acmebank.test/about/careers', 'https://acmebank.test/authors/jordan', 'https://acmebank.test/securely-banking', 'https://acmebank.test/mailing-address', 'https://acmebank.test/portal-news'];
+  'https://acmebank.test/about/careers', 'https://acmebank.test/authors/jordan', 'https://acmebank.test/securely-banking', 'https://acmebank.test/mailing-address', 'https://acmebank.test/portal-news',
+  'https://acmebank.test/about/members-of-the-board-of-directors', 'https://acmebank.test/community/membership-benefits', 'https://acmebank.test/news/staff-promotions-announced', 'https://acmebank.test/about/our-members', 'https://acmebank.test/registration-statement', 'https://acmebank.test/about/internal-controls-report', 'https://acmebank.test/privacy-policy', 'https://acmebank.test/restrictions-on-ownership', 'https://acmebank.test/community/employee-giving', 'https://acmebank.test/about/delegated-authority'];
 test('members-only, sign-in and attendee areas are refused on whole segments, host labels and file-name stems; none of the ordinary addresses is', () => {
   const judge = (u) => addressProblem(u) || (signInProblem(u, SIGN_IN.signInWords, SIGN_IN.signInPrefixes) ? 'signin' : null);
   const bad = [...BAD_AREAS.flatMap((p) => ['https://acmebank.test', 'https://www.fdic.gov', 'https://www.federalreserve.gov'].map((h) => `${h}${p}`)), ...BAD_HOSTS.map((h) => `https://${h}/team`)];

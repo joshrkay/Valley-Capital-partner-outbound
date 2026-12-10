@@ -124,7 +124,7 @@ test('a record whose pages disagree says so and shows each title with its page d
   assert.deepEqual(h.badges.map((b) => b.label), ['Sourced', 'Roles disagree']);
   assert.equal(h.disagreeNote, 'Sources name different roles.');
   assert.deepEqual(h.titles, ['Chief Credit Officer (page dated 2026-10-01, acmebank.test)', 'Treasurer (page dated 2025-02-01, acmebank.test)']);
-  assert.equal(c.refusedLine, 'Refused at the last build (counts only): 2 press or event pages on hosts nobody listed; 1 sign-in or private pages.');
+  assert.equal(c.refusedLine, 'Refused at the last build (counts only): 2 press or event pages on hosts nobody listed; 1 sign-in, members-only or attendee pages.');
   assert.equal(peopleCard(seatTableFrom({ doc: { ...doc, refused: {} }, rules: R, today: TODAY })).refusedLine, '');
 });
 
@@ -248,4 +248,10 @@ test('the card is read-only and plain: no form, no button, no action, no script,
   const ops_ = src('lib/ops.mjs');
   assert.match(ops_, /pe\.peopleLoads\('show', key\)/, 'the card reads exactly the one-document show list');
   assert.doesNotMatch(ops_.slice(ops_.indexOf('export async function peopleDetail'), ops_.indexOf('// The county rows')), /unitOfWork|writeJson|\.put\(|\.post\(/, 'and writes nothing');
+});
+
+test('the card has plain words for every refusal code, and a raw code never reaches the page', async () => {
+  const { REFUSED_WORDS } = await import('../lib/people-view.mjs');
+  for (const c of ['name', 'mixedScript', 'ipHost', 'unchecked', 'address', 'noKey', 'signin', 'departed']) assert.ok(REFUSED_WORDS[c], c);
+  assert.ok(Object.values(REFUSED_WORDS).every((w) => !/^[a-z]+[A-Z]/.test(w)));
 });
