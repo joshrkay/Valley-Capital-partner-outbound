@@ -9,6 +9,7 @@ import { makeDir, put, account } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, covers } from '../src/uow.mjs';
 import { forgetPerson, forgetInFolder } from '../src/forget.mjs';
+import * as DealsModule from '../src/deals.mjs';
 import { createDeal, saveRun, readDeal, readRuns, writeDeal, moveDeal } from '../src/deals.mjs';
 
 const NOW = new Date('2026-12-10T12:00:00Z');
@@ -134,6 +135,20 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
   // A null that reaches the helper any other way (a variable, a spread, a wrong token) is refused by the helper itself: only moveDeal holds the token.
   const none = null;
   for (const opts of [{ stamp: none }, { ...{ stamp: none } }, { stamp: none, move: 'a stage move' }, { stamp: none, move: Symbol('a stage move') }]) assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, opts), /Only a stage move writes a deal without moving updatedAt/);
+  // The token that allows a "no stamp" write is not exported, by name or by value: nothing outside deals.mjs can hold it.
+  assert.ok(!Object.keys(DealsModule).some((k) => /STAGE_MOVE|TOKEN/i.test(k)), 'no export is the token, by name');
+  assert.ok(!Object.values(DealsModule).some((v) => typeof v === 'symbol'), 'no export holds a symbol, so none holds the token');
+  // A file outside deals.mjs and forget.mjs that has both a write call and a text naming the deals folder as a path piece ('/deals/', 'deals', "deals/") is
+  // flagged, even when the path is built in a variable first. (A path assembled from pieces at run time is not caught: the unit of work refuses it.)
+  const WRITE = /\b(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync|writeFile)\(/;
+  const DEALSPATH = /['"`]\/?deals\/?[^'"`]*['"`]/;
+  for (const f of [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'web/lib')), join(ROOT, 'cli.mjs')].filter((x) => /\.m?js$/.test(x))) {
+    const rel = f.slice(ROOT.length);
+    if (/^src\/(deals|forget|uow)\.mjs$/.test(rel)) continue;   // uow.mjs holds the load lists and writes a plan to a folder, whatever it names
+    const text = readFileSync(f, 'utf8').replace(/\/\/.*$/gm, '');
+    assert.ok(!(WRITE.test(text) && DEALSPATH.test(text)), `${rel} writes and names the deals folder`);
+  }
+  assert.ok(WRITE.test("writeJson(p, x)") && DEALSPATH.test("const p = join(dir, '/deals/', id);") && DEALSPATH.test("const p = 'deals/x.json';"), 'the check can see what it looks for');
   // The deals file has exactly two writes, and no other: the helper's own, and the saved run's file. Anything else that writes in it must go through the helper.
   const writes = [...deals.matchAll(/\b(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync)\(([^;\n]*)/g)].map((m) => m[0]);
   assert.equal(writes.length, 2, writes.join(' | '));

@@ -315,3 +315,36 @@ test('a bad board section: the grade still works, the board uses the defaults an
   await mv(w, w.full, 'screened', { loadGrade: bad }); await mv(w, w.full, 'researching', { loadGrade: bad });
   await assert.rejects(mv(w, w.full, 'underwritten', { loadGrade: bad }), /needs a saved run/);
 });
+
+test('a deal document that is empty, or whose own id is another deal\'s, is a "could not be read" row; its page cannot be opened; every action says one plain sentence that names no other deal', async () => {
+  const w = await world();
+  const key = (id) => `deals/${id}.json`;
+  const SENTENCE = "This deal's record could not be read. Nothing was changed.";
+  // An empty (null) document is on the board, under its file's id, and the other deal is still there.
+  const keep = w.fake.docs.get(key(w.thin)).body;
+  w.fake.docs.get(key(w.thin)).body = null;
+  const b = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+  assert.deepEqual(b.groups.unreadable.map((c) => c.id), [w.thin]);
+  assert.equal(b.groups.open.flatMap((g) => g.cards).length, 1);
+  assert.equal(b.total, 2);
+  w.fake.docs.get(key(w.thin)).body = keep;
+  // A mismatched id: the deal page refuses (the id check on the page), and each action shows the plain sentence, never the unit of work's text.
+  const mismatched = { ...body(w.fake, w.full), id: w.thin };
+  w.fake.docs.get(key(w.full)).body = mismatched;
+  await assert.rejects(ops.dealPage(w.client, w.full, { now: NOW, rest: w.rest }), /^Error: This deal could not be read\.$/);
+  const ctx = { denied: false, client: w.client, rest: w.rest, principal: PAT };
+  const seen = mismatched.updatedAt;
+  const before = JSON.stringify([...w.fake.docs.entries()].map(([p, d]) => [p, d.version]));
+  const forms = [
+    ['move', actions.move, { id: w.full, to: 'screened', expectFrom: 'found', seen }],
+    ['saveInputs', actions.saveInputs, { id: w.full, seen, city: 'Elsewhere' }],
+    ['saveRun', actions.saveRun, { id: w.full }],
+  ];
+  for (const [name, act, fields] of forms) {
+    const d = deps(ctx);
+    await assert.rejects(act(form(fields), d), /NEXT_REDIRECT/);
+    assert.deepEqual(d.seen.flash, [['error', SENTENCE]], name);
+    assert.ok(!d.seen.flash[0][1].includes(w.thin) && !/Unit of work|load list/.test(d.seen.flash[0][1]), name);
+  }
+  assert.equal(JSON.stringify([...w.fake.docs.entries()].map(([p, d]) => [p, d.version])), before, 'nothing was written');
+});

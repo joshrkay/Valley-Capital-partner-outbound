@@ -31,6 +31,15 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s) throw new Error(`${what} is required.`); return s; };
 
 export const readDeal = (dir, id) => readJson(dealPath(dir, id), null);
+// The deal a writer is about to change: the record in the file for `id`, refused (before anything is written, naming no other deal) when what is stored
+// there is not a record with that id. Only a deletion request writes a record back to a file whose id differs (src/forget.mjs).
+export const RECORD_UNREADABLE = "This deal's record could not be read. Nothing was changed.";
+function readOwnDeal(dir, id) {
+  const deal = readDeal(dir, id);
+  if (deal === null || deal === undefined) return null;
+  if (typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error(RECORD_UNREADABLE);
+  return deal;
+}
 export function listDeals(dir) {
   return listFiles(join(dir, 'deals'), '.json').map((f) => readJson(join(dir, 'deals', f), null)).filter((d) => d && ID_RE.test(d.id ?? '')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
 }
@@ -172,7 +181,7 @@ export function createDeal({ dir, by, now = new Date().toISOString(), patch = {}
   return { id, deal: writeDeal(dir, deal, { stamp: { at: now, by: who } }) };
 }
 export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() }) {
-  const deal = readDeal(dir, id);
+  const deal = readOwnDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
   // A form carries the deal's updatedAt as the page was drawn (patch.seen). If the stored deal has moved on, this save would undo someone else's, so it
   // is refused whole. A patch made without a form (no `seen` key) is the caller's own.
@@ -189,7 +198,7 @@ export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() 
 // the comparables are missing from the grade, said so in it.
 export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting(), loans = null, loadGrade = loadGradeInputs }) {
   const who = need(by, 'Who saved the run');
-  const deal = readDeal(dir, id);
+  const deal = readOwnDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
   const result = underwrite({ deal, rules, now: today(now) });
   if (result.ok === false) throw new Error(`Nothing to save: ${result.reason}.`);
@@ -364,7 +373,7 @@ export function summaryOf(deal, { rules = loadUnderwriting(), now, result = null
 // `gradeIncomplete`: the grade worked out in the same request is not graded (or could not be read).
 export function moveDeal({ dir, id, to, reason = null, expectFrom, seen, flags = [], by, now = new Date().toISOString(), checks = null, gradeIncomplete = false }) {
   const who = need(by, 'Who moved the deal');
-  const deal = readDeal(dir, id);
+  const deal = readOwnDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
   if (historyProblem(deal)) throw new Error(`${historyProblem(deal)} It cannot be moved, and nothing was changed.`);
   const stage = stageOfDeal(deal);

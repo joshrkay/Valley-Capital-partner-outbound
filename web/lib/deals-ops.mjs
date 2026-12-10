@@ -64,9 +64,9 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   const snap = await client.load(uow.LOADS.dealShow);   // the deals and the stored CMBS loans the comparables are built from
   const rules = uw.loadUnderwriting();
   const rows = Object.entries(snap.docs)
-    .filter(([p, d]) => /^deals\/deal-[0-9a-f]{10}\.json$/.test(p) && d && typeof d === 'object')
-    // A document that is not a deal record (a list), or whose id is not its file's name, is shown as a row that could not be read, under the file's own id.
-    .map(([p, d]) => { const fid = p.slice(6, -5); return !Array.isArray(d) && d.id === fid ? d : { id: fid, unreadable: true }; })
+    .filter(([p]) => /^deals\/deal-[0-9a-f]{10}\.json$/.test(p))
+    // A document that is not a deal record (empty, or a list), or whose id is not its file's name, is shown as a row that could not be read, under the file's own id.
+    .map(([p, d]) => { const fid = p.slice(6, -5); return d && typeof d === 'object' && !Array.isArray(d) && d.id === fid ? d : { id: fid, unreadable: true }; })
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
   const t = todayOf(now);
   const gi = gradeInputs(grade, loadGrade);

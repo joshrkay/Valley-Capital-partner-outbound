@@ -546,7 +546,7 @@ test('a saved run freezes the place and position grade with the rule file\'s has
 // ---- Fix round 1 ---------------------------------------------------------------------------------------------------------------------------------------------
 import { loadGradeInputs } from '../src/dealgrade.mjs';
 import { GRADE_UNAVAILABLE_MARKER } from '../src/deals.mjs';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { underwrite } from '../src/underwrite.mjs';
 import { tmpdir } from 'node:os';
 
@@ -804,4 +804,28 @@ test('a stored deal whose stage or history is damaged is never repaired: it cann
   assert.equal(historyProblem({ id: 'deal-0a1b2c3d4e' }), null);
   assert.equal(historyProblem([]), 'The stage history of this deal could not be read.', 'a document that is a list');
   assert.equal(historyProblem(null), 'The stage history of this deal could not be read.');
+});
+
+test('a stored deal whose own id is another deal\'s is refused by every writer before anything is written: the other deal\'s file is byte for byte unchanged', () => {
+  const SENTENCE = "This deal's record could not be read. Nothing was changed.";
+  const dir = makeDir();
+  const a = gradedDeal(dir);
+  const b = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail', name: 'Marigold Test Plaza' } } }).id;
+  const pa = dealPath(dir, a), pb = dealPath(dir, b);
+  writeFileSync(pa, JSON.stringify({ ...JSON.parse(readFileSync(pa, 'utf8')), id: b }));
+  const bytesA = readFileSync(pa, 'utf8'), bytesB = readFileSync(pb, 'utf8');
+  const files = () => readdirSync(join(dir, 'deals')).sort().join();
+  const before = files();
+  const tries = {
+    move: () => moveDeal({ dir, id: a, to: 'screened', expectFrom: 'found', seen: JSON.parse(bytesA).updatedAt, by: BY, now: NOW }),
+    saveInputs: () => saveInputs({ dir, id: a, patch: { property: { city: 'Elsewhere' } }, by: BY, now: '2026-12-11T00:00:00.000Z' }),
+    saveRun: () => saveRun({ dir, id: a, by: BY, now: NOW }),
+  };
+  for (const [name, fn] of Object.entries(tries)) {
+    assert.throws(fn, (e) => e.message === SENTENCE, name);
+    assert.equal(readFileSync(pb, 'utf8'), bytesB, `${name}: the other deal's file is unchanged`);
+    assert.equal(readFileSync(pa, 'utf8'), bytesA, `${name}: and so is this one`);
+    assert.equal(files(), before, `${name}: no file was added (no run file either)`);
+  }
+  assert.ok(!SENTENCE.includes(b));
 });
