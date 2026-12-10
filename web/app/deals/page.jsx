@@ -3,7 +3,7 @@
 // provisional. Nothing here contacts anyone or reaches a message, a draft, a brief or a model.
 import { requirePrincipal } from '../../lib/session.mjs';
 import { listData } from '../../lib/deals-pages.mjs';
-import { listRow, dollarsWhole, percent, dateWords, NA, NOT_WORKED_OUT } from '../../lib/deals-view.mjs';
+import { listRow, gradeCells, GRADE_WORDS, dollarsWhole, percent, dateWords, NA, NOT_WORKED_OUT } from '../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../ui.jsx';
 import { createDealAction, startDealAction } from './actions.js';
 
@@ -28,9 +28,9 @@ export default async function Deals() {
           {d.rows.length ? (
             <div className="card tablebox">
               <div className="scroll"><table className="plain">
-                <thead><tr><th>Deal</th><th>Type</th><th>Metro</th><th className="num">Unpaid balance</th><th className="num">Base value</th><th className="num">Loan to value</th><th className="num">Highest bids, lowest to highest (latest saved run)</th><th>Saved run</th></tr></thead>
+                <thead><tr><th>Deal</th><th>Type</th><th>Metro</th><th className="num">Unpaid balance</th><th className="num">Base value</th><th className="num">Loan to value</th><th className="num">Highest bids, lowest to highest (latest saved run)</th><th>Saved run</th><th>Grade: three parts, side by side</th></tr></thead>
                 <tbody>{d.rows.map((r) => {
-                  if (!r.ok) return <tr key={r.deal.id}><td colSpan={8}>{r.title} <span className="muted small">could not be read</span></td></tr>;
+                  if (!r.ok) return <tr key={r.deal.id}><td colSpan={9}>{r.title} <span className="muted small">could not be read</span></td></tr>;
                   const x = listRow(r.deal, r.summary, () => r.title);
                   const typeLabel = d.types.find((t) => t.key === x.type)?.label ?? NA;
                   return (
@@ -43,10 +43,20 @@ export default async function Deals() {
                       <td className="num">{percent(x.ltv, 1)}</td>
                       <td className="num">{x.notWorked ? <span className="muted">{NOT_WORKED_OUT}</span> : x.noBid ? <span className="muted">No bid meets the target</span> : x.bidLow === null ? NA : `${dollarsWhole(x.bidLow)} to ${dollarsWhole(x.bidHigh)}`}</td>
                       <td>{x.ranOn ? <>{dateWords(x.ranOn)} {x.notWorked ? <span className="muted small">{NOT_WORKED_OUT}</span> : <Chip kind={x.provisional ? 'new' : 'done'}>{x.provisional ? 'Provisional' : 'Final'}</Chip>}</> : <span className="muted">None saved</span>}</td>
+                      <td className="small">{(() => {
+                        const g = gradeCells(r.grade);
+                        return g ? (
+                          <>
+                            {g.parts.map((p) => <div key={p.key}>{p.title}: <b>{p.text}</b></div>)}
+                            <div className="muted">{g.overall}{g.provisional ? ' · provisional' : ''}</div>
+                          </>
+                        ) : NA;
+                      })()}</td>
                     </tr>
                   );
                 })}</tbody>
               </table></div>
+              <p className="small muted">{GRADE_WORDS} The three parts are always shown together; the overall figure only beside them. A part with data on less than all of its inputs says so.</p>
             </div>
           ) : <p className="muted">No deals yet. Start one below.</p>}
         </section>

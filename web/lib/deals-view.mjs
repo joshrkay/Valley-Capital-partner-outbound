@@ -72,3 +72,53 @@ export function listRow(deal, summary, titleOf) {
     bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null, notWorked: !!l && l.exitsWorked === 0, noBid: !!l && l.exitsWorked > 0 && (l.bidLow ?? null) === null, ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, runs: deal.runCount ?? 0,
   };
 }
+
+// ---- The grade (src/dealgrade.mjs) -------------------------------------------------------------------------------------------------------------------
+// Words only: strong, fair, weak. Never letters (a bank's priority is A or B, shown here in its own words). Nothing reads as advice.
+export const GRADE_WORDS = 'Grade under these assumptions. Not advice.';
+export const BAND_WORD = Object.freeze({ strong: 'Strong', fair: 'Fair', weak: 'Weak' });
+export const BAND_CHIP = Object.freeze({ strong: 'done', fair: 'new', weak: 'stop' });
+export const PART_TITLE = Object.freeze({ place: 'Place', position: 'Position', holder: 'Holder' });
+export const PART_ABOUT = Object.freeze({ place: 'the property and its market', position: 'the loan against the property', holder: 'the bank that holds it' });
+export const TIER_WORDS = Object.freeze({ A: 'Call first', B: 'Worth a look', none: 'Not ranked' });
+export const BASIS_WORDS = Object.freeze({ sourced: 'Sourced', estimate: 'Principal\'s estimate', imprecise: 'Imprecise', rule: 'Rule-file value awaiting confirmation' });
+export const NOT_ENOUGH = 'Not enough data';
+export const NOT_APPLICABLE = 'Not applicable';
+
+// "on 75% of inputs": always beside a band when the part had data on less than all of its inputs.
+export const coverageWords = (part) => (part && part.coveragePercent !== null && part.coveragePercent !== undefined && part.coveragePercent < 100 ? `on ${part.coveragePercent}% of inputs` : '');
+// A part in one line: "Strong 90.8, on 75% of inputs" / "Not enough data" / "Not applicable".
+export function partLine(part) {
+  if (!part) return NA;
+  if (part.status === 'not_applicable') return NOT_APPLICABLE;
+  if (part.status === 'not_enough_data') return NOT_ENOUGH;
+  return [`${BAND_WORD[part.band]} ${part.points.toFixed(1)}`, coverageWords(part)].filter(Boolean).join(', ');
+}
+// What a component's value looks like, in words and units.
+export function componentValue(c, d = {}) {
+  const v = c.value;
+  switch (c.id) {
+    case 'occupancy': case 'marketOccupancy': case 'ltv': case 'debtYield': case 'bidRoom': return percent(v, 1);
+    case 'dscr': case 'incomeSupport': return ratio(v);
+    case 'age': return `${v} years`;
+    case 'metro': return v === 1 ? 'In a target metro' : 'Not in a target metro';
+    case 'size': return `${count(v)} ${d.sizeUnit ?? ''}`.trim();
+    case 'lien': return d.liens?.[v] ?? String(v);
+    case 'status': return d.statuses?.[v] ?? String(v);
+    case 'buyBoxSize': return v === 1 ? 'Inside the buy box range' : 'Outside the buy box range';
+    case 'maturity': return v < 0 ? `Matured ${-v} months ago` : `${v} months to maturity`;
+    case 'distress': case 'timing': return `${v} points`;
+    case 'tier': return TIER_WORDS[v] ?? String(v);
+    default: return String(v);
+  }
+}
+// The list's three parts and the overall beside them, as text a cell shows.
+export function gradeCells(grade) {
+  if (!grade) return null;
+  const o = grade.overall;
+  return {
+    parts: ['place', 'position', 'holder'].map((p) => ({ key: p, title: PART_TITLE[p], text: partLine(grade.parts[p]), status: grade.parts[p].status, band: grade.parts[p].band ?? null })),
+    overall: o?.status === 'ok' ? `Overall ${BAND_WORD[o.band].toLowerCase()} ${o.points.toFixed(1)}${o.coveragePercent < 100 ? `, on ${o.coveragePercent}% of inputs` : ''}, beside the three parts` : 'Overall: not enough data',
+    provisional: !!grade.provisional,
+  };
+}

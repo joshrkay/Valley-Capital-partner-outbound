@@ -9,6 +9,7 @@ import { saveRunAction } from '../actions.js';
 import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
 import Outputs from './outputs.jsx';
+import Grade from './grade.jsx';
 
 const requirePrincipal = cache(signedIn);
 
@@ -41,6 +42,7 @@ export default async function Deal({ params, searchParams }) {
             <CompsPanel d={d} />
           </>
         )}
+        <Grade d={d} />
         <Outputs result={d.shown} sizeUnit={sizeUnit} />
         {!d.chosen ? (
           <section className="sec" aria-labelledby="h-save">

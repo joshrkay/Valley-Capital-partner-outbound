@@ -85,6 +85,9 @@ export default function InputsForm({ d }) {
       <Table title="The property"><NumberRows d={d} group="property" labelFor={{ 'property.size': type?.sizeLabel ?? 'Size (keys, units or square feet)' }} /></Table>
       <Table title="The loan"><NumberRows d={d} group="loan" /></Table>
       <label className="inline"><input type="checkbox" name="interestOnly" defaultChecked={!!d.deal.loan?.interestOnly} /> The loan is interest only (debt service is the interest alone)</label>
+      <label>Who holds the loan now (a bank's stored score is read only for a bank; a CMBS start is a trust)
+        <select name="holderKind" defaultValue={d.deal.loan?.holderKind ?? ''}><option value="">Not stated (taken from where the deal was started)</option>{Object.entries(d.holderKinds).map(([k, w]) => <option key={k} value={k}>{w}</option>)}</select>
+      </label>
       <Table title="Income and values"><NumberRows d={d} group="income" /></Table>
 
       <h2>Assumptions for this deal</h2>

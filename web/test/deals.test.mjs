@@ -51,7 +51,7 @@ test('creating a deal from the form: stored in a unit of work that loads only de
   const l = await ops.dealsList(client, { now: new Date('2026-12-10T12:00:00Z') });
   assert.equal(l.rows.length, 1);
   assert.equal(l.rows[0].title, 'Zephyr Test Hotel, Testville');
-  assert.ok(loadsOf(fake).slice(-1).every((or) => or === pathFilter(LOADS.deals)), 'the list loads deals/ and nothing else');
+  assert.ok(loadsOf(fake).slice(-1).every((or) => or === pathFilter(LOADS.dealShow)), 'the list loads deals/ and the stored CMBS loans (for the comparables), nothing else');
   assert.equal(l.metros.length, 6);
   // A refusal writes nothing and says why in plain words.
   await assert.rejects(ops.createDeal(client, { get: getter({ ...NEW, name: 'Hotel a@b.test' }), by: 'Pat Example' }), /cannot contain an @/);
