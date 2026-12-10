@@ -1,7 +1,10 @@
 // Counts-only next-county readiness assessment. A hand-file pilot or completed
 // four-week measurement is not a live-source authorization. Nothing writes, purchases or activates.
-import { coveragePilotReport,rolloutPilotEvidence,PILOT_REL } from './opportunities-pilot.mjs';
+import { coveragePilotReport,rolloutPilotEvidence,pilotIdentityReportPaths,PILOT_REL } from './opportunities-pilot.mjs';
 import { assessRolloutProof,readRolloutProofs,storeRolloutProof,storeRolloutDecision,proofDigest,normalizeRolloutProof,ROLLOUT_PROOF_REL } from './rollout-proof.mjs';
+import { join } from 'node:path';
+import { readJson,readJsonl,listFiles,exists } from './store.mjs';
+import { loadCollateralRubric } from './opportunities-collateral.mjs';
 import { loadRules } from './rules.mjs';
 import { placeDecision } from './place.mjs';
 import { MARICOPA_COUNTY,PINAL_COUNTY,MARICOPA_SNAPSHOT_REL,PINAL_SNAPSHOT_REL,readMaricopa,readPinal } from './origination-assessor.mjs';
@@ -84,19 +87,38 @@ export function summarizeCountyRollout({pilot,rules=loadRules(),snapshots={},ent
     combinedPublicCostUsd:pilot?.sources?.public?.costUsd??null,combinedResearchMinutes:pilot?.sources?.public?.researchMinutes??null,
     counties,activationAuthorized:false};
 }
+// First read only the base rollout evidence; when qualified observations exist,
+ // re-read the same base plus the exact review/source contexts required by the pilot.
+export function countyRolloutReportPaths({dir}){
+  return [...new Set([...COUNTY_ROLLOUT_LOADS,...pilotIdentityReportPaths({dir})])];
+}
+export function countyRolloutContextDigest({dir,pilot,rules=loadRules()}){
+  // Digest exact private corroboration, not just aggregate counts that might stay
+  // unchanged after a new review. No raw references or account facts leave this function.
+  const paths=pilotIdentityReportPaths({dir}).filter(p=>p!==PILOT_REL).sort();
+  const context=Object.fromEntries(paths.map(p=>{
+    const path=join(dir,p);
+    if(p==='accounts/')return [p,listFiles(path,'.json').map(f=>[f,readJson(join(path,f),null)])];
+    if(p==='KILL')return [p,exists(path)];
+    if(p.endsWith('.jsonl'))return [p,readJsonl(path)];
+    if(p.endsWith('.json'))return [p,readJson(path,null)];
+    throw new Error('Unsupported private rollout context path.');
+  }));
+  return proofDigest({pilot,config:rules.config,buybox:rules.buybox,rubric:loadCollateralRubric(),context});
+}
 export function countyRolloutReport({dir,rules=loadRules(),now=new Date().toISOString().slice(0,10)}){
-  const pilot=coveragePilotReport({dir,...(now?{now}:{})});
+  const pilot=coveragePilotReport({dir,config:rules.config,...(now?{now}:{})});
   const snapshots={};
   for(const [k,a] of Object.entries(ADAPTERS)){
     try {const assessor=a.readAssessor(dir);snapshots[k]={assessor,debt:a.readDebt(dir,{assessor})};}
     catch {snapshots[k]={unreadable:true};}
   }
   const entries=readRolloutProofs(dir).entries,comparisons={};
-  for(const fips of Object.keys(ADAPTERS))if(entries[fips])comparisons[fips]=rolloutPilotEvidence({dir,source:entries[fips].proof.source,now});
+  for(const fips of Object.keys(ADAPTERS))if(entries[fips])comparisons[fips]=rolloutPilotEvidence({dir,source:entries[fips].proof.source,now,config:rules.config});
   // A reviewed identity projection must explicitly mark property qualification as verified.
   const propertyGroups=(pilot.sources?.public?.groups??[]).filter(g=>g.kind==='property'&&g.stratum==='R');
   const identityCurrent=new Set(Object.keys(ADAPTERS).filter(fips=>{const groups=propertyGroups.filter(g=>g.county===fips);return groups.length>0&&groups.every(g=>g.metrics?.qualifiedOpportunity?.identityVerified===true);}));
-  return summarizeCountyRollout({pilot,rules,snapshots,entries,comparisons,now,identityCurrent,contextDigest:proofDigest({pilot,rules:rules.config})});
+  return summarizeCountyRollout({pilot,rules,snapshots,entries,comparisons,now,identityCurrent,contextDigest:countyRolloutContextDigest({dir,pilot,rules})});
 }
 
 export function recordRolloutProof({dir,input,by,now=new Date().toISOString().slice(0,10)}){

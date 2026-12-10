@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { readJson,writeJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
 import { loadCollateralRubric,rubricApproval } from './opportunities-collateral.mjs';
+import { readRecordedQualification } from './opportunities-recorded-qualification.mjs';
+import { recordedQualificationLoads } from './uow.mjs';
 import { REVIEW_ID, qualificationValidityThrough } from './opportunities-qualification.mjs';
 import { IDENTITY_REL,IDENTITY_LOADS,propertyIdentityOf,verifyPropertyLoanIdentity,loanAliasConflict } from './origination-identity.mjs';
 
@@ -168,7 +170,7 @@ function normalWeek(input,manifest,{now,by}) {
 // directory. For a public-source positive qualification field, verify the actual same-day accepted
 // review instead of trusting a newly asserted boolean. We do not reinterpret historic pilot evidence
 // as a current recommendation: the principal qualification route must still be re-evaluated separately.
-function acceptedReview({dir,w,o,checkDay=w.observedOn,requireCurrent=false}){
+function acceptedReview({dir,w,o,checkDay=w.observedOn,requireCurrent=false,config=loadRules().config,rubric=loadCollateralRubric()}){
  const expected='deal-'+createHash('sha256').update(o.qualifiedLoanRef).digest('hex').slice(0,10);
  if(!REVIEW_ID.test(o.qualificationRef)||o.qualificationRef!==expected)return false;
  const history=readJson(join(dir,'opportunities','reviews',o.qualificationRef+'.json'),null);
@@ -182,6 +184,16 @@ function acceptedReview({dir,w,o,checkDay=w.observedOn,requireCurrent=false}){
  // A recorded-loan review binds the exact existing identity proof explicitly; CMBS legacy
  // accepted reviews are tied to their canonical loan ID and the separately reviewed crosswalk.
  if(o.identityBasisFingerprint&&latest.identityBasisFingerprint&&latest.identityBasisFingerprint!==o.identityBasisFingerprint)return false;
+ // Bank reviews depend on specific current authoritative facts, exact A identity,
+ // existing matched account and guard state, not the historical qualified flag.
+ if(o.qualifiedLoanRef.startsWith('recorder:')){
+  if(history.type!=='bank-loan'||!/^[a-f0-9]{64}$/.test(latest.identityBasisFingerprint??''))return false;
+  try{
+   const result=readRecordedQualification({dir,id:o.qualificationRef,rules:{...loadRules(),config},rubric,now:new Date(checkDay+'T23:59:59Z')});
+   return result.type==='bank-loan'&&result.loanId===o.qualifiedLoanRef&&result.latestReview?.at===latest.at&&
+    result.decision.status==='qualified'&&result.decision.basis===latest.basis&&result.decision.identityBasisFingerprint===latest.identityBasisFingerprint;
+  }catch{return false;}
+ }
  return true;
 }
 function verifiedPropertyObservation({dir,m,o,w,now,config,rubric}){
@@ -190,7 +202,7 @@ function verifiedPropertyObservation({dir,m,o,w,now,config,rubric}){
   if(!p||!approval.approved||approval.approvedOn>w.observedOn||o.qualificationRubricVersion!==approval.version)return false;
   const ver=verifyPropertyLoanIdentity({dir,loanRef:o.qualifiedLoanRef,propertyRef:p.propertyRef,countyFips:p.countyFips,
    sector:m.sector,basisFingerprint:o.identityBasisFingerprint,now,config});
-  return ver.verified&&acceptedReview({dir,w,o,checkDay:now,requireCurrent:true});
+  return ver.verified&&acceptedReview({dir,w,o,checkDay:now,requireCurrent:true,config,rubric});
  }catch{return false;}
 }
 function verifyQualificationObservations({dir,w,rubric,manifest,config}){
@@ -206,7 +218,7 @@ function verifyQualificationObservations({dir,w,rubric,manifest,config}){
     reject('The property-to-loan link or same-day accepted bounded review does not match the frozen property identity.');
   }else if(loanAliasConflict({dir,loanRef:o.qualifiedLoanRef,now:w.observedOn}))
    reject('An unresolved duplicate loan alias cannot count as a distinct qualified loan.');
-  else if(w.kind==='public'&&!acceptedReview({dir,w,o}))
+  else if(w.kind==='public'&&!acceptedReview({dir,w,o,config,rubric}))
    reject('The public-source qualification observation is not supported by a same-day accepted engine review.');
   // Vendor-only loan observations retain separately principal-attested sample semantics;
   // any positive property observation has the stronger exact engine-review and identity gate.
@@ -296,14 +308,17 @@ function compareSource(manifest,baseline,trial,trialWeeks){
 export function pilotIdentityReportPaths({dir}){
  const state=checkedState(dir);
  const members=new Map((state?.manifest?.members??[]).map(m=>[m.id,m]));
- const refs=new Set();
+ const refs=new Set(),bankPaths=new Set();
  let hasLoanPositive=false;
  for(const w of state?.weeks??[])for(const o of w.outcomes){
   if(o.field!=='qualifiedOpportunity'||o.status!=='valid')continue;
-  if(members.get(o.id)?.kind==='property'&&REVIEW_ID.test(o.qualificationRef))refs.add('opportunities/reviews/'+o.qualificationRef+'.json');
+  if(members.get(o.id)?.kind==='property'&&REVIEW_ID.test(o.qualificationRef)){
+   refs.add('opportunities/reviews/'+o.qualificationRef+'.json');
+   if(o.qualifiedLoanRef.startsWith('recorder:'))for(const path of recordedQualificationLoads(o.qualificationRef))bankPaths.add(path);
+  }
   if(members.get(o.id)?.kind==='loan')hasLoanPositive=true;
  }
- return refs.size?[PILOT_REL,...IDENTITY_LOADS,...sortedPaths(refs)]:hasLoanPositive?[PILOT_REL,IDENTITY_REL]:[PILOT_REL];
+ return refs.size?[...new Set([PILOT_REL,...IDENTITY_LOADS,...sortedPaths(refs),...sortedPaths(bankPaths)])]:hasLoanPositive?[PILOT_REL,IDENTITY_REL]:[PILOT_REL];
 }
 const sortedPaths=refs=>[...refs].sort();
 export function coveragePilotReport({dir,now=new Date().toISOString().slice(0,10),config=loadRules().config,rubric=loadCollateralRubric()}) {
@@ -350,7 +365,7 @@ export function coveragePilotReport({dir,now=new Date().toISOString().slice(0,10
 // Separate private-to-aggregate proof seam for county rollout. Unlike the optional descriptive
 // comparison, this requires explicit dated verification of each gate field in all four available
 // weekly observations. Missing/conflicted/stale/unavailable is not a measured baseline negative.
-export function rolloutPilotEvidence({dir,source,now=new Date().toISOString().slice(0,10)}){
+export function rolloutPilotEvidence({dir,source,now=new Date().toISOString().slice(0,10),config=loadRules().config,rubric=loadCollateralRubric()}){
  const state=checkedState(dir);
  if(!state||!idOk(source)||source==='public'||!date(now))return {complete:false,reason:'comparison-not-available'};
  const {manifest}=state,baseline=state.weeks.filter(w=>w.source==='public'&&w.observedOn<=now),trial=state.weeks.filter(w=>w.source===source&&w.kind==='vendor'&&w.observedOn<=now);
@@ -358,13 +373,24 @@ export function rolloutPilotEvidence({dir,source,now=new Date().toISOString().sl
  if(manifest.frame!=='authorized'||manifest.recorder!=='authorized'||now<manifest.end||!four(baseline)||!four(trial))return {complete:false,reason:'four-week-comparison-not-complete'};
  if(now>day(manifest.end,90))return {complete:false,reason:'four-week-comparison-expired'};
  if(!manifest.budget||manifest.budget.approvedOn>manifest.start)return {complete:false,reason:'marginal-ceiling-not-preapproved'};
- const proofDigest=hash({manifestHash:state.manifestHash,baseline,trial});
+ const cohort=new Map(manifest.members.map(m=>[m.id,m]));
+ const project=(w,latest)=>({...w,outcomes:w.outcomes.map(o=>{
+  if(o.field!=='qualifiedOpportunity'||o.status!=='valid')return o;
+  const m=cohort.get(o.id);
+  const invalid=m.kind==='loan'?loanAliasConflict({dir,loanRef:o.qualifiedLoanRef,now}):
+    latest&&!verifiedPropertyObservation({dir,m,o,w,now,config,rubric});
+  return invalid?{...o,status:'unavailable'}:o;
+ })});
+ const currentBaseline=baseline.map((w,i)=>project(w,i===baseline.length-1)),currentTrial=trial.map((w,i)=>project(w,i===trial.length-1));
+ // Bind the immutable four-week proof and its current qualifying projection:
+ // duplicate aliases and withdrawn property links invalidate a prior cost allocation.
+ const proofDigest=hash({manifestHash:state.manifestHash,baseline,trial,currentBaseline,currentTrial});
  const counties=[...new Set(manifest.members.map(m=>m.county))].sort();
  const group=new Map(counties.map(c=>[c,manifest.members.filter(m=>m.county===c)]));
- const latestPublic=observations(baseline.at(-1)),latestTrial=observations(trial.at(-1));
+ const latestPublic=observations(currentBaseline.at(-1)),latestTrial=observations(currentTrial.at(-1));
  const known=v=>v&&['valid','unknown'].includes(v.status)&&text(v.verifiedBy,120)&&text(v.evidence)&&date(v.asOf);
  const fields=m=>m.kind==='property'?['parcelRecord','debtRecord','currentRoute','qualifiedOpportunity']:['currentHolder','verifiedServicer','qualifiedOpportunity'];
- const allWeeks=[...baseline,...trial].map(w=>({w,observations:observations(w)}));
+ const allWeeks=[...currentBaseline,...currentTrial].map(w=>({w,observations:observations(w)}));
  const byCounty=Object.fromEntries([...group].map(([county,members])=>{
   const counts={R:{property:0,loan:0},E:{property:0,loan:0}};
   for(const m of members)counts[m.stratum][m.kind]++;
