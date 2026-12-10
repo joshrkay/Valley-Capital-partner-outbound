@@ -67,7 +67,7 @@ const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-00
 const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
   ['callPrep', 'acme-bank'], ['callNotes', 'acme-bank'], ['callExtract', 'acme-bank'], ['callConfirm', 'acme-bank'], ['person', 'acme-bank'], ['write', 'acme-bank'], ['show', 'acme-bank'], ['acme-bank', 'fdic:99999'],
   ['build', 'fdic:99999', ['acme-bank']], ['build', 'fdic:99999'], ['show', 'fdic:99999'], [['19740'], 'my-search'], [[], 'my-search'], ['fdic:99999'],
-  [{ county: '08031', street: '4417 E Quillon Way', parcel: '9000000000001' }], [{ parcel: '9000000000001', read: () => ({ map: { '9000000000001': '31' } }) }]];
+  [{ county: '08031', street: '4417 E Quillon Way', parcel: '9000000000001' }], [{ county: '48453', metro: '12420', street: '4417 E Quillon Way', zip: '78701' }], [{ parcel: '9000000000001', read: () => ({ map: { '9000000000001': '31' } }) }]];
 // Every *Loads function in `table` ({ name: fn }), with the union of the lists it returned for the arguments that worked, or null when none worked.
 export function runLoads(table) {
   const out = {};
@@ -250,12 +250,12 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/streets.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/austin.mjs', 'src/place.mjs', 'src/streets.mjs'];   // src/place.mjs: the pure helpers Denver and Austin share (never src/sources/place.mjs). src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
-  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs',   // the web side
+  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs', 'web/lib/deals-austin.mjs',   // the web side
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
-  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx', 'web/app/deals/[id]/denver-panel.jsx',
+  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx', 'web/app/deals/[id]/denver-panel.jsx', 'web/app/deals/[id]/austin-panel.jsx',
 ]);
 const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
 const NODE_OK = new Set(['node:fs', 'node:path', 'node:crypto', 'node:url']);   // the built-ins the deal-side files use today
@@ -280,7 +280,7 @@ export function stripComments(text, blank = false) {
   }
   return out;
 }
-const ENGINE_OK = new Set(['src/area.mjs', 'src/denver.mjs', 'src/streets.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+const ENGINE_OK = new Set(['src/area.mjs', 'src/denver.mjs', 'src/austin.mjs', 'src/place.mjs', 'src/streets.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,

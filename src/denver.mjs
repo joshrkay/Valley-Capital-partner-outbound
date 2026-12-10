@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from './paths.mjs';
 import { parseStreet, shardOf, compareParsed } from './streets.mjs';
+import { UNREADABLE, NOT_ON_LIST, looksPersonal, shardName, text, closedFrom, num, ymd, validYmd, ymdOf, yearsBack, addrNumber, zip5, placeDecision, docHead, sealBytes, dropShareProblem } from './place.mjs';
 
-export const UNREADABLE = 'unreadable';
+// The helpers Denver shares with other places live in src/place.mjs; these names stay exported from here.
+export { UNREADABLE, NOT_ON_LIST, looksPersonal, shardName };
 export const NEVER_PATTERN = /OWNER|CONTRACTOR|APPLICANT|MAIL|PHONE|EMAIL|BID_AUTH|CONTACT|LEGAL_DESC|LOCATION/i;
 export const ALLOWED_PARAM_KEYS = Object.freeze(['where', 'outFields', 'returnGeometry', 'orderByFields', 'resultRecordCount', 'returnCountOnly', 'f']);
 export const DENVER_COUNTY = '08031';
@@ -17,12 +19,7 @@ export const DENVER_COUNTY = '08031';
 // Whether the network pull and the spike may run: config.json place.denver, `enabled` true AND a `decided` text of the form the county sources use ("A principal's
 // decision of <date>: ..."). Anything else (no entry, false, true without the text) refuses before any request. The file import does not ask.
 export const NOT_DECIDED = 'A principal has not recorded a decision on Denver\'s terms, so nothing was requested.';
-export function denverDecision(config) {
-  const c = config?.place?.denver;
-  const m = typeof c?.decided === 'string' ? /^A principal's decision of (\d{4}-\d{2}-\d{2}): (\S.*)$/s.exec(c.decided.trim()) : null;
-  const decided = !!m && validYmd(m[1]);   // a real calendar date, then some text
-  return c?.enabled === true && decided ? { allowed: true, reason: null } : { allowed: false, reason: NOT_DECIDED };
-}
+export const denverDecision = (config) => placeDecision(config, 'denver', NOT_DECIDED);
 
 // ---- The rule file --------------------------------------------------------------------------------------------------------------------------------------
 export function loadDenverRules(root = REPO) {
@@ -111,23 +108,8 @@ export function requestProblems(rules, req) {
 }
 
 // ---- Strict parsers ---------------------------------------------------------------------------------------------------------------------------------------
-// Text that looks like an email address or a phone number is never stored.
-export const looksPersonal = (s) => /@/.test(s) || /\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}/.test(s) || /\d{10,}/.test(s.replace(/[-. ()]/g, ''));
-const text = (v, re, { upper = false } = {}) => {
-  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
-  if (typeof v !== 'string') return UNREADABLE;
-  const t = (upper ? v.trim().toUpperCase() : v.trim()).replace(/\s+/g, ' ');
-  return re.test(t) && !looksPersonal(t) ? t : UNREADABLE;
-};
-// The marker for a value that is not on its closed list. Text from the service is never stored unless it equals an entry of a list in denver.json; anything else is this
-// fixed marker (shown on the page in these words and counted per field in the state).
-export const NOT_ON_LIST = 'not on the list';
-const closedFrom = (v, list) => {
-  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
-  if (typeof v !== 'string') return UNREADABLE;
-  const t = v.trim().replace(/\s+/g, ' ').toUpperCase();
-  return (list ?? []).find((x) => x.toUpperCase() === t) ?? NOT_ON_LIST;
-};
+// The strict readers (text, closedFrom, num, the dates, addrNumber, zip5) are in src/place.mjs.
+// Text from the service is never stored unless it equals an entry of a list in denver.json; anything else is NOT_ON_LIST (shown on the page in the app's words and counted per field).
 let defaultLists = null;
 const listsOf = (lists) => lists ?? (defaultLists ??= loadDenverRules().lists);
 // A class code and a zoning code are checked by SHAPE: a class code must hold a digit; a zoning code must hold a digit or a hyphen and no run of more than four letters, or be
@@ -136,15 +118,6 @@ const shaped = (v, ok) => (typeof v === 'string' && v !== UNREADABLE && !ok(v) ?
 const classCodeOk = (v) => /\d/.test(v);
 const zoneOk = (zoneWords) => (v) => (zoneWords ?? []).includes(v) || (/[-\d]/.test(v) && !/[A-Z]{5,}/.test(v));
 const PERMIT_NO = /^(?=.*\d)[A-Za-z0-9-]{1,24}$/;
-const num = (v, { min = 0, max = 1e11, int = false, zeroIsNone = false } = {}) => {
-  if (v === null || v === undefined || v === '') return null;
-  if (typeof v !== 'number' || !Number.isFinite(v)) return UNREADABLE;
-  if (zeroIsNone && v === 0) return null;
-  if (v < min || v > max || (int && !Number.isInteger(v))) return UNREADABLE;
-  return Math.round(v * 100) / 100;
-};
-const ymd = (y, m, d) => `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-const validYmd = (s) => { const d = new Date(`${s}T00:00:00Z`); return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s; };
 // A date field: epoch milliseconds (how an ArcGIS date field arrives; Unconfirmed) or a YYYY-MM-DD text; years 1900 to 2100; else unreadable. UTC.
 export function readDate(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -168,8 +141,6 @@ export function readCoDate(v) {
 export const PARCEL_COLS = Object.freeze(['s', 'n', 'ns', 'pre', 'name', 'type', 'post', 'utype', 'unit', 'zip', 'class', 'dclass', 'zone', 'land', 'imp', 'total', 'asLocal', 'asSch', 'landArea', 'resYear', 'resArea', 'comYear', 'comGross', 'comNet', 'struct', 'units', 'saleDate', 'salePrice']);
 export const PERMIT_COLS = Object.freeze(['no', 'issued', 'class', 'units', 'valuation', 'final', 'cancel', 'co']);
 const DIR = /^(N|S|E|W|NE|NW|SE|SW)$/;
-const addrNumber = (v) => { if (v === null || v === undefined || v === '') return null; const s = typeof v === 'number' ? String(v) : v; return typeof s === 'string' && /^\d{1,6}$/.test(s.trim()) ? Number(s.trim()) : UNREADABLE; };
-const zip5 = (v) => { if (v === null || v === undefined || v === '') return null; const s = typeof v === 'number' ? String(v).padStart(5, '0') : v; return typeof s === 'string' && /^\d{5}(?:-?\d{4})?$/.test(s.trim()) ? s.trim().slice(0, 5) : UNREADABLE; };
 // A parcel's attributes to one compact row (an array aligned with PARCEL_COLS), or a refusal of the row: the schedule number must be 13 digits.
 export function parseParcel(a, lists = null) {
   const L = listsOf(lists);
@@ -247,7 +218,6 @@ export function readPage(json, layerRules) {
 // ===== Part 2: what is stored, and the local match ==========================================================================================================
 export const PREFIX = 'place/denver';
 export const STATE_PATH = `${PREFIX}/state.json`;
-export const shardName = (n) => String(n).padStart(2, '0');
 export const parcelShardPath = (shard) => `${PREFIX}/parcels/${shard}.json`;
 export const indexShardPath = (shard) => `${PREFIX}/index/${shard}.json`;
 // The keys a stored document may hold (a test checks every key of every document against these).
@@ -256,13 +226,11 @@ export const DOC_KEYS = Object.freeze({
   index: ['schema', 'kind', 'pullId', 'pulledOn', 'map'],
   state: ['schema', 'kind', 'pullId', 'pulledOn', 'complete', 'layers', 'counts', 'bytes', 'documents'],
 });
-const ymdOf = (x) => (x instanceof Date ? x.toISOString() : String(x)).slice(0, 10);
 const col = (name) => PARCEL_COLS.indexOf(name);
 // The street text a parcel row gives, parsed with the same normaliser a deal's typed street goes through.
 const rowStreet = (row) => parseStreet([`${row[col('n')] ?? ''}${row[col('ns')] ?? ''}`, row[col('pre')], row[col('name')], row[col('type')], row[col('post')]].filter((x) => x !== null && x !== UNREADABLE && x !== '').join(' '));
 const permitStreet = (a) => parseStreet([a.n, a.dir, a.name, a.type].filter((x) => x !== null && x !== UNREADABLE && x !== undefined).join(' '));
 const keepClass = (rules, cls) => typeof cls === 'string' && cls !== UNREADABLE && (rules.layers.parcels.keepClasses.includes(cls) || rules.layers.parcels.keepClassPrefixes.some((p) => cls.startsWith(p)));
-const yearsBack = (now, years) => { const d = new Date(`${ymdOf(now)}T00:00:00Z`); d.setUTCFullYear(d.getUTCFullYear() - years); return d.toISOString().slice(0, 10); };
 const editedOn = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 10) : null);
 
 // buildDocuments({ parcels, permits, rules, pullId, now, edited, previous }) -> { ok: true, docs, counts, bytes } or { ok: false, problems, counts } with nothing to store.
@@ -315,12 +283,12 @@ export function buildDocuments({ parcels, permits, rules, pullId, now, edited = 
   }
   // A parse reason (an unreadable number or date) that takes more than maxDropShare percent of the permits read means the layer's shape is not what was expected: refused.
   for (const reason of ['number', 'date']) {
-    const share = counts.permitsRead ? counts.permitsDropped[reason] / counts.permitsRead * 100 : 0;
-    if (share > rules.maxDropShare) return { ok: false, problems: [`${counts.permitsDropped[reason]} of ${counts.permitsRead} permits (${Math.round(share * 10) / 10} percent) were dropped for an unreadable ${reason}, over the limit of ${rules.maxDropShare} percent`], counts };
+    const problem = dropShareProblem({ dropped: counts.permitsDropped[reason], read: counts.permitsRead, noun: 'permits', reason, max: rules.maxDropShare });
+    if (problem) return { ok: false, problems: [problem], counts };
   }
   if (previous?.counts?.parcelsKept > 0 && counts.parcelsKept < previous.counts.parcelsKept * (1 - rules.maxRowDropPercent / 100)) return { ok: false, problems: [`the parcel table shrank from ${previous.counts.parcelsKept} to ${counts.parcelsKept}`], counts };
   if (!counts.parcelsKept) return { ok: false, problems: ['no parcel was kept'], counts };
-  const head = { schema: 1, pullId, pulledOn: ymdOf(now) };
+  const head = docHead({ pullId, now });
   const docs = {};
   const pShards = new Map(), iShards = new Map();
   for (let i = 0; i < rules.shards; i += 1) { pShards.set(shardName(i), []); iShards.set(shardName(i), {}); }
@@ -330,11 +298,9 @@ export function buildDocuments({ parcels, permits, rules, pullId, now, edited = 
   }
   for (const [shard, list] of pShards) docs[parcelShardPath(shard)] = { ...head, kind: 'denver-parcels', layerEdited: editedOn(edited.parcels), cols: PARCEL_COLS, permitCols: PERMIT_COLS, parcels: list };
   for (const [shard, map] of iShards) docs[indexShardPath(shard)] = { ...head, kind: 'denver-index', map };
-  const size = (o) => Buffer.byteLength(JSON.stringify(o));
-  const bytes = Object.values(docs).reduce((s, d) => s + size(d), 0);
   const state = { ...head, kind: 'denver-state', complete: true, layers: { parcels: { edited: editedOn(edited.parcels), read: counts.parcelsRead, kept: counts.parcelsKept }, permits: { edited: editedOn(edited.permits), read: counts.permitsRead, stored: counts.permitsStored } }, counts, bytes: 0, documents: Object.keys(docs).length + 1 };
-  state.bytes = bytes + size(state) + 8;
-  if (state.bytes > rules.maxStoredBytes) return { ok: false, problems: [`this would store ${state.bytes} bytes, over the cap of ${rules.maxStoredBytes}`], counts: { ...counts, wouldStoreBytes: state.bytes } };
+  const sealed = sealBytes(docs, state, rules.maxStoredBytes);
+  if (!sealed.ok) return { ok: false, problems: [sealed.problem], counts: { ...counts, wouldStoreBytes: sealed.bytes } };
   docs[STATE_PATH] = state;
   return { ok: true, docs, counts, bytes: state.bytes };
 }

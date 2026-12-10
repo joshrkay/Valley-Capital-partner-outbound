@@ -10,6 +10,7 @@ import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
 import AreaPanel from './area-panel.jsx';
 import DenverPanel from './denver-panel.jsx';
+import AustinPanel from './austin-panel.jsx';
 import Outputs from './outputs.jsx';
 import Grade from './grade.jsx';
 import StagePanel from './stage-panel.jsx';
@@ -45,6 +46,7 @@ export default async function Deal({ params, searchParams }) {
             <CompsPanel d={d} />
             <AreaPanel d={d} />
             <DenverPanel d={d} id={id} />
+            <AustinPanel d={d} />
           </>
         )}
         <StagePanel d={d} id={id} />

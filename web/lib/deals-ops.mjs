@@ -9,8 +9,8 @@ import * as board from './deals-board.mjs';
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
 const mods = async () => {
   // Each module is loaded by name, with a string literal, so a source scan can see exactly which engine modules this file reaches (test/deals-handoff.test.mjs).
-  const [uow, deals, fields, uw, comps, grade, area, denver] = await Promise.all([engine('src/uow.mjs'), engine('src/deals.mjs'), engine('src/dealfields.mjs'), engine('src/underwrite.mjs'), engine('src/comps.mjs'), engine('src/dealgrade.mjs'), engine('src/area.mjs'), engine('src/denver.mjs')]);
-  return { uow, deals, fields, uw, comps, grade, area, denver };
+  const [uow, deals, fields, uw, comps, grade, area, denver, austin] = await Promise.all([engine('src/uow.mjs'), engine('src/deals.mjs'), engine('src/dealfields.mjs'), engine('src/underwrite.mjs'), engine('src/comps.mjs'), engine('src/dealgrade.mjs'), engine('src/area.mjs'), engine('src/denver.mjs'), engine('src/austin.mjs')]);
+  return { uow, deals, fields, uw, comps, grade, area, denver, austin };
 };
 const todayOf = (now) => now.toISOString().slice(0, 10);
 export const DEAL_ID = /^deal-[0-9a-f]{10}$/;
@@ -87,6 +87,44 @@ function denverOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   return out;
 }
 
+// ---- The City of Austin's permit facts ---------------------------------------------------------------------------------------------------------------
+// The Austin documents (docs/austin.md) a deal page needs: ONE separate read-only load of exactly the paths dealAustinLoads names, through the principal's own reader, never in a
+// unit of work with deals/ and never at all unless the deal is an Austin deal. The deal's own county and metro were read first, in the load of deals/ alone that dealPage made; nothing
+// from place/ is loaded for a deal that is not eligible. A failed read is `failed: true`; the panel then says so and the page still renders.
+export async function austinLoad(client, deal) {
+  const { uow } = await mods();
+  const p = deal?.property ?? {};
+  const input = { county: p.county?.value ?? null, metro: p.metro ?? null, street: p.street ?? null, zip: p.zip?.value ?? null };
+  let paths;
+  try { paths = uow.dealAustinLoads(input); } catch { return { skipped: false, failed: false, rulesFailed: true, input, read: () => null }; }   // a damaged or missing rule file: its own sentence, no error text
+  if (!paths.length) return { skipped: true, failed: false, input, read: () => null };
+  try {
+    const docs = { ...(await client.load(paths)).docs };
+    const read = (path) => { const d = docs[path]; return d && typeof d === 'object' && !Array.isArray(d) ? d : null; };
+    return { skipped: false, failed: false, input, read };
+  } catch { return { skipped: false, failed: true, input, read: () => null }; }
+}
+// What the panel draws, from what was loaded. A deal that is not an Austin deal reads from its county and metro alone, with nothing loaded; a line (never a section) is kept for a deal in
+// Texas or in the Austin metro. For an Austin deal: the stored permit match and the ZIP's supply figures. Rules or figures that cannot be read are told apart; no error text is passed on.
+function austinOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
+  const p = deal?.property ?? {};
+  const county = p.county?.value ?? null;
+  const out = { applicable: false, reason: null, county, countyName: null, line: false, failed: !!loaded.failed, rulesFailed: false, figuresFailed: false, view: null, rulesView: null };
+  const near = p.state === 'TX' || p.metro === '12420';   // only a deal that may be in Austin gets even a line
+  if (county) out.countyName = m.fields.countyList().find((c) => c.fips === county)?.name ?? county;
+  if (loaded.rulesFailed) { out.rulesFailed = true; out.line = near; return out; }
+  let rules;
+  try { rules = (loadRules ?? m.austin.loadAustinRules)(); } catch { out.rulesFailed = true; out.line = near; return out; }
+  const el = m.austin.austinEligibility({ county, metro: p.metro ?? null }, rules);
+  out.applicable = el.eligible; out.reason = el.reason; out.by = el.by ?? null;
+  if (!el.eligible) { out.line = near; return out; }
+  out.rulesView = { classLabels: rules.permits.classLabels, statusLabels: rules.permits.statusLabels, staleDays: rules.staleDays, buckets: Object.entries(rules.supply.buckets).map(([key, b]) => ({ key, label: b.label, amount: b.amount })),
+    maxUnits: rules.supply.maxUnitsPerPermit, maxSqft: rules.supply.maxSqftPerPermit, leftOut: rules.supply.leftOut };
+  if (loaded.failed || loaded.skipped) return out;
+  try { out.view = m.austin.austinFor({ county, metro: p.metro ?? null, street: p.street ?? null, zip: p.zip?.value ?? null }, loaded.read, rules, { now: t }); } catch { out.figuresFailed = true; out.view = null; }
+  return out;
+}
+
 // ---- The bank rows the holder part reads ------------------------------------------------------------------------------------------------------------------
 // One request to the candidates table through the principal's own reader (never inside a deals unit of work, never from candidates/latest.json). It selects
 // only the score's own columns, filters by the certificates in view, and sends nothing from a deal but those numbers. A failed read is `error: true`, and the
@@ -151,7 +189,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null } = {}) {
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null, loadAustinRules = null } = {}) {
   const M = await mods();
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
@@ -175,6 +213,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const scales = gi ? { rentalVacancy: spanOf('areaRentalTightness'), incomeRatio: spanOf('areaIncome'), jobsPerResident: spanOf('areaJobBase') } : {};
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
   const denver = denverOfDeal(M, await denverLoad(client, deal), deal, t, { loadRules: loadDenverRules });   // a separate read-only load, never in a unit of work with deals/, and none unless the county is Denver's
+  const austin = austinOfDeal(M, await austinLoad(client, deal), deal, t, { loadRules: loadAustinRules });   // a separate read-only load of the Austin documents, never in a unit of work with deals/, and none unless the deal is an Austin deal
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
   const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
@@ -191,7 +230,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, denver, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, denver, austin, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },

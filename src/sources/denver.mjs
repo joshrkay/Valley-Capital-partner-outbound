@@ -6,31 +6,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { getText, pacer, realSleep } from './http.mjs';
+import { realSleep } from './http.mjs';
 import { startRun, finishRun } from './runlog.mjs';
-import { readJson, writeJson } from '../store.mjs';
+import { readJson } from '../store.mjs';
+import { refusal, iso, failure, newPace, askPlace, storeShards, csvRows } from './place.mjs';
 import { denverDecision, requestList, pageRequest, requestProblems, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, buildDocuments, kindOf, readDate, STATE_PATH, UNREADABLE, parseParcel, parsePermit } from '../denver.mjs';
 
 export const TERMS_CHANGED = 'The City\'s terms text changed; read it again. Nothing was requested beyond the item information.';
 export const MOVED = 'The City\'s data changed while it was being read, twice, so nothing was stored.';
-const refusal = (reason, message) => Object.assign(new Error(message), { reason });
 const gate = (config) => { const d = denverDecision(config); if (!d.allowed) throw refusal('not_decided', d.reason); };
-const iso = (now) => (now instanceof Date ? now : new Date(now)).toISOString();
-// One plain sentence for a failure: a status and the base URL only. No body, no message, no host a redirect named.
-const failure = (e) => (e?.reason ? e.message : e?.status ? `HTTP ${Number(e.status) || 0} from ${String(e.url ?? '').split('?')[0]}` : e?.name === 'RedirectRefused' ? 'A redirect was refused, so nothing was read from it' : 'The request failed (a network error)');
-
-// One request through the polite client, inside the grammar. Returns the parsed JSON, or throws a refusal with a fixed sentence.
-async function ask(rules, req, { fetchImpl, sleep, pace, tally }) {
-  const bad = requestProblems(rules, req);
-  if (bad.length) throw refusal('outside_grammar', `A request was outside the allowed form (${bad.join('; ')}), so it was not sent.`);
-  tally.requests += 1;
-  let r;
-  try { r = await getText(`${rules.base}/${req.path}`, req.params, { fetchImpl, sleep, pace, userAgent: rules.userAgent, timeoutMs: rules.timeoutMs, retries: rules.retries, allowedHosts: [rules.host], maxBytes: rules.maxBytes }); }
-  catch (e) { throw refusal(e?.reason ?? 'request_failed', `${req.id}: ${failure(e)}`); }
-  if (r.truncated) throw refusal('too_large', `The response to ${req.id} was larger than the allowed ${rules.maxBytes} bytes, so it was refused.`);
-  try { return JSON.parse(r.text); } catch { throw refusal('not_json', `${req.id}: the response was not JSON, so it was refused.`); }
-}
-const newPace = (rules, sleep) => pacer(rules.minIntervalMs, { sleep });
+// One request through the polite client, inside Denver's grammar (src/sources/place.mjs does the work).
+const ask = (rules, req, ctx) => askPlace(rules, req, ctx, { problems: requestProblems, target: (r, q) => ({ url: `${r.base}/${q.path}`, params: q.params }) });
 
 // ---- 1. Plan: the guards, the edit dates and the counts --------------------------------------------------------------------------------------------------------
 // Refuses before any request unless the decision is recorded. Then, before any DATA request: each item's id and licence text hash (a change stops the pull), each layer's
@@ -104,13 +90,7 @@ export async function fetchDenver({ plan, rules, config, fetchImpl = globalThis.
 // ---- 3. Store ------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Writes from memory (a unit of work over LOADS.denver): every shard first, the state document LAST, so an interrupted write leaves shards that carry the old or new pull id
 // and a state that names the pull id a page may use. A refused build stores nothing.
-export function storeDenver({ dir, built }) {
-  if (!built.ok) return { written: 0, refused: true, problems: built.problems, counts: built.counts };
-  const paths = Object.keys(built.docs).filter((p) => p !== STATE_PATH).sort();
-  for (const p of paths) writeJson(join(dir, p), built.docs[p]);
-  writeJson(join(dir, STATE_PATH), built.docs[STATE_PATH]);
-  return { written: paths.length + 1, refused: false, bytes: built.bytes, counts: built.counts };
-}
+export const storeDenver = ({ dir, built, write }) => storeShards({ dir, built, statePath: STATE_PATH, write });
 const logRun = (dir, rules, o, now) => finishRun(dir, startRun({ source: 'denver', query: { layers: ['parcels', 'permits'] }, now: new Date(iso(now)) }), { now: new Date(iso(now)), ...o });
 
 // ---- The whole run, for the command line (a plain data folder) ---------------------------------------------------------------------------------------------------------
@@ -190,19 +170,6 @@ export async function spikeDenver({ rules, config, fetchImpl = globalThis.fetch,
 // A download the owner dropped into a folder: the service's own JSON query response ({ features: [{ attributes }] }) or a CSV whose header row uses the layer's field names.
 // Only allow-listed columns are read; every other column (owner, contractor, free text) is dropped without being read. The FORMAT OF A HAND DOWNLOAD IS UNCONFIRMED (docs/denver.md):
 // what does not fit is refused or read as "unreadable", never guessed. The same filters, strict parsers and cap as a pull.
-function csvRows(text) {
-  const rows = []; let row = [], cell = '', q = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') q = false; else cell += c; }
-    else if (c === '"') q = true;
-    else if (c === ',') { row.push(cell); cell = ''; }
-    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i += 1; row.push(cell); cell = ''; if (row.some((x) => x !== '')) rows.push(row); row = []; }
-    else cell += c;
-  }
-  row.push(cell); if (row.some((x) => x !== '')) rows.push(row);
-  return rows;
-}
 const csvValue = (field, raw) => {
   const v = raw.trim();
   if (v === '') return null;

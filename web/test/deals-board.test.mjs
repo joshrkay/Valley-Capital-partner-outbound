@@ -122,7 +122,7 @@ test('the board: every deal on a card with the three parts, the shares and the P
   assert.equal(reads.length, 1);
   assert.equal(reads[0].query.key, 'in.(fdic:99999)');
   assert.doesNotMatch(reads[0].query.select, /name/);
-  const loads = w.fake.calls.filter((c2) => c2.method === 'GET' && c2.path === 'documents').map((c2) => c2.query.or).filter((or) => !/^\(path\.eq\."area\//.test(or));   // the area documents are a separate load
+  const loads = w.fake.calls.filter((c2) => c2.method === 'GET' && c2.path === 'documents').map((c2) => c2.query.or).filter((or) => !/^\(path\.eq\."(?:area|place\/austin)\//.test(or));   // the area documents are a separate load
   assert.ok(loads.every((or) => or === pathFilter(LOADS.dealShow)), 'one load: the deals, their runs and the stored CMBS loans');
   assert.ok(!/loans\/|candidates/.test(loads.join('|')) || /sources\/edgar\/loans/.test(loads.join('|')));
   // Filter and sort through the page's own loader; a stage filter keeps only that stage.
@@ -226,7 +226,7 @@ test('a move writes one document, and a move from the board loads the deal and i
   await mv(w, w.full, 'screened');
   assert.equal(w.fake.docs.get(`deals/${w.full}.json`).version, v + 1);
   assert.deepEqual([...w.fake.docs.entries()].filter(([p]) => p !== `deals/${w.full}.json`).map(([p, d]) => [p, d.version]), others, 'nothing else written');
-  const loads = w.fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."area\//.test(or));
+  const loads = w.fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."(?:area|place\/austin)\//.test(or));
   assert.ok(loads.every((or) => or === pathFilter(dealLoads(w.full)) || or === pathFilter(dealShowLoads(w.full))), loads.join(' | '));
   assert.ok(loads.every((or) => !/loans\/(docs|parcels|events)|candidates\//.test(or)));
 });
