@@ -31,7 +31,7 @@ import { readOpportunities } from './src/opportunities.mjs';
 import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
 import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { reviewLoanIdentity,readLoanIdentity } from './src/origination-identity.mjs';
-import { countyRolloutReport } from './src/opportunities-rollout.mjs';
+import { countyRolloutReport,recordRolloutProof,approveCountyRollout } from './src/opportunities-rollout.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
 import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
@@ -83,6 +83,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities import-pinal --file FILE --manifest FILE      separately approved offline Pinal assessor pilot
   outbound opportunities import-pinal-debt --file FILE --manifest FILE separately approved offline Pinal recorder pilot
+  outbound opportunities rollout-proof --file PATH --by NAME
+  outbound opportunities rollout-approve --county FIPS --proof SHA --assessment SHA --by NAME
   outbound opportunities rollout-report       counts-only county readiness, no source activation
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
   outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
@@ -552,11 +554,12 @@ async function main() {
       catch{throw new Error('Identity input must be a regular JSON file no larger than 2 MiB.');}
       return out(reviewLoanIdentity({dir,input,by:need(flags,'by'),config:rules.config}));
     }
+    if(sub==='rollout-approve')return out(approveCountyRollout({dir,rules,county:need(flags,'county'),by:need(flags,'by'),proof:need(flags,'proof'),assessment:need(flags,'assessment')}));
     if (sub === 'rollout-report') return out(countyRolloutReport({dir,rules}));
     if (sub === 'import-pinal') return out(importPinal({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
     if (sub === 'import-pinal-debt') return out(importPinalRecordedDebt({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
     if (sub === 'pilot-report') return out(coveragePilotReport({dir}));
-    if (sub === 'pilot-freeze'||sub==='pilot-week') {
+    if (sub === 'pilot-freeze'||sub==='pilot-week'||sub==='rollout-proof') {
       const file=need(flags,'file'),by=need(flags,'by');
       if(insideRepo(file)||insideRepo(file,dir))throw new Error('Pilot input must be outside both the repository and OUTBOUND_DATA_DIR.');
       let input;
@@ -565,7 +568,7 @@ async function main() {
         if(!st.isFile()||st.size>16*1024*1024)throw new Error('file size/type');
         input=JSON.parse(readFileSync(file,'utf8'));
       } catch {throw new Error('Pilot input must be a regular JSON file no larger than 16 MiB.');}
-      return out(sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
+      return out(sub==='rollout-proof'?recordRolloutProof({dir,input,by}):sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
     }
     if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'market-import') {

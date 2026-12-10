@@ -346,3 +346,45 @@ export function coveragePilotReport({dir,now=new Date().toISOString().slice(0,10
    'Valid/applicable includes unknown, stale, conflicted and unavailable fields in the denominator. No applicable member means no percentage.',
    'Recorder unavailable or blocked frame means degraded coverage; no complete county claim. Costs are observed sample costs, not projected annual lead yields. Any vendor purchase requires separate approval.']};
 }
+
+// Separate private-to-aggregate proof seam for county rollout. Unlike the optional descriptive
+// comparison, this requires explicit dated verification of each gate field in all four available
+// weekly observations. Missing/conflicted/stale/unavailable is not a measured baseline negative.
+export function rolloutPilotEvidence({dir,source,now=new Date().toISOString().slice(0,10)}){
+ const state=checkedState(dir);
+ if(!state||!idOk(source)||source==='public'||!date(now))return {complete:false,reason:'comparison-not-available'};
+ const {manifest}=state,baseline=state.weeks.filter(w=>w.source==='public'&&w.observedOn<=now),trial=state.weeks.filter(w=>w.source===source&&w.kind==='vendor'&&w.observedOn<=now);
+ const four=weeks=>weeks.length===4&&weeks.every((w,i)=>w.week===i+1&&w.status==='available');
+ if(manifest.frame!=='authorized'||manifest.recorder!=='authorized'||now<manifest.end||!four(baseline)||!four(trial))return {complete:false,reason:'four-week-comparison-not-complete'};
+ if(now>day(manifest.end,90))return {complete:false,reason:'four-week-comparison-expired'};
+ if(!manifest.budget||manifest.budget.approvedOn>manifest.start)return {complete:false,reason:'marginal-ceiling-not-preapproved'};
+ const proofDigest=hash({manifestHash:state.manifestHash,baseline,trial});
+ const counties=[...new Set(manifest.members.map(m=>m.county))].sort();
+ const group=new Map(counties.map(c=>[c,manifest.members.filter(m=>m.county===c)]));
+ const latestPublic=observations(baseline.at(-1)),latestTrial=observations(trial.at(-1));
+ const known=v=>v&&['valid','unknown'].includes(v.status)&&text(v.verifiedBy,120)&&text(v.evidence)&&date(v.asOf);
+ const fields=m=>m.kind==='property'?['parcelRecord','debtRecord','currentRoute','qualifiedOpportunity']:['currentHolder','verifiedServicer','qualifiedOpportunity'];
+ const allWeeks=[...baseline,...trial].map(w=>({w,observations:observations(w)}));
+ const byCounty=Object.fromEntries([...group].map(([county,members])=>{
+  const counts={R:{property:0,loan:0},E:{property:0,loan:0}};
+  for(const m of members)counts[m.stratum][m.kind]++;
+  let unresolved=0;
+  for(const {observations:map} of allWeeks)for(const m of members)for(const f of fields(m)){
+   if(applicable(m,f)&&!known(map.get(m.id+'|'+f)))unresolved++;
+  }
+  const incremental=Object.fromEntries(['R','E'].map(stratum=>{
+   const qualified=new Set();
+   for(const m of members.filter(x=>x.kind==='loan'&&x.stratum===stratum)){
+    const a=latestPublic.get(m.id+'|qualifiedOpportunity'),b=latestTrial.get(m.id+'|qualifiedOpportunity');
+    if(known(a)&&a.status==='unknown'&&known(b)&&b.status==='valid'&&b.qualifiedLoanRef===m.assetReference)qualified.add(m.assetReference);
+   }
+   return [stratum,qualified.size];
+  }));
+  return [county,{counts,unresolved,comparable:counts.R.property>0&&counts.R.loan>0&&counts.E.loan>0&&unresolved===0,
+   incremental:{...incremental,total:incremental.R+incremental.E}}];
+ }));
+ const totals=weeks=>({costUsd:round(weeks.reduce((n,w)=>n+w.costUsd,0)),researchMinutes:weeks.reduce((n,w)=>n+w.researchMinutes,0)});
+ return {complete:true,proofDigest,source,window:{start:manifest.start,end:manifest.end},validThrough:day(manifest.end,90),
+  counties,byCounty,totals:{public:totals(baseline),[source]:totals(trial)},marginalCeilingUsd:manifest.budget.perIncrementalLeadMaxUsd,
+  annualCeilingUsd:manifest.budget.annualMaxUsd,annualQuoteUsd:trial.filter(w=>w.annualQuoteUsd!==null).at(-1)?.annualQuoteUsd??null};
+}
