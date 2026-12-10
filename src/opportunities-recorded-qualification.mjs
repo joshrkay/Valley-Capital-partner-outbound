@@ -137,7 +137,7 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
   if(!input.validThrough||input.validThrough<day||!limit||input.validThrough>limit||reviewDay>day)fail('review-expired-or-undated');
   const basis=sha({id,type,chain,source:{...snapshot.source,asOf:snapshot.asOf},identity:identity.basisFingerprint,rules:rules.buybox,selectedRubric,inst,account,input});
   if(storedBasis!==null&&storedBasis!==basis)fail('review-basis-changed');
-  return {status:reasons.length?'research-lead':'qualified',reasons,basis,identityBasisFingerprint:isLoan?identity.basisFingerprint??null:null,accountId:reasons.length?null:account.id,reportedAsOf,
+  return {status:reasons.length?'research-lead':'qualified',reasons,basis,propertyRefs:expected,identityBasisFingerprint:isLoan?identity.basisFingerprint??null:null,accountId:reasons.length?null:account.id,reportedAsOf,
     ...(isLoan?{loanFit:{balanceUsd:resolved.balance??null,status:resolved.performance??null,reportedAsOf}}:{propertyFit:{valueUsd:resolved.value??null,reportedAsOf}})};
 }
 function loadCandidate(dir,candidate,opts){
@@ -148,7 +148,7 @@ function loadCandidate(dir,candidate,opts){
   const input=normalize(record?.input,type);
   const decision=evaluate({...opts,dir,candidate,input,by:record?.by,reviewDay:date(record?.at?.slice(0,10))??dayOf(opts.now),storedBasis:record?.basis??null});
   if(record?.status!=='qualified'&&decision.status==='qualified'){decision.status='research-lead';decision.accountId=null;decision.reasons.push('explicit-new-review-required');}
-  return {id,type,[assetKey]:asset,instrumentRef:chain.id,decision,input,reviewToken:sha([decision.basis,history]),latestReview:record?{by:record.by,at:record.at}:null};
+  return {id,type,[assetKey]:asset,instrumentRef:chain.id,proofKinds:Object.fromEntries(factKeys(type).map(k=>[k,kinds[k]])),criteriaKinds:collateralKinds,decision,input,reviewToken:sha([decision.basis,history]),latestReview:record?{by:record.by,at:record.at}:null};
 }
 export function readRecordedQualification({dir,id=null,rules=loadRules(),rubric=loadCollateralRubric(),reoRubric=loadReoRubric(),now=new Date()}){
   const all=candidates(dir).filter(c=>id===null||c.id===id);
