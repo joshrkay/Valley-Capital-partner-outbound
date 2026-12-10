@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { STATE_PATH as AUSTIN_STATE, permitShardPath, supplyPath, austinEligibility, zipOfDeal, loadAustinRules } from './austin.mjs';
 import { parcelShardPath, indexShardPath, shardName, STATE_PATH as DENVER_STATE, DENVER_COUNTY, parcelNumberOf, loadDenverRules } from './denver.mjs';
 import { parseStreet, shardOf } from './streets.mjs';
 import { mount, writeJson, writeText, appendJsonl, redactJsonl, safeId } from './store.mjs';
@@ -66,6 +67,11 @@ export const LOADS = Object.freeze({
   // triage, routes or the forget request loads place/ (test/denver-handoff.test.mjs). The documents hold no owner, mailing address, contractor or free text.
   denverState: ['place/denver/state.json', 'sources/runs.jsonl'],
   denver: ['place/denver/', 'sources/runs.jsonl'],
+  // The City of Austin's permit facts (docs/austin.md, src/austin.mjs, src/sources/austin.mjs): their own folder place/austin/, written only by the Austin pull or the file import and
+  // read by the deals pages through dealAustinLoads, never together with deals/. No model-facing action, scoring, the triage, routes or the forget request loads place/
+  // (test/austin-handoff.test.mjs). The documents hold no contractor, applicant, free text, parcel number or coordinate.
+  austinState: ['place/austin/state.json', 'sources/runs.jsonl'],
+  austin: ['place/austin/', 'sources/runs.jsonl'],
   // The CMBS link (docs/county-loans.md section 9, src/cmbslinks.mjs): the stored county documents and their parcel matches (the same scope
   // rule as the index), the stored EDGAR pull (the trusts, their in-market loans and the pull's state) and the link file it writes.
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
@@ -197,6 +203,19 @@ export function dealDenverLoads({ county = null, street = null, parcel = null } 
   if (typed?.ok) out.push(parcelShardPath(shardName(shardOf(typed.core, shards))));
   const num = parcelNumberOf(parcel);
   if (num) out.push(indexShardPath(shardName(shardOf(num, shards))));
+  return out;
+}
+// The Austin documents a deal page needs, as exact paths: nothing unless the deal is an Austin deal (its county is Travis, Williamson or Hays; with no county, its metro is Austin's;
+// the caller has read the deal's own county and metro first, in a load of deals/ alone). Then the state document, the shard of the street's name (only for a street with a number) and the
+// supply document of the ZIP's first three digits (only for a five-digit ZIP). A separate read-only load, never joined to deals/ in one unit of work.
+export function dealAustinLoads({ county = null, metro = null, street = null, zip = null } = {}) {
+  const rules = loadAustinRules();
+  if (!austinEligibility({ county, metro }, rules).eligible) return [];
+  const out = [AUSTIN_STATE];
+  const typed = street ? parseStreet(String(street)) : null;
+  if (typed?.ok) out.push(permitShardPath(shardName(shardOf(typed.core, rules.shards))));
+  const z = zipOfDeal(zip);
+  if (z) out.push(supplyPath(z.slice(0, 3)));
   return out;
 }
 // The second step for a deal with a typed parcel number and no street: the index shard names the parcel's street shard, which is then the one more path to load.

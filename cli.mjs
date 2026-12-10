@@ -14,6 +14,8 @@ import { runArea, spikeArea, censusKey } from './src/sources/area.mjs';
 import { loadAreaRules } from './src/area.mjs';
 import { runDenver, spikeDenver, runImport } from './src/sources/denver.mjs';
 import { loadDenverRules } from './src/denver.mjs';
+import { runAustin, spikeAustin, runImport as runAustinImport } from './src/sources/austin.mjs';
+import { loadAustinRules } from './src/austin.mjs';
 import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';
 import { loadAliases } from './src/candidates.mjs';
@@ -212,6 +214,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound sources run denver [--force] | [--spike] | [--from-file DIR]   Denver's parcel and commercial construction permit tables (docs/denver.md). The pull and --spike
                                                   are OFF: they refuse before any request, with one sentence, until config.json place.denver records a principal's decision on
                                                   Denver's terms. --from-file reads a download the owner saved in DIR (named columns only; owner columns are never read).
+  outbound sources run austin [--force] | [--spike] | [--from-file DIR]   the City of Austin's issued construction permits (docs/austin.md). The pull and --spike are OFF:
+                                                  they refuse before any request, with one sentence, until config.json place.austin records a principal's decision on the
+                                                  City's terms. --from-file reads a download the owner saved in DIR (named columns only; people and free-text columns are never read).
   outbound sources run sba504 [--force]           the standing view (hotels, the six metros, $1M to $25M first mortgage, active): reads the SBA's
                                                   catalogue, does nothing more when its as-of date is the one stored, else downloads, stores each
                                                   loan, the quarter's change, one file per matched bank and the review list. --force downloads
@@ -714,6 +719,23 @@ async function main() {
         try { return out(JSON.stringify(await spikeDenver({ rules: denverRules, config: rules.config }), null, 2)); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.message}`); }
       }
       const r = await runDenver({ dir, rules: denverRules, config: rules.config, force: flags.force === true });
+      if (r.outcome === 'failed') process.exitCode = 1;
+      return out(JSON.stringify(r, null, 2));
+    }
+    if (sub === 'run' && pos[2] === 'austin') {   // The City of Austin's issued construction permits (docs/austin.md). The network pull and --spike ship OFF: they refuse, before any request, until config.json place.austin records a principal's decision. --from-file imports an owner-run download and is not gated.
+      for (const f of ['force', 'spike']) if (flags[f] !== undefined && flags[f] !== true) { process.exitCode = 1; return out(`Failed: --${f} takes no value.`); }
+      if (flags['from-file'] !== undefined && (flags['from-file'] === true || !String(flags['from-file']).trim())) { process.exitCode = 1; return out('Failed: --from-file needs the folder the download is in.'); }
+      let austinRules;
+      try { austinRules = loadAustinRules(); } catch { process.exitCode = 1; return out('Failed: the Austin rules (austin.json) could not be read.'); }
+      if (flags['from-file']) {
+        const r = runAustinImport({ dir, fromDir: String(flags['from-file']), rules: austinRules });
+        if (r.outcome === 'failed') process.exitCode = 1;
+        return out(JSON.stringify(r, null, 2));
+      }
+      if (flags.spike) {
+        try { return out(JSON.stringify(await spikeAustin({ rules: austinRules, config: rules.config }), null, 2)); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.message}`); }
+      }
+      const r = await runAustin({ dir, rules: austinRules, config: rules.config, force: flags.force === true });
       if (r.outcome === 'failed') process.exitCode = 1;
       return out(JSON.stringify(r, null, 2));
     }

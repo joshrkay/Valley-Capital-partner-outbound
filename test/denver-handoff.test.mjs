@@ -71,7 +71,7 @@ const THROUGH = /\bcreateRequire\b|\bengine\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*[^'
 const loaderProblems = (text) => THROUGH.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
 
 test('no source file outside the Denver modules, the unit of work, the command line and the worker names place/, the Denver lists or the Denver modules, in any quote form; the web names them only in the deals pages', () => {
-  const ALLOWED = new Set(['src/denver.mjs', 'src/sources/denver.mjs', 'src/uow.mjs', 'cli.mjs', 'src/platform/worker.mjs']);
+  const ALLOWED = new Set(['src/denver.mjs', 'src/sources/denver.mjs', 'src/austin.mjs', 'src/sources/austin.mjs', 'src/uow.mjs', 'cli.mjs', 'src/platform/worker.mjs']);
   const files = [...walk(join(ROOT, 'src')).filter((f) => f.endsWith('.mjs')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'web/lib')).filter((f) => f.endsWith('.mjs')), ...walk(join(ROOT, 'web/app')).filter((f) => /\.(m?js|jsx)$/.test(f))];
   const hits = [];
   for (const f of files) { const rel = relative(ROOT, f); if (namesDenver(readFileSync(f, 'utf8'))) hits.push(rel); }

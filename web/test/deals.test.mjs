@@ -23,7 +23,7 @@ const seed = (fake, path, body) => fake.docs.set(path, { path, kind: 'json', bod
 // What the page's hidden field carries: the deal's updatedAt as stored now.
 const fresh = (fake, id, o) => ({ ...o, seen: fake.docs.get(`deals/${id}.json`).body.updatedAt });
 // The deal loads; the area documents are a separate read-only load of exact area/ paths (test/deals-area.test.mjs), left out here.
-const loadsOf = (fake) => fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."area\//.test(or));
+const loadsOf = (fake) => fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."(?:area|place\/austin)\//.test(or));
 
 function setup() {
   const fake = fakePostgrest();

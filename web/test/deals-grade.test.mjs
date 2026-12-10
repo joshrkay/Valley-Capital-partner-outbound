@@ -82,7 +82,7 @@ test('the bank read selects only the score\'s own columns, filters by certificat
   const list = fake.calls.filter((c) => c.method === 'GET' && c.path === 'candidates').at(-1);
   assert.equal(list.query.select, 'key,tier,score,distress,fit,timing,provisional,period,filtered', 'no name on the list');
   // Documents loaded: only the deal lists. Nothing under candidates/.
-  const loads = fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."area\//.test(or));   // the area documents are a separate load
+  const loads = fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or).filter((or) => !/^\(path\.eq\."(?:area|place\/austin)\//.test(or));   // the area documents are a separate load
   assert.ok(loads.every((or) => or === pathFilter(dealShowLoads(id)) || or === pathFilter(LOADS.dealShow) || or === pathFilter(LOADS.deals)), loads.join(' | '));
   assert.ok(loads.every((or) => !/candidates/.test(or)));
   // A bad or absent certificate sends no request at all.
