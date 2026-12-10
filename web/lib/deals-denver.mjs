@@ -7,13 +7,13 @@ export const VALUE_CAVEAT = 'An assessor\'s value is a tax figure, not a market 
 export const PERMITS_NOTE = 'Issued means the date the permit was paid, per Denver. Only commercial construction permits (type COMMCON) are listed, and some permits have no usable address.';
 export const ONE_PARCEL_NOTE = 'The layer holds one year and one area per parcel. These are the parcel\'s figures; they may describe one building or all of them.';
 export const NOT_LOADED = 'Denver parcel and permit facts are not loaded: the City\'s tables have not been pulled into this tool yet, so nothing is shown.';
-export const NO_COUNTY = 'Add the county under Inputs. Nothing is guessed from the city or street.';
+export const NO_COUNTY_LINE = 'Denver parcel and permit facts are shown only when the deal\'s county is Denver. Add the county under Inputs.';
 export const NO_INPUT = 'This deal has no street address and no parcel number. Type either under Inputs.';
 export const NO_NUMBER = 'The street has no number, so no parcel was searched.';
 export const NO_MATCH = 'No stored parcel matches this street and number. Parcels are stored only for apartment and commercial classes; a house, a duplex, a residential condominium and vacant land are not stored. Type the parcel number if you have it. Type the street only, without the city or ZIP.';
 export const PARCEL_NOT_FOUND = 'Parcels are stored only for apartment and commercial classes, so a house, a duplex, a residential condominium and vacant land are not stored, and a mistyped number reads the same.';
 export const NO_PERMITS = 'No stored commercial construction permits at this parcel. Only permits of type COMMCON are listed, and permits without a usable address are not linked.';
-export const REFRESHING = 'Some of these figures are being refreshed: a stored document is from another pull than the state record. Try again in a few minutes.';
+export const REFRESHING = 'Some of these figures are from a refresh that has not finished, or did not finish: a stored document is from another pull than the state record. If this is still here later, the Denver tables need pulling again.';
 export const UNREADABLE = 'The Denver facts could not be read just now, so nothing about Denver is shown. The rest of the page is unaffected.';
 export const RULES_UNREADABLE = 'The Denver rules (denver.json) could not be read, so nothing about Denver is shown. The rest of the page is unaffected.';
 export const FIGURES_UNREADABLE = 'The stored Denver figures could not be read, so nothing about Denver is shown. The rest of the page is unaffected.';
@@ -27,7 +27,6 @@ export const NOTES = Object.freeze({
   unit_not_found: 'The unit or suite on the deal was not found among these parcels, so all of them are kept.',
   condominium: 'These look like condominium units, each its own parcel. Each figure is that unit\'s, not the building\'s, and the units are not added up.',
 });
-export const notDenver = (countyName) => `These facts exist only for properties in the City and County of Denver. This deal's county is ${countyName}.`;
 export const ONE_MAY_MATCH = 'parcel may match. Choose it if it is the right one; nothing is picked for you.';
 export const severalWords = (n) => (n === 1 ? `1 ${ONE_MAY_MATCH}` : `${n} parcels match. ${PICK_NOTE}`);
 export const moreWords = (n) => `and ${n} more: type a parcel number under Inputs.`;
@@ -44,6 +43,7 @@ const NOT_RECORDED = 'not recorded';
 export function cell(v, kind = 'text') {
   if (v === null || v === undefined || v === '') return NOT_RECORDED;
   if (v === 'unreadable') return 'unreadable';
+  if (v === 0 && kind !== 'text' && kind !== 'date') return NOT_RECORDED;   // zero is not a value here: the layer's 0 means none recorded
   if (kind === 'money') return typeof v === 'number' ? `$${num(v)}` : 'unreadable';
   if (kind === 'count') return typeof v === 'number' ? num(v) : 'unreadable';
   if (kind === 'area') return typeof v === 'number' ? `${num(v)} sq ft` : 'unreadable';
@@ -59,15 +59,17 @@ export function addressOf(p) {
 }
 export const yearOf = (p) => (typeof p.comYear === 'number' ? p.comYear : typeof p.resYear === 'number' ? p.resYear : null);
 // The rows of one parcel's table: [label, text].
-export function parcelRows(p) {
-  const cls = [p.class, p.dclassCn ?? p.dclass].filter((x) => x !== null && x !== undefined && x !== '').join(', ');
+export const NOT_ON_LIST = 'not on the list';
+export function parcelRows(p, labels = {}) {
+  const label = p.class && p.class !== 'unreadable' ? (Object.hasOwn(labels ?? {}, p.class) ? labels[p.class] : NOT_ON_LIST) : null;
+  const cls = [p.class, label].filter((x) => x !== null && x !== undefined && x !== '').join(', ');
   return [
-    ['Parcel number', cell(p.s)], ['Address', addressOf(p)], ['Class and use', cls || NOT_RECORDED], ['Zoning', cell(p.zone)],
+    ['Parcel number', cell(p.s)], ['Address', addressOf(p)], ['Class and use', cls || NOT_RECORDED], ['Class code', cell(p.dclass)], ['Zoning', cell(p.zone)],
     ['Year built', cell(yearOf(p), 'year')], ['Building area, gross', cell(p.comGross, 'area')], ['Building area, net', cell(p.comNet, 'area')], ['Residential area', cell(p.resArea, 'area')],
     ['Land area', cell(p.landArea, 'area')], ['Units', cell(p.units, 'count')],
     ['Appraised land', cell(p.land, 'money')], ['Appraised improvements', cell(p.imp, 'money')], ['Appraised total', cell(p.total, 'money')],
     ['Assessed total, local', cell(p.asLocal, 'money')], ['Assessed total, school', cell(p.asSch, 'money')],
-    ['Last sale', `${cell(p.saleDate, 'date')}${p.salePrice !== null && p.salePrice !== undefined ? `, ${cell(p.salePrice, 'money')}` : ''}`],
+    ['Last sale', `${cell(p.saleDate, 'date')}${cell(p.salePrice, 'money') !== NOT_RECORDED ? `, ${cell(p.salePrice, 'money')}` : ''}`],
   ];
 }
 // The columns of the side-by-side table when several parcels match.

@@ -50,11 +50,11 @@ function One({ dn, c, id, seen }) {
     <>
       <p className="small muted">{dn.parcel?.rowId ? W.PICKED_WORDS : v.by === 'parcel' ? 'Looked up by the parcel number on this deal.' : `Parcel ${c.tier === 'exact' ? W.MATCHED_ON : 'matched loosely: a direction or street type is missing on one side'}.`}</p>
       <div className="scroll"><table className="plain"><tbody>
-        {W.parcelRows(c.parcel).map(([k, x]) => <tr key={k}><th scope="row">{k}</th><td>{x}</td></tr>)}
+        {W.parcelRows(c.parcel, dn.classLabels).map(([k, x]) => <tr key={k}><th scope="row">{k}</th><td>{x}</td></tr>)}
       </tbody></table></div>
       <p className="small muted">{W.ONE_PARCEL_NOTE} {W.sourceLine(v.state.pulledOn, v.state.layers?.parcels?.edited)}. {W.CREDIT_PARCELS}.</p>
       {dn.lines.length ? <><h4>Checked against the deal</h4><ul>{dn.lines.map((l) => <li key={l}>{l}</li>)}</ul></> : null}
-      <h4>Commercial construction permits, last ten years</h4>
+      <h4>Commercial construction permits, last {dn.permitYears} years</h4>
       <Permits list={c.permits} />
       <p className="small muted">{W.PERMITS_NOTE} {W.sourceLine(v.state.pulledOn, v.state.layers?.permits?.edited, 'permit')}. {W.CREDIT_PERMITS}.</p>
       {dn.parcel ? <form action={clearParcelAction}><input type="hidden" name="id" value={id} /><input type="hidden" name="seen" value={seen} /><button type="submit">Clear the parcel on this deal</button></form> : null}
@@ -65,7 +65,6 @@ function One({ dn, c, id, seen }) {
 function Body({ d, id }) {
   const dn = d.denver;
   const seen = d.deal.updatedAt;
-  if (!dn.applicable) return <p className="muted">{dn.county ? W.notDenver(dn.countyName) : `These facts exist only for properties in the City and County of Denver. ${W.NO_COUNTY}`}</p>;
   if (dn.rulesFailed) return <p className="muted">{W.RULES_UNREADABLE}</p>;
   if (dn.figuresFailed) return <p className="muted">{W.FIGURES_UNREADABLE}</p>;
   if (dn.failed) return <p className="muted">{W.UNREADABLE}</p>;
@@ -84,6 +83,13 @@ function Body({ d, id }) {
 }
 
 export default function DenverPanel({ d, id }) {
+  const dn = d.denver;
+  // A deal whose county is set and is not Denver's draws nothing. With no county, one line, and only for a deal that may be in Denver (state CO or the Denver metro).
+  if (!dn.applicable) {
+    const p = d.deal.property ?? {};
+    if (dn.county || !(p.state === 'CO' || p.metro === '19740')) return null;
+    return <section className="sec" aria-labelledby="h-denver"><h2 id="h-denver">Denver parcel and permits</h2><p className="muted">{W.NO_COUNTY_LINE}</p></section>;
+  }
   return (
     <section className="sec" aria-labelledby="h-denver">
       <h2 id="h-denver">Denver parcel and permits <Chip kind="new">Display only</Chip></h2>

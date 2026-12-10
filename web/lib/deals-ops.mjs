@@ -52,7 +52,8 @@ export async function denverLoad(client, deal) {
   const { uow } = await mods();
   const p = deal?.property ?? {};
   const input = { county: p.county?.value ?? null, street: p.street ?? null, parcel: p.parcel?.value ?? null };
-  const paths = uow.dealDenverLoads(input);
+  let paths;
+  try { paths = uow.dealDenverLoads(input); } catch { return { skipped: false, failed: false, rulesFailed: true, input, read: () => null }; }   // a damaged or missing rule file: its own sentence, no error text
   if (!paths.length) return { skipped: true, failed: false, input, read: () => null };
   try {
     const docs = { ...(await client.load(paths)).docs };
@@ -68,10 +69,12 @@ function denverOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   const county = deal?.property?.county?.value ?? null;
   const out = { applicable: county === m.denver.DENVER_COUNTY, county, countyName: null, failed: !!loaded.failed, rulesFailed: false, figuresFailed: false, view: null, lines: [], staleDays: null, parcel: deal?.property?.parcel ?? null };
   if (county) out.countyName = m.fields.countyList().find((c) => c.fips === county)?.name ?? county;
-  if (!out.applicable || loaded.failed || loaded.skipped) return out;
+  if (!out.applicable) return out;
+  if (loaded.rulesFailed) { out.rulesFailed = true; return out; }
+  if (loaded.failed || loaded.skipped) return out;
   let rules;
   try { rules = (loadRules ?? m.denver.loadDenverRules)(); } catch { out.rulesFailed = true; return out; }
-  out.staleDays = rules.staleDays;
+  out.staleDays = rules.staleDays; out.permitYears = rules.permitYears; out.classLabels = rules.lists.classLabels;
   try {
     const p = deal.property ?? {};
     out.view = m.denver.denverFor({ county, street: p.street ?? null, parcel: p.parcel?.value ?? null }, loaded.read, rules, { now: t });
@@ -240,19 +243,27 @@ export async function pickDenverParcel(client, { id, parcel, seen = null, by }) 
   const { uow, deals, denver } = await mods();
   idOf(id);
   const who = need(by, 'Who picked the parcel');
+  if (typeof seen !== 'string' || !seen.trim()) throw new Error(deals.STALE_WORDS);   // the stale-page guard is not optional
   const num = denver.parcelNumberOf(parcel);
   if (!num) throw new Error('Denver parcel: the 13 digits of the schedule number.');
-  const loaded = await denverLoad(client, { property: { county: { value: denver.DENVER_COUNTY }, parcel: { value: num } } });
+  // The deal's own county and street first, in a read of deals/ alone: nothing from place/ is loaded for a deal that is not in Denver's county.
+  const snap = await client.load(uow.dealLoads(id));
+  const deal = snap.docs[`deals/${id}.json`];
+  if (!deal || typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error('There is no such deal.');
+  if (deal.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
+  const street = deal.property?.street ?? null;
+  const loaded = await denverLoad(client, { property: { county: { value: denver.DENVER_COUNTY }, street } });
+  if (loaded.rulesFailed) throw new Error('The Denver rules could not be read, so nothing was saved.');
   if (loaded.failed) throw new Error('The Denver tables could not be read just now, so nothing was saved.');
   let rules; try { rules = denver.loadDenverRules(); } catch { throw new Error('The Denver rules could not be read, so nothing was saved.'); }
-  const v = denver.denverFor({ county: denver.DENVER_COUNTY, parcel: num }, loaded.read, rules, {});
-  if (!v || v.status !== 'one') throw new Error('That parcel is not in the stored Denver tables, so it was not saved.');
+  const v = denver.denverFor({ county: denver.DENVER_COUNTY, street, parcel: null }, loaded.read, rules, {});
+  if (!v || !v.candidates?.some((c) => c.parcel.s === num)) throw new Error('That parcel is not one of this deal\'s matches. Nothing was changed.');
   const now = new Date().toISOString();
   const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
-    const deal = deals.readDealForWrite(dir, id);
-    if (!deal) throw new Error('There is no such deal.');
-    if (deal.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
-    return deals.saveInputs({ dir, id, patch: { ...(seen ? { seen } : {}), parcelPick: { value: num, asOf: v.state.pulledOn } }, by: who, now });
+    const cur = deals.readDealForWrite(dir, id);
+    if (!cur) throw new Error('There is no such deal.');
+    if (cur.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
+    return deals.saveInputs({ dir, id, patch: { seen, parcelPick: { value: num, asOf: v.state.pulledOn } }, by: who, now });
   });
   return result;
 }
@@ -260,10 +271,11 @@ export async function clearDenverParcel(client, { id, seen = null, by }) {
   const { uow, deals } = await mods();
   idOf(id);
   const who = need(by, 'Who cleared the parcel');
+  if (typeof seen !== 'string' || !seen.trim()) throw new Error(deals.STALE_WORDS);
   const now = new Date().toISOString();
   const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
     if (!deals.readDealForWrite(dir, id)) throw new Error('There is no such deal.');
-    return deals.saveInputs({ dir, id, patch: { ...(seen ? { seen } : {}), sourced: { 'property.parcel': null } }, by: who, now });
+    return deals.saveInputs({ dir, id, patch: { seen, sourced: { 'property.parcel': null } }, by: who, now });
   });
   return result;
 }
