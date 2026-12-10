@@ -104,7 +104,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/', 'people/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs). It cannot be narrowed to the bank files of the accounts whose routes are rebuilt: a unit of work loads its list once, before the action reads any account, so the keys are not known yet (a routes action knows its one account, which is why routesLoads can). It loads the bank files only: never the SBA 504 loans, the base, a saved search or the review list, and it never writes any sba504/ document (test/brands2.test.mjs)
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/', 'people/', 'deals/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs). It cannot be narrowed to the bank files of the accounts whose routes are rebuilt: a unit of work loads its list once, before the action reads any account, so the keys are not known yet (a routes action knows its one account, which is why routesLoads can). It loads the bank files only: never the SBA 504 loans, the base, a saved search or the review list, and it never writes any sba504/ document (test/brands2.test.mjs)
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],
@@ -150,7 +150,33 @@ export const LOADS = Object.freeze({
   // loads people/ (test/people-handoff.test.mjs); a deletion request does.
   peopleBuild: ['accounts/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'candidates/aliases.json', 'people/'],
   peopleShow: ['people/', 'suppression.json'],   // the directory, and the suppression list: a person suppressed after a build is hidden on read
+  // Deals and the underwriting calculator (docs/underwriting.md, src/deals.mjs): one loan and its property, with sourced numbers, and the
+  // saved runs of the calculator. Asset and loan detail for principals only: no model-facing action (research, draft, approve, call prep,
+  // call notes, the call desk, the sweep, the triage, scoring, routes, the people directory) loads deals/ (test/deals-handoff.test.mjs).
+  // deals: creating, editing and saving a run (dealLoads() narrows it to one deal). dealShow: the same, read only, with the stored CMBS loans
+  // the comparables are built from (dealShowLoads() narrows to one deal). Starting a deal from a stored row adds exactly that row's own
+  // document (dealStartLoads(rowId)). A deletion request (src/forget.mjs) loads deals/ too, because a deal's property name and street are
+  // typed text: it blanks one that names the person.
+  deals: ['deals/'],
+  dealShow: ['deals/', 'sources/edgar/loans.json'],
 });
+
+// One deal's own documents: the record and its saved runs. The id is checked before it becomes part of a path.
+export function dealLoads(id) {
+  if (!/^deal-[0-9a-f]{10}$/.test(String(id ?? ''))) throw new Error(`"${id}" is not a deal id.`);
+  return [`deals/${id}.json`, `deals/${id}/`];
+}
+export const dealShowLoads = (id) => [...dealLoads(id), 'sources/edgar/loans.json'];
+// Starting a deal from a stored row: the deals folder and the one document that holds the row. A county notice's id is <source>:<number>
+// (loans/docs/<source>.json and its parcel matches), a CMBS loan's is cmbs:<cik>:<asset>, an SBA 504 loan's is sba504:<hash>.
+export function dealStartLoads(rowId) {
+  const id = String(rowId ?? '');
+  if (/^cmbs:/.test(id)) return ['deals/', 'sources/edgar/loans.json'];
+  if (/^sba504:/.test(id)) return ['deals/', 'sba504/loans.json'];
+  const m = /^([a-z0-9][a-z0-9_-]{0,63}):.+/.exec(id);
+  if (!m) throw new Error(`"${id.slice(0, 40)}" is not a row id this tool can start a deal from.`);
+  return ['deals/', `loans/docs/${m[1]}.json`, `loans/parcels/${m[1]}.json`];
+}
 
 // The recording actions' load list, narrowed to the one account they record against.
 export function recordLoads(id) {

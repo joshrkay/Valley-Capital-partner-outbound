@@ -1,0 +1,294 @@
+// Deals (src/deals.mjs): creating one, changing its inputs, reading what a person types, starting one from a stored row (a county notice, a CMBS
+// loan, an SBA 504 loan), and saving runs. Every name, street and number is invented.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { makeDir, put } from './kit.mjs';
+import { readJson } from '../src/store.mjs';
+import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir, dealStartLoads, dealLoads, dealShowLoads } from '../src/uow.mjs';
+import { createDeal, saveInputs, saveRun, readDeal, readRuns, listDeals, startFromRow, parseForm, applyPatch, summaryOf, dealPath, runPath, newDealId, rowKind } from '../src/deals.mjs';
+import { validateDeal, titleOf } from '../src/dealfields.mjs';
+import { ASSUMPTIONS, loadUnderwriting } from '../src/underwrite.mjs';
+import { S, TODAY } from './deal-kit.mjs';
+
+const NOW = '2026-12-10T15:00:00.000Z';
+const BY = 'Pat Example';
+const rules = loadUnderwriting();
+const form = (o) => (k) => (Object.hasOwn(o, k) ? o[k] : null);
+
+const COUNTY_ID = 'example-county:2026-777001';
+const countyDir = () => {
+  const dir = makeDir();
+  put(dir, 'loans/docs/example-county.json', { [COUNTY_ID]: {
+    id: COUNTY_ID, sourceId: 'example-county', county: { fips: '48453', name: 'Example' }, state: 'TX', documentType: 'notice_of_trustee_sale',
+    dates: { recorded: '2026-11-11', sale: '2026-12-01' },
+    parties: [{ role: 'beneficiary', name: 'Example Hill Country Bank, N.A.' }, { role: 'grantor', name: 'Zephyrine Holdings LLC' }, { role: 'borrower', name: 'Quillon Borrower LLC' }],
+    property: { address: '4417 Quillon Way, Anytown, TX 78701', apn: '0000-00-0-00-005' },
+    amounts: { originalPrincipal: { value: 8765432, unit: 'dollars', basis: 'document' }, unpaidBalance: { value: 8100000, unit: 'dollars', basis: 'document', asOf: '2026-10-31' } },
+  } });
+  put(dir, 'loans/parcels/example-county.json', { matches: { [COUNTY_ID]: { status: 'matched', kind: 'commercial', sector: 'multifamily', checkedAt: '2026-11-20T10:00:00.000Z', parcels: [{ units: 30, codes: [{ code: '2212', value: 4000000 }] }, { units: 18, codes: [{ code: '2212', value: 2500000.5 }] }] } } });
+  return dir;
+};
+const CMBS_KEY = 'cmbs:1234567:7';
+const cmbsDir = (over = {}) => {
+  const dir = makeDir();
+  put(dir, 'sources/edgar/loans.json', { [CMBS_KEY]: {
+    key: CMBS_KEY, cik: '1234567', assetNumber: '7', trust: 'Example 2019-X1 Mortgage Trust', period: '2026-10-31', balance: 5400000, rate: 0.0525, maturity: '2027-05-01', postModificationMaturity: null,
+    paymentStatus: { code: '3', label: '90 or more days delinquent' }, primaryServicer: 'Sample Servicer Co', originator: 'Sample Originator Bank', specialServicer: 'Sample Special Servicing LLC', paidOff: false,
+    properties: [{ name: 'Zephyr Test Hotel', city: 'Testville', state: 'TX', county: 'Travis', zip: '78701', metro: { cbsa: '12420', label: 'Austin' }, sector: 'hospitality', type: { code: 'LO' }, units: 120, squareFeet: null, yearBuilt: 1999, occupancy: 0.71, dscr: 0.9, noi: 610000, valuation: 7500000, valuationDate: '2024-03-01' }],
+    ...over,
+  } });
+  return dir;
+};
+const SBA_ID = 'sba504:0123456789abcdef0123';
+const sbaDir = () => {
+  const dir = makeDir();
+  put(dir, 'sba504/loans.json', { [SBA_ID]: { id: SBA_ID, sector: 'hospitality', metro: { cbsa: '19740', label: 'Denver' }, projectCounty: 'Denver', projectState: 'CO', site: { street: '9 Owner Mailing Lane', city: 'Anytown', state: 'CO', zip: '80000' },
+    franchise: { name: 'Example Inns' }, lender: { name: 'Example Bank', city: 'Anytown', state: 'CO' }, firstMortgageDollars: 3200000, debentureDollars: 1800000, approvalDate: '2019-06-14', status: 'EXEMPT' } });
+  return dir;
+};
+// Runs fn inside a unit of work loaded with exactly `prefixes`: reading or writing anything else throws.
+const inUow = async (dir, prefixes, fn) => (await withUnitOfWork({ load: async (p) => snapshotFromDir(dir, p), flush: async (plan) => applyPlanToDir(plan, dir) }, prefixes, (root) => fn(root))).result;
+
+test('creating a deal: an id of the form deal-<10 hex>, a validated record at deals/<id>.json, who and when, no person field', () => {
+  const dir = makeDir();
+  const { id, deal } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville', metro: '12420' },
+    sourced: { 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-30' } }, interestOnly: false } });
+  assert.match(id, /^deal-[0-9a-f]{10}$/);
+  const stored = readJson(dealPath(dir, id));
+  assert.deepEqual(stored, deal);
+  assert.equal(stored.property.state, 'TX', 'the state follows the metro');
+  assert.deepEqual([stored.createdBy, stored.createdAt, stored.runCount, stored.startedFrom], [BY, NOW, 0, null]);
+  assert.deepEqual(stored.loan.balance, { value: 9000000, source: 'bank_tape', asOf: '2026-11-30', rowId: null });
+  assert.equal(titleOf(stored), 'Zephyr Test Hotel, Testville');
+  assert.doesNotThrow(() => validateDeal(stored));
+  assert.throws(() => createDeal({ dir, by: '', patch: {} }), /Who made the change is required/);
+  assert.throws(() => createDeal({ dir, by: BY, now: NOW, patch: { property: { name: 'Hotel a@b.test' } } }), /cannot contain an @/);
+  assert.throws(() => createDeal({ dir, by: BY, now: NOW, patch: { sourced: { 'loan.owner': { value: 1, source: 'broker', asOf: TODAY } } } }), /not a field of a deal/);
+  assert.throws(() => createDeal({ dir, by: BY, now: NOW, patch: { sourced: { 'loan.balance': { value: 1, source: 'rumour', asOf: TODAY } } } }), /where each number came from/);
+  assert.equal(listDeals(dir).length, 1);
+});
+
+test('a deal elsewhere is allowed: with no metro the state is typed; a metro overrides it', () => {
+  const dir = makeDir();
+  const { deal } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail', state: 'fl' } } });
+  assert.equal(deal.property.state, 'FL');
+  assert.ok(!deal.property.metro);
+  assert.throws(() => createDeal({ dir, by: BY, now: NOW, patch: { property: { state: 'Florida' } } }), /two-letter code/);
+  const { deal: d2 } = createDeal({ dir, by: BY, now: NOW, patch: { property: { metro: '19740', state: 'TX' } } });
+  assert.equal(d2.property.state, 'CO');
+});
+
+test('changing a number: a copied number a principal changes becomes their own estimate and remembers the row; unchanged stays as copied', () => {
+  const dir = cmbsDir();
+  const r = startFromRow({ dir, rowId: CMBS_KEY, by: BY, now: NOW });
+  const d = readDeal(dir, r.id);
+  assert.equal(d.loan.balance.rowId, CMBS_KEY);
+  const same = applyPatch(d, { sourced: { 'loan.balance': { value: 5400000, source: 'cmbs_filing', asOf: '2026-10-31' } } }, { by: BY, now: NOW });
+  assert.deepEqual(same.loan.balance, d.loan.balance);
+  const changed = applyPatch(d, { sourced: { 'loan.balance': { value: 5300000, source: 'cmbs_filing', asOf: '2026-10-31' } } }, { by: BY, now: NOW });
+  assert.deepEqual(changed.loan.balance, { value: 5300000, source: 'principal_estimate', asOf: '2026-12-10', rowId: null, copiedFrom: CMBS_KEY });
+  const cleared = applyPatch(d, { sourced: { 'loan.balance': null } }, { by: BY, now: NOW });
+  assert.equal(cleared.loan.balance, undefined);
+});
+
+test('overrides: the principal\'s estimate with who and when; the same value keeps its original who and when; blank removes it', () => {
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail' } } });
+  saveInputs({ dir, id, by: BY, now: NOW, patch: { overrides: { capRate: 0.08 } } });
+  assert.deepEqual(readDeal(dir, id).overrides.capRate, { value: 0.08, source: 'principal_estimate', by: BY, at: NOW });
+  const later = '2026-12-11T09:00:00.000Z';
+  assert.equal(saveInputs({ dir, id, by: 'Sam Example', now: later, patch: { overrides: { capRate: 0.08 } } }).changed, false);
+  assert.equal(readDeal(dir, id).overrides.capRate.by, BY);
+  saveInputs({ dir, id, by: 'Sam Example', now: later, patch: { overrides: { capRate: 0.085 } } });
+  assert.deepEqual([readDeal(dir, id).overrides.capRate.by, readDeal(dir, id).overrides.capRate.at], ['Sam Example', later]);
+  saveInputs({ dir, id, by: BY, now: later, patch: { overrides: { capRate: null } } });
+  assert.deepEqual(readDeal(dir, id).overrides, {});
+  assert.throws(() => saveInputs({ dir, id, by: BY, now: NOW, patch: { overrides: { madeUp: 1 } } }), /not an assumption/);
+  assert.throws(() => saveInputs({ dir, id: 'deal-ffffffffff', by: BY, now: NOW, patch: {} }), /No such deal/);
+});
+
+test('the form: percentages as people write them, dollars with commas, shown back as stored; every refusal is a plain reason', () => {
+  const dir = makeDir();
+  const { deal } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality' } } });
+  const { patch, errors } = parseForm(form({
+    form: 'deal', type: 'hospitality', name: 'Zephyr Test Hotel', street: '100-120 Example Street, Suite 4', city: 'Testville', metro: '12420', interestOnly: 'on',
+    'v:loan.balance': '9,000,000', 's:loan.balance': 'bank_tape', 'd:loan.balance': '2026-11-30',
+    'v:loan.rate': '6.5', 's:loan.rate': 'bank_tape', 'd:loan.rate': '2026-11-30',
+    'v:income.occupancy': '71.5%', 'v:property.size': '120', 'v:loan.paymentStatus': 'late_90_plus',
+    'o:capRate': '9.75', 'o:fcStateMonths': '5', 'o:fcStateLegal': '45,000', 'o:refiMinDscr': '1.5', 'o:targetReturn': '',
+  }), deal, { now: NOW });
+  assert.deepEqual(errors, []);
+  assert.equal(patch.sourced['loan.balance'].value, 9000000);
+  assert.equal(patch.sourced['loan.rate'].value, 0.065);
+  assert.equal(patch.sourced['income.occupancy'].value, 0.715);
+  assert.equal(patch.sourced['income.occupancy'].source, 'principal_estimate', 'no source chosen: the principal\'s own estimate');
+  assert.equal(patch.sourced['income.occupancy'].asOf, '2026-12-10');
+  assert.deepEqual(patch.overrides, { capRate: 0.0975, fcStateMonths: 5, fcStateLegal: 45000, refiMinDscr: 1.5, targetReturn: null });
+  assert.equal(patch.interestOnly, true);
+  const saved = applyPatch(deal, patch, { by: BY, now: NOW });
+  assert.equal(saved.property.street, '100-120 Example Street, Suite 4');
+  // Refusals.
+  const bad = parseForm(form({ 'v:loan.balance': '9M', 'v:loan.rate': '6,5', 'v:income.noi': 'a lot', 'v:loan.maturity': '12/31/2027', 'o:capRate': '150', 'o:fcStateMonths': '2.5', name: 'Pat <script>', 'd:loan.balance': 'x' }), deal, { now: NOW });
+  assert.equal(bad.errors.length, 7);
+  assert.ok(bad.errors.every((e) => /^[A-Z]/.test(e) && e.length > 20));
+  assert.match(bad.errors.join(' | '), /Unpaid balance: type dollars such as 9,000,000/);
+  assert.match(bad.errors.join(' | '), /Interest rate: type a percentage as people write it, such as 6.5/);
+  // A blank number clears it; a field the form does not carry is left alone.
+  const withBal = applyPatch(deal, { sourced: { 'loan.balance': { value: 5, source: 'broker', asOf: TODAY } } }, { by: BY, now: NOW });
+  assert.deepEqual(parseForm(form({ 'v:loan.balance': '  ' }), withBal, { now: NOW }).patch.sourced, { 'loan.balance': null });
+  assert.deepEqual(parseForm(form({}), withBal, { now: NOW }).patch, { property: {}, sourced: {}, overrides: {} });
+  // The unchecked box turns "interest only" off, only on the whole form.
+  assert.equal(parseForm(form({ form: 'deal' }), withBal, { now: NOW }).patch.interestOnly, false);
+  assert.ok(!('interestOnly' in parseForm(form({}), withBal, { now: NOW }).patch));
+  for (const k of Object.keys(ASSUMPTIONS)) assert.equal(parseForm(form({ [`o:${k}`]: '' }), withBal, { now: NOW }).patch.overrides[k], null);
+});
+
+test('starting from a county notice: the property\'s address, the stated balance, the parcel record\'s type, units and assessor value; never a party\'s name', async () => {
+  const dir = countyDir();
+  const r = await inUow(dir, dealStartLoads(COUNTY_ID), (root) => startFromRow({ dir: root, rowId: COUNTY_ID, by: BY, now: NOW }));
+  assert.equal(r.created, true);
+  assert.equal(r.id, newDealId(COUNTY_ID));
+  const d = readDeal(dir, r.id);
+  assert.deepEqual(d.startedFrom, { kind: 'county', rowId: COUNTY_ID });
+  assert.deepEqual([d.property.type, d.property.street, d.property.city, d.property.state, d.property.metro], ['multifamily', '4417 Quillon Way', 'Anytown', 'TX', '12420']);
+  assert.deepEqual(d.loan.balance, { value: 8100000, source: 'public_record', asOf: '2026-10-31', rowId: COUNTY_ID });
+  assert.deepEqual(d.property.size, { value: 48, source: 'public_record', asOf: '2026-11-20', rowId: COUNTY_ID });
+  assert.deepEqual(d.income.assessorValue, { value: 6500000.5, source: 'public_record', asOf: '2026-11-20', rowId: COUNTY_ID });
+  assert.equal(d.loan.rate, undefined);
+  const text = JSON.stringify(d);
+  for (const leak of ['Zephyrine', 'Quillon Borrower', 'Example Hill Country', 'party', 'borrower', 'grantor', '0000-00-0-00-005', '8765432']) assert.ok(!text.includes(leak), `the deal holds "${leak}"`);
+  assert.ok(r.notCopied.some((x) => /No party's name is copied/.test(x)));
+  // The same row again opens the same deal and changes nothing.
+  const again = await inUow(dir, dealStartLoads(COUNTY_ID), (root) => startFromRow({ dir: root, rowId: COUNTY_ID, by: 'Sam Example', now: '2026-12-12T00:00:00.000Z' }));
+  assert.deepEqual([again.id, again.existing, again.created], [r.id, true, false]);
+  assert.equal(readDeal(dir, r.id).createdBy, BY);
+  await assert.rejects(inUow(dir, dealStartLoads('example-county:nope'), (root) => startFromRow({ dir: root, rowId: 'example-county:nope', by: BY, now: NOW })), /not among the stored documents/);
+});
+
+test('a county notice with no confirmed property type leaves the type blank and says why', async () => {
+  const dir = countyDir();
+  put(dir, 'loans/parcels/example-county.json', { matches: {} });
+  const r = await inUow(dir, dealStartLoads(COUNTY_ID), (root) => startFromRow({ dir: root, rowId: COUNTY_ID, by: BY, now: NOW }));
+  assert.equal(readDeal(dir, r.id).property.type, undefined);
+  assert.ok(r.notCopied.some((x) => /parcel record does not confirm/.test(x)));
+});
+
+test('starting from a CMBS loan: balance, rate, maturity, status, the property\'s name and size, income and valuation, each from the filing with its date and the loan\'s key', async () => {
+  const dir = cmbsDir();
+  const r = await inUow(dir, dealStartLoads(CMBS_KEY), (root) => startFromRow({ dir: root, rowId: CMBS_KEY, by: BY, now: NOW }));
+  const d = readDeal(dir, r.id);
+  assert.deepEqual([d.property.type, d.property.name, d.property.city, d.property.metro, d.property.state], ['hospitality', 'Zephyr Test Hotel', 'Testville', '12420', 'TX']);
+  assert.deepEqual(d.property.size, { value: 120, source: 'cmbs_filing', asOf: '2026-10-31', rowId: CMBS_KEY });
+  assert.deepEqual(d.loan.balance, { value: 5400000, source: 'cmbs_filing', asOf: '2026-10-31', rowId: CMBS_KEY });
+  assert.equal(d.loan.rate.value, 0.0525);
+  assert.equal(d.loan.maturity.value, '2027-05-01');
+  assert.equal(d.loan.paymentStatus.value, 'late_90_plus');
+  assert.deepEqual(d.income.cmbsValuation, { value: 7500000, source: 'cmbs_filing', asOf: '2024-03-01', rowId: CMBS_KEY });
+  assert.equal(d.income.occupancy.value, 0.71);
+  assert.equal(d.income.noi.value, 610000);
+  assert.equal(d.property.street, undefined);
+  const text = JSON.stringify(d);
+  for (const leak of ['Sample Servicer', 'Sample Originator', 'Sample Special Servicing', 'Example 2019-X1']) assert.ok(!text.includes(leak), `the deal holds "${leak}"`);
+  assert.ok(r.notCopied.some((x) => /may not be a full year/.test(x)));
+  // A rate written as a percent in the filing (5.25) is read as 5.25 percent; one that cannot be a rate is not copied.
+  const dir2 = cmbsDir({ rate: 5.25 });
+  const r2 = startFromRow({ dir: dir2, rowId: CMBS_KEY, by: BY, now: NOW });
+  assert.equal(readDeal(dir2, r2.id).loan.rate.value, 0.0525);
+  const dir3 = cmbsDir({ rate: 77 });
+  assert.equal(readDeal(dir3, startFromRow({ dir: dir3, rowId: CMBS_KEY, by: BY, now: NOW }).id).loan.rate, undefined);
+  // A mixed-use property gives no type.
+  const dir4 = cmbsDir(); const f = readJson(join(dir4, 'sources/edgar/loans.json')); f[CMBS_KEY].properties[0].sector = 'mixed (may include retail)'; put(dir4, 'sources/edgar/loans.json', f);
+  assert.equal(readDeal(dir4, startFromRow({ dir: dir4, rowId: CMBS_KEY, by: BY, now: NOW }).id).property.type, undefined);
+});
+
+test('starting from an SBA 504 loan: the first mortgage as approved and the metro; the street is never copied, and the page is told the balance is not today\'s', async () => {
+  const dir = sbaDir();
+  const r = await inUow(dir, dealStartLoads(SBA_ID), (root) => startFromRow({ dir: root, rowId: SBA_ID, by: BY, now: NOW }));
+  const d = readDeal(dir, r.id);
+  assert.deepEqual([d.property.type, d.property.metro, d.property.state], ['hospitality', '19740', 'CO']);
+  assert.deepEqual(d.loan.balance, { value: 3200000, source: 'sba_504', asOf: '2019-06-14', rowId: SBA_ID });
+  assert.equal(d.property.street, undefined);
+  assert.equal(d.property.city, undefined);
+  const text = JSON.stringify(d);
+  for (const leak of ['Owner Mailing', 'Example Inns', 'Example Bank', '1800000']) assert.ok(!text.includes(leak), `the deal holds "${leak}"`);
+  assert.ok(r.notCopied.some((x) => /not today's balance/.test(x)));
+  assert.ok(r.notCopied.some((x) => /street is not copied/.test(x)));
+});
+
+test('row ids: only the three kinds, and each start loads only its own document', () => {
+  assert.deepEqual(['cmbs:1:2', 'sba504:abc', 'example-county:2026-1', 'nonsense', ''].map(rowKind), ['cmbs', 'sba504', 'county', null, null]);
+  assert.deepEqual(dealStartLoads('cmbs:1:2'), ['deals/', 'sources/edgar/loans.json']);
+  assert.deepEqual(dealStartLoads('sba504:abc'), ['deals/', 'sba504/loans.json']);
+  assert.deepEqual(dealStartLoads('example-county:2026-1'), ['deals/', 'loans/docs/example-county.json', 'loans/parcels/example-county.json']);
+  assert.throws(() => dealStartLoads('nonsense'), /not a row id/);
+  assert.throws(() => dealStartLoads('../etc:x'), /not a row id/);
+  assert.throws(() => startFromRow({ dir: makeDir(), rowId: 'nonsense', by: BY, now: NOW }), /not a row id/);
+  assert.deepEqual(dealLoads('deal-0a1b2c3d4e'), ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/']);
+  assert.deepEqual(dealShowLoads('deal-0a1b2c3d4e').slice(2), ['sources/edgar/loans.json']);
+  assert.throws(() => dealLoads('deal-../x'), /not a deal id/);
+});
+
+test('saving a run: versions in order, earlier ones stay readable and unchanged, the list row carries the latest run, and a run holds none of the deal\'s text', async () => {
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville', metro: '12420' },
+    sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-30' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-30' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' } } } });
+  const one = await inUow(dir, dealLoads(id), (root) => saveRun({ dir: root, id, by: BY, now: NOW, rules }));
+  assert.deepEqual([one.n, one.provisional], [1, true]);
+  const first = readJson(runPath(dir, id, 1));
+  assert.deepEqual([first.dealId, first.n, first.ranOn, first.by, first.at], [id, 1, '2026-12-10', BY, NOW]);
+  const text = JSON.stringify(first);
+  for (const leak of ['Zephyr Test Hotel', '100 Example Street', 'Testville']) assert.ok(!text.includes(leak), `the run holds "${leak}"`);
+  assert.ok(first.result.inputs.length && first.result.assumptions.length && first.result.exits.foreclose.highestBid > 0);
+  // Change an input and an assumption; a second run is a new version.
+  saveInputs({ dir, id, by: 'Sam Example', now: '2026-12-11T09:00:00.000Z', patch: { overrides: { capRate: 0.1 } } });
+  const two = await inUow(dir, dealLoads(id), (root) => saveRun({ dir: root, id, by: 'Sam Example', now: '2026-12-11T10:00:00.000Z', rules }));
+  assert.equal(two.n, 2);
+  const runs = readRuns(dir, id);
+  assert.deepEqual(runs.map((r) => [r.n, r.by]), [[1, BY], [2, 'Sam Example']]);
+  assert.deepEqual(readJson(runPath(dir, id, 1)), first, 'the first run is untouched');
+  assert.equal(runs[1].result.assumptions.find((a) => a.key === 'capRate').override.value, 0.1);
+  assert.equal(runs[0].result.assumptions.find((a) => a.key === 'capRate').override, null);
+  const deal = readDeal(dir, id);
+  assert.equal(deal.runCount, 2);
+  assert.deepEqual([deal.latest.n, deal.latest.ranOn, deal.latest.provisional], [2, '2026-12-11', true]);
+  const bids = Object.values(runs[1].result.exits).filter((e) => e.ok).map((e) => e.highestBid);
+  assert.deepEqual([deal.latest.bidLow, deal.latest.bidHigh], [Math.min(...bids), Math.max(...bids)]);
+  // The list row: live base value and loan-to-value, the latest saved run's bids.
+  const row = summaryOf(deal, { rules, now: '2026-12-11' });
+  assert.deepEqual([row.type, row.metro, row.balance, row.baseValue, row.latest.n], ['hospitality', 'Austin', 9000000, 10000000, 2]);
+  assert.equal(row.ltv, 0.9);
+  // A run number that is taken is refused, and a deal that cannot be worked out at all is not saved.
+  saveRun({ dir, id, by: BY, now: NOW, rules });
+  saveRun({ dir, id, by: BY, now: NOW, rules });
+  assert.equal(readDeal(dir, id).runCount, 4);
+  put(dir, `deals/${id}/run-0005.json`, { stray: true });
+  assert.throws(() => saveRun({ dir, id, by: BY, now: NOW, rules }), /already taken/);
+  const empty = createDeal({ dir, by: BY, now: NOW, patch: {} }).id;
+  assert.throws(() => saveRun({ dir, id: empty, by: BY, now: NOW, rules }), /Nothing to save: cannot be worked out: the property type/);
+  assert.throws(() => saveRun({ dir, id, by: '', now: NOW, rules }), /Who saved the run is required/);
+});
+
+test('a unit of work with only dealLoads(id) can edit and save one deal, and cannot read another or anything else', async () => {
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', { id: 'acme-bank' });
+  const a = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail' } } }).id;
+  const b = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail' } } }).id;
+  await inUow(dir, dealLoads(a), (root) => saveInputs({ dir: root, id: a, by: BY, now: NOW, patch: { property: { city: 'Testville' } } }));
+  assert.equal(readDeal(dir, a).property.city, 'Testville');
+  await assert.rejects(inUow(dir, dealLoads(a), (root) => readDeal(root, b)), /was not loaded/);
+  await assert.rejects(inUow(dir, dealLoads(a), (root) => readJson(join(root, 'accounts/acme-bank.json'), null)), /was not loaded/);
+});
+
+test('every deal field named in the record is a number with a source, an enumeration, or one of four short property fields: nothing else can be stored', () => {
+  const dir = makeDir();
+  const { deal } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail', name: 'Marigold Test Plaza', street: '300 Invented Road', city: 'Sampleton', metro: '38060' } } });
+  assert.deepEqual(Object.keys(deal.property).sort(), ['city', 'metro', 'name', 'state', 'street', 'type']);
+  for (const extra of [['property', 'owner'], ['loan', 'borrower'], ['loan', 'guarantor'], ['income', 'tenants']]) {
+    const d = structuredClone(deal); d[extra[0]] = { ...d[extra[0]], [extra[1]]: 'x' };
+    assert.throws(() => validateDeal(d), new RegExp(`"${extra[1]}"`));
+  }
+  assert.throws(() => validateDeal({ ...deal, notes: 'free text' }), /"notes"/);
+  assert.throws(() => validateDeal({ ...deal, comment: 'x' }), /"comment"/);
+  void S;
+});

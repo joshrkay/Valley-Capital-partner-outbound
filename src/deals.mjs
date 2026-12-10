@@ -1,0 +1,273 @@
+// Deals (docs/underwriting.md): one loan and the property behind it, for the firm's principals only, kept in the data folder as
+// deals/<id>.json, with each saved run of the calculator as deals/<id>/run-0001.json (immutable). Every number carries where it came from,
+// the date, and, for a number copied from a row the tool holds, that row's id. There is NO field for a borrower, owner, guarantor or any
+// individual, and no free-text notes. The property's name, street and city are the only typed text; a deletion request blanks a name or street
+// that names a person (src/forget.mjs). A saved run holds no text from the deal at all: numbers, sources, dates, row ids, assumptions and
+// outputs, plus the deal's id.
+//
+// Nothing here contacts anyone, calls a model, or reaches a message, a draft, a brief or a call script: no model-facing action loads deals/
+// (src/uow.mjs, test/deals-handoff.test.mjs).
+import { join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { readJson, writeJson, listFiles, safeId } from './store.mjs';
+import { TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty } from './dealfields.mjs';
+import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
+import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
+import { occupancyShare } from './comps.mjs';
+
+export const SCHEMA = 1;
+export const dealPath = (dir, id) => join(dir, 'deals', `${safeId(id)}.json`);
+export const runPath = (dir, id, n) => join(dir, 'deals', safeId(id), `run-${String(n).padStart(4, '0')}.json`);
+export const newDealId = (rowId = null) => `deal-${rowId ? createHash('sha256').update(String(rowId)).digest('hex').slice(0, 10) : randomBytes(5).toString('hex')}`;
+const today = (now) => now.slice(0, 10);
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const need = (v, what) => { const s = String(v ?? '').trim(); if (!s) throw new Error(`${what} is required.`); return s; };
+
+export const readDeal = (dir, id) => readJson(dealPath(dir, id), null);
+export function listDeals(dir) {
+  return listFiles(join(dir, 'deals'), '.json').map((f) => readJson(join(dir, 'deals', f), null)).filter((d) => d && ID_RE.test(d.id ?? '')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
+}
+export function readRuns(dir, id) {
+  safeId(id);
+  return listFiles(join(dir, 'deals', id), '.json').filter((f) => /^run-\d{4}\.json$/.test(f)).sort().map((f) => readJson(join(dir, 'deals', id, f), null)).filter(Boolean);
+}
+
+// ---- Changing a deal --------------------------------------------------------------------------------------------------------------
+const emptyDeal = (id, by, now, startedFrom = null) => ({ id, schema: SCHEMA, createdAt: now, createdBy: by, updatedAt: now, updatedBy: by, startedFrom, runCount: 0, latest: null, property: {}, loan: {}, income: {}, overrides: {} });
+
+// patch: { property: { type, name, street, city, state, metro }, sourced: { 'loan.balance': { value, source, asOf } | null }, interestOnly, overrides: { capRate: number | null } }.
+// Returns the changed copy, validated. `now` is an ISO timestamp.
+export function applyPatch(deal, patch, { by, now }) {
+  const who = need(by, 'Who made the change');
+  const next = clone(deal);
+  next.property ??= {}; next.loan ??= {}; next.income ??= {}; next.overrides ??= {};
+  const P = patch.property ?? {};
+  if ('type' in P) { if (P.type !== null && !Object.hasOwn(TYPES, P.type)) throw new Error('The property type must be hotel, apartments or retail.'); next.property.type = P.type; }
+  for (const k of ['name', 'street', 'city']) if (k in P) { const r = textCheck(k, P[k]); if (!r.ok) throw new Error(r.reason); next.property[k] = r.value; }
+  if ('metro' in P) { if (P.metro && !metroOf(P.metro)) throw new Error('The metro must be one of the six.'); next.property.metro = P.metro || null; }
+  if (next.property.metro) next.property.state = stateOfMetro(next.property.metro);
+  else if ('state' in P) { if (P.state && !/^[A-Za-z]{2}$/.test(P.state)) throw new Error('The state is a two-letter code such as TX.'); next.property.state = P.state ? P.state.toUpperCase() : null; }
+  for (const [path, v] of Object.entries(patch.sourced ?? {})) {
+    if (!FIELD_BY_PATH[path]) throw new Error(`"${path}" is not a field of a deal.`);
+    const prev = getPath(next, path) ?? null;
+    if (v === null) { setPath(next, path, undefined); continue; }
+    if (!Object.hasOwn(SOURCES, v.source)) throw new Error('Choose where each number came from.');
+    if (!validYmd(v.asOf)) throw new Error('Each number needs the date it is as of, year-month-day.');
+    let entry = { value: v.value, source: v.source, asOf: v.asOf, rowId: null };
+    if (prev) {
+      const same = prev.value === v.value, sameLabel = prev.source === v.source && prev.asOf === v.asOf;
+      if (same) entry = { ...prev, source: v.source, asOf: v.asOf };
+      else if (sameLabel && (prev.rowId || prev.copiedFrom)) entry = { value: v.value, source: 'principal_estimate', asOf: today(now), rowId: null, copiedFrom: prev.rowId ?? prev.copiedFrom };   // a copied number the principal changed is now their estimate
+    }
+    setPath(next, path, entry);
+  }
+  if ('interestOnly' in patch) next.loan.interestOnly = !!patch.interestOnly;
+  for (const [key, val] of Object.entries(patch.overrides ?? {})) {
+    if (!Object.hasOwn(ASSUMPTIONS, key)) throw new Error(`"${key}" is not an assumption.`);
+    if (val === null) { delete next.overrides[key]; continue; }
+    if (next.overrides[key]?.value === val) continue;
+    next.overrides[key] = { value: val, source: 'principal_estimate', by: who, at: now };
+  }
+  next.updatedAt = now; next.updatedBy = who;
+  return validateDeal(next, { catalogue: ASSUMPTIONS });
+}
+
+// What the web form sends, to a patch, or the plain reasons it was refused. `get(name)` returns the typed text, or null when the form has no such field.
+// Field names: type name street city metro state, interestOnly (a checkbox; form=deal marks the whole form), v:<path> s:<path> d:<path> for each
+// sourced number, o:<key> for each assumption. A blank number is cleared. A blank override goes back to the rule file's value.
+export function parseForm(get, deal, { now }) {
+  const errors = [], patch = { property: {}, sourced: {}, overrides: {} };
+  const t = (k) => { const v = get(k); return v === null || v === undefined ? null : String(v); };
+  if (t('type') !== null) { const v = t('type').trim(); if (v === '' ) patch.property.type = null; else if (Object.hasOwn(TYPES, v)) patch.property.type = v; else errors.push('Choose hotel, apartments or retail.'); }
+  for (const k of ['name', 'street', 'city']) if (t(k) !== null) { const r = textCheck(k, t(k)); if (r.ok) patch.property[k] = r.value; else errors.push(r.reason); }
+  if (t('metro') !== null) { const v = t('metro').trim(); if (!v || metroOf(v)) patch.property.metro = v || null; else errors.push('Choose one of the six metros, or none.'); }
+  if (t('state') !== null) { const v = t('state').trim().toUpperCase(); if (!v || /^[A-Z]{2}$/.test(v)) patch.property.state = v || null; else errors.push('The state is a two-letter code such as TX.'); }
+  if (t('form') === 'deal') patch.interestOnly = t('interestOnly') === 'on';
+  for (const f of FIELDS) {
+    const raw = t(`v:${f.path}`);
+    if (raw === null) continue;
+    const prev = getPath(deal, f.path);
+    if (!raw.trim()) { if (prev) patch.sourced[f.path] = null; continue; }
+    const r = parseField(f, raw, { now: today(now) });
+    if (!r.ok) { errors.push(r.reason); continue; }
+    const source = (t(`s:${f.path}`) ?? '').trim() || prev?.source || 'principal_estimate';
+    const asOf = (t(`d:${f.path}`) ?? '').trim() || prev?.asOf || today(now);
+    if (!Object.hasOwn(SOURCES, source)) { errors.push(`${f.short ?? f.label}: choose where it came from.`); continue; }
+    if (!validYmd(asOf)) { errors.push(`${f.short ?? f.label}: the "as of" date is year-month-day, such as 2026-12-31.`); continue; }
+    patch.sourced[f.path] = { value: r.value, source, asOf };
+  }
+  for (const [key, [label, unit]] of Object.entries(ASSUMPTIONS)) {
+    const raw = t(`o:${key}`);
+    if (raw === null) continue;
+    if (!raw.trim()) { patch.overrides[key] = null; continue; }
+    const r = parseOverride(unit, raw.trim().replace(/%$/, ''), label);
+    if (r.ok) patch.overrides[key] = r.value; else errors.push(r.reason);
+  }
+  return { patch, errors };
+}
+
+export function createDeal({ dir, by, now = new Date().toISOString(), patch = {} }) {
+  const who = need(by, 'Who made the change');
+  const id = newDealId();
+  const deal = applyPatch(emptyDeal(id, who, now), patch, { by: who, now });
+  writeJson(dealPath(dir, id), deal);
+  return { id, deal };
+}
+export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() }) {
+  const deal = readDeal(dir, id);
+  if (!deal) throw new Error('No such deal.');
+  const next = applyPatch(deal, patch, { by, now });
+  if (JSON.stringify(next) === JSON.stringify({ ...deal, updatedAt: next.updatedAt, updatedBy: next.updatedBy })) return { id, changed: false };
+  writeJson(dealPath(dir, id), next);
+  return { id, changed: true };
+}
+
+// ---- Saving a run -----------------------------------------------------------------------------------------------------------------
+// The result is computed here from the stored deal, never taken from the page. A run holds no text from the deal.
+export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting() }) {
+  const who = need(by, 'Who saved the run');
+  const deal = readDeal(dir, id);
+  if (!deal) throw new Error('No such deal.');
+  const result = underwrite({ deal, rules, now: today(now) });
+  if (result.ok === false) throw new Error(`Nothing to save: ${result.reason}.`);
+  const n = (deal.runCount ?? 0) + 1;
+  const file = runPath(dir, id, n);
+  if (readJson(file, null)) throw new Error('That run number is already taken. Reload the deal and try again.');
+  const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result };
+  writeJson(file, run);
+  const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok).map((e) => e.highestBid);
+  const latest = { n, ranOn: today(now), provisional: result.provisional, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
+  writeJson(dealPath(dir, id), { ...deal, runCount: n, latest, updatedAt: now, updatedBy: who });
+  return { id, n, provisional: result.provisional };
+}
+
+// ---- Starting from a row the tool already holds -----------------------------------------------------------------------------------
+const CMBS_STATUS = Object.freeze({ 0: 'current', A: 'current', B: 'current', 1: 'late_30', 2: 'late_60', 3: 'late_90_plus', 4: 'matured_performing', 5: 'matured_nonperforming' });
+const SECTOR_TYPES = Object.freeze({ hospitality: 'hospitality', multifamily: 'multifamily', retail: 'retail' });
+const ymdOr = (s, fallback) => (validYmd(s) ? s : fallback);
+const positive = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+
+export const rowKind = (rowId) => (/^cmbs:/.test(rowId) ? 'cmbs' : /^sba504:/.test(rowId) ? 'sba504' : /^[a-z0-9][a-z0-9_-]{0,63}:.+/.test(rowId) ? 'county' : null);
+
+// What each kind of row gives, as { property, sourced: { path: { value, source, asOf } }, notCopied: [plain reasons] }.
+// NEVER copied: a party's name (borrower, grantor, owner, holder, servicer), a mailing address, free text, a servicer's comments.
+function fromCounty({ dir, rowId, today: t }) {
+  const source = rowId.split(':')[0];
+  const docs = loadDocuments(dir, source) ?? {};
+  const doc = docs[rowId] ?? Object.values(docs).find((d) => d?.id?.toLowerCase() === rowId.toLowerCase());
+  if (!doc) throw new Error('That county document is not among the stored documents.');
+  const out = { property: {}, sourced: {}, notCopied: [], rowId: doc.id };
+  const when = documentDate(doc).date ?? t;
+  const asOf = ymdOr(doc.amounts?.unpaidBalance?.asOf, ymdOr(when, t));
+  const ub = doc.amounts?.unpaidBalance;
+  if (ub?.basis === 'document' && positive(ub.value)) out.sourced['loan.balance'] = { value: Math.round(ub.value * 100) / 100, source: 'public_record', asOf };
+  else out.notCopied.push('The document states no unpaid balance.');
+  const metro = metroOfCounty(doc.county?.fips);
+  if (metro) out.property.metro = metro.cbsa; else if (doc.state) out.property.state = String(doc.state).toUpperCase();
+  const addr = String(doc.property?.address ?? '').trim();
+  const m = /^(.+?),\s*([^,]+?),\s*([A-Za-z]{2})\s+\d{5}(?:-\d{4})?$/.exec(addr);
+  if (m) {
+    const s = textCheck('street', m[1]), c = textCheck('city', m[2]);
+    if (s.ok) out.property.street = s.value; else out.notCopied.push('The property\'s street address is not in a form this record accepts.');
+    if (c.ok) out.property.city = c.value;
+  } else if (addr) {
+    const s = textCheck('street', addr);
+    if (s.ok) out.property.street = s.value; else out.notCopied.push('The property\'s street address is not in a form this record accepts.');
+  }
+  const pm = readJson(join(dir, loanParcelsRel(source)), null)?.matches?.[doc.id];
+  if (pm?.status === 'matched' && pm.kind === 'commercial' && SECTOR_TYPES[pm.sector]) {
+    out.property.type = SECTOR_TYPES[pm.sector];
+    const pAsOf = ymdOr(String(pm.checkedAt ?? '').slice(0, 10), t);
+    const units = (pm.parcels ?? []).reduce((s, p) => s + (positive(p.units) ?? 0), 0);
+    if (pm.sector === 'multifamily' && units > 0) out.sourced['property.size'] = { value: units, source: 'public_record', asOf: pAsOf };
+    const value = (pm.parcels ?? []).flatMap((p) => p.codes ?? []).reduce((s, c) => s + (positive(c.value) ?? 0), 0);
+    if (value > 0) out.sourced['income.assessorValue'] = { value: Math.round(value * 100) / 100, source: 'public_record', asOf: pAsOf };
+  } else out.notCopied.push('The county\'s parcel record does not confirm a hotel, apartment or retail property, so the type is blank.');
+  out.notCopied.push('The notice states no rate, maturity or income, so those are blank. No party\'s name is copied.');
+  return out;
+}
+
+function fromCmbs({ dir, rowId, today: t }) {
+  const loans = readJson(join(dir, 'sources', 'edgar', 'loans.json'), {}) ?? {};
+  const loan = loans[rowId];
+  if (!loan) throw new Error('That CMBS loan is not among the stored loans.');
+  const out = { property: {}, sourced: {}, notCopied: [], rowId };
+  const p = (loan.properties ?? []).find((x) => x?.metro && SECTOR_TYPES[x.sector]) ?? (loan.properties ?? []).find((x) => x?.metro) ?? (loan.properties ?? [])[0];
+  if (!p) throw new Error('That loan has no property on file.');
+  if ((loan.properties ?? []).length > 1) out.notCopied.push(`The loan has ${loan.properties.length} properties; the first in a target metro was copied.`);
+  const asOf = ymdOr(loan.period, t);
+  const put = (path, value, a = asOf) => { if (value !== null && value !== undefined) out.sourced[path] = { value, source: 'cmbs_filing', asOf: a }; };
+  if (SECTOR_TYPES[p.sector]) out.property.type = SECTOR_TYPES[p.sector]; else out.notCopied.push('The property is mixed use or another type, so the type is blank.');
+  const n = textCheck('name', p.name), c = textCheck('city', p.city);
+  if (n.ok && n.value) out.property.name = n.value; else if (p.name) out.notCopied.push('The property\'s name is not in a form this record accepts.');
+  if (c.ok && c.value) out.property.city = c.value;
+  if (p.metro?.cbsa && metroOf(p.metro.cbsa)) out.property.metro = p.metro.cbsa; else if (/^[A-Za-z]{2}$/.test(p.state ?? '')) out.property.state = p.state.toUpperCase();
+  const size = positive(p.sector === 'retail' ? p.squareFeet : p.units);
+  if (size && Number.isInteger(size)) put('property.size', size);
+  if (Number.isInteger(p.yearBuilt) && p.yearBuilt >= 1800 && p.yearBuilt <= Number(t.slice(0, 4)) + 3) put('property.yearBuilt', p.yearBuilt);
+  const bal = positive(loan.balance);
+  if (bal) put('loan.balance', Math.round(bal * 100) / 100); else out.notCopied.push('The filing gives no current balance.');
+  const rate = positive(loan.rate);
+  if (rate) { const r = rate > 1 ? rate / 100 : rate; if (r > 0 && r <= 0.25) put('loan.rate', Number(r.toFixed(8))); else out.notCopied.push('The filing\'s interest rate is outside what this record accepts.'); }
+  const mat = ymdOr(loan.postModificationMaturity, ymdOr(loan.maturity, null));
+  if (mat) put('loan.maturity', mat);
+  const status = CMBS_STATUS[loan.paymentStatus?.code];
+  if (status) put('loan.paymentStatus', status);
+  if (typeof p.noi === 'number' && Number.isFinite(p.noi) && p.noi !== 0) { put('income.noi', Math.round(p.noi * 100) / 100); out.notCopied.push('The filing\'s net operating income is "the most recent", and may not be a full year: check it.'); }
+  const occ = occupancyShare(p.occupancy);
+  if (occ !== null) put('income.occupancy', Number(occ.toFixed(6)));
+  const val = positive(p.valuation);
+  if (val) put('income.cmbsValuation', Math.round(val * 100) / 100, ymdOr(p.valuationDate, asOf));
+  out.notCopied.push('The filing gives no lien position, street address or owner. None is copied.');
+  return out;
+}
+
+function fromSba({ dir, rowId, today: t }) {
+  const loans = readJson(join(dir, 'sba504', 'loans.json'), {}) ?? {};
+  const l = loans[rowId];
+  if (!l) throw new Error('That SBA 504 loan is not among the stored loans.');
+  const out = { property: {}, sourced: {}, notCopied: [], rowId };
+  if (l.sector && SECTOR_TYPES[l.sector]) out.property.type = SECTOR_TYPES[l.sector];
+  if (l.metro?.cbsa && metroOf(l.metro.cbsa)) out.property.metro = l.metro.cbsa; else if (/^[A-Za-z]{2}$/.test(l.projectState ?? '')) out.property.state = l.projectState.toUpperCase();
+  const fm = positive(l.firstMortgageDollars);
+  if (fm) out.sourced['loan.balance'] = { value: Math.round(fm * 100) / 100, source: 'sba_504', asOf: ymdOr(l.approvalDate, t) };
+  out.sourced['loan.lien'] = { value: 'first', source: 'sba_504', asOf: ymdOr(l.approvalDate, t) };
+  out.notCopied.push('The balance is the bank\'s first mortgage as approved, not today\'s balance: correct it.');
+  out.notCopied.push('The street is not copied: the file\'s street can be the owner\'s mailing address. No name is copied.');
+  out.notCopied.push('The file has no rate, maturity, income or bank certificate.');
+  return out;
+}
+
+export function startFromRow({ dir, rowId, by, now = new Date().toISOString() }) {
+  const who = need(by, 'Who started the deal');
+  const row = need(rowId, 'A row id');
+  if (!/^[A-Za-z0-9:_./-]{1,160}$/.test(row)) throw new Error('That is not a row id this tool can start a deal from.');
+  const kind = rowKind(row);
+  if (!kind) throw new Error('That is not a row id this tool can start a deal from.');
+  const id = newDealId(row);
+  const existing = readDeal(dir, id);
+  if (existing) return { id, existing: true, created: false, notCopied: [] };
+  const t = today(now);
+  const got = kind === 'county' ? fromCounty({ dir, rowId: row, today: t }) : kind === 'cmbs' ? fromCmbs({ dir, rowId: row, today: t }) : fromSba({ dir, rowId: row, today: t });
+  let deal = emptyDeal(id, who, now, { kind, rowId: got.rowId });
+  const sourced = Object.fromEntries(Object.entries(got.sourced).map(([p, v]) => [p, v]));
+  deal = applyPatch(deal, { property: got.property, sourced }, { by: who, now });
+  // The copied numbers carry the row's id.
+  for (const path of Object.keys(sourced)) setPath(deal, path, { ...getPath(deal, path), rowId: got.rowId });
+  validateDeal(deal, { catalogue: ASSUMPTIONS });
+  writeJson(dealPath(dir, id), deal);
+  return { id, existing: false, created: true, kind, copied: Object.keys(sourced), notCopied: got.notCopied };
+}
+
+// ---- Seeing a deal ----------------------------------------------------------------------------------------------------------------
+// The list row: the deal's own numbers and a live base value and loan-to-value, with the bids of the latest SAVED run.
+export function summaryOf(deal, { rules = loadUnderwriting(), now }) {
+  const r = underwrite({ deal, rules, now });
+  return {
+    id: deal.id, type: deal.property?.type ?? null, metro: deal.property?.metro ? metroOf(deal.property.metro)?.label ?? null : null, state: deal.property?.state ?? null,
+    balance: deal.loan?.balance?.value ?? null,
+    baseValue: r.values?.baseValue?.ok ? r.values.baseValue.base : null,
+    ltv: r.position?.ltv?.ok ? r.position.ltv.ltv : null,
+    latest: deal.latest ?? null,
+  };
+}
