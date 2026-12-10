@@ -13,7 +13,7 @@ import * as actions from '../lib/deals-actions.mjs';
 import * as pages from '../lib/deals-pages.mjs';
 import * as engineFields from '../../src/dealfields.mjs';
 import { STALE_WORDS } from '../../src/deals.mjs';
-import { dollars, dollarsWhole, percent, typed, typedAssumption, shownAssumption, dateWords, listRow } from '../lib/deals-view.mjs';
+import { NOT_WORKED_OUT, dollars, dollarsWhole, percent, typed, typedAssumption, shownAssumption, dateWords, listRow } from '../lib/deals-view.mjs';
 
 const URL_ = 'https://example-project.supabase.test';
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -306,8 +306,8 @@ test('a percentage typed as a decimal is refused through the page\'s own path, w
 
 test('the list says "no bid meets the target" for a run with no real bid, and the comparables panel is marked while its filter values are placeholders', async () => {
   const row = (latest) => listRow({ id: 'deal-0a1b2c3d4e', runCount: 1 }, { type: 'retail', metro: 'Austin', balance: 1, baseValue: 1, ltv: 1, latest }, () => 'Retail');
-  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, bidLow: null, bidHigh: null }).noBid, true);
-  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, bidLow: 5, bidHigh: 9 }).noBid, false);
+  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, exitsWorked: 3, bidLow: null, bidHigh: null }).noBid, true);
+  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, exitsWorked: 3, bidLow: 5, bidHigh: 9 }).noBid, false);
   assert.equal(row(null).noBid, false);
   const { client } = setup();
   const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
@@ -332,4 +332,28 @@ test('the pages need no migration: the documents table\'s own path rule, read fr
   for (const p of ['deals/../x.json', 'deals/x.jsonl', 'deals/a b.json', '/deals/x.json']) assert.ok(!allowed.test(p) || forbiddenA.test(p) || forbiddenB.test(p), `${p} would be refused`);
   assert.match(migration, /create policy documents_read on public\.documents for select to authenticated using \(public\.is_principal\(\)\);/);
   assert.match(migration, /revoke all on public\.principals, public\.documents, public\.log_lines, public\.candidates, public\.jobs from anon, authenticated;/);
+});
+
+test('a run where nothing could be worked out reads as "Not worked out: inputs are missing", never as a finished calculation and never as "No bid meets the target"', async () => {
+  const row = (latest) => listRow({ id: 'deal-0a1b2c3d4e', runCount: 1 }, { type: 'hospitality', metro: 'Austin', balance: null, baseValue: null, ltv: null, latest }, () => 'Hotel');
+  const none = row({ n: 1, ranOn: '2026-12-10', at: '2026-12-10T10:00:00.000Z', provisional: false, exitsWorked: 0, bidLow: null, bidHigh: null });
+  assert.deepEqual([none.notWorked, none.noBid], [true, false]);
+  assert.deepEqual([row({ n: 1, ranOn: '2026-12-10', provisional: false, exitsWorked: 2, bidLow: null, bidHigh: null }).notWorked, row(null).notWorked], [false, false]);
+  assert.equal(NOT_WORKED_OUT, 'Not worked out: inputs are missing');
+  // Through the real path: a deal with only a type and a metro can be saved as a run, and every place that shows it says so.
+  const { client } = setup();
+  const { id } = await ops.createDeal(client, { get: getter({ type: 'hospitality', metro: '12420' }), by: 'Pat Example' });
+  const saved = await ops.saveDealRun(client, { id, by: 'Pat Example' });
+  assert.equal(saved.n, 1);
+  const p = await ops.dealPage(client, id, { run: '1' });
+  assert.equal(p.shown.exitsWorked, 0);
+  assert.deepEqual(p.saved.map((r) => r.notWorked), [true]);
+  const l = await ops.dealsList(client, { now: new Date('2026-12-10T12:00:00Z') });
+  const r = listRow(l.rows[0].deal, l.rows[0].summary, () => 'x');
+  assert.deepEqual([r.notWorked, r.noBid, r.bidLow], [true, false, null]);
+  // The pages carry the sentence in place of the Final chip, the no-bid text and the "every assumption confirmed" note.
+  for (const f of ['app/deals/page.jsx', 'app/deals/[id]/page.jsx', 'app/deals/[id]/outputs.jsx']) assert.match(readFileSync(join(WEB, f), 'utf8'), /NOT_WORKED_OUT/, f);
+  assert.match(readFileSync(join(WEB, 'app/deals/[id]/outputs.jsx'), 'utf8'), /result\.exitsWorked === 0\s*\? <Note tone="warn" role="note"><span><b>\{NOT_WORKED_OUT\}\.<\/b> None of the three ways out could be worked out, so nothing here is a finished calculation/);
+  assert.match(readFileSync(join(WEB, 'app/deals/page.jsx'), 'utf8'), /x\.notWorked \? <span className="muted">\{NOT_WORKED_OUT\}<\/span> : x\.noBid/);
+  assert.match(readFileSync(join(WEB, 'app/deals/page.jsx'), 'utf8'), /\{x\.notWorked \? <span className="muted small">\{NOT_WORKED_OUT\}<\/span> : <Chip kind=\{x\.provisional/);
 });

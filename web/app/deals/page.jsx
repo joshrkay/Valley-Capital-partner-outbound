@@ -3,7 +3,7 @@
 // provisional. Nothing here contacts anyone or reaches a message, a draft, a brief or a model.
 import { requirePrincipal } from '../../lib/session.mjs';
 import { listData } from '../../lib/deals-pages.mjs';
-import { listRow, dollarsWhole, percent, dateWords, NA } from '../../lib/deals-view.mjs';
+import { listRow, dollarsWhole, percent, dateWords, NA, NOT_WORKED_OUT } from '../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../ui.jsx';
 import { createDealAction, startDealAction } from './actions.js';
 
@@ -41,8 +41,8 @@ export default async function Deals() {
                       <td className="num">{dollarsWhole(x.balance)}</td>
                       <td className="num">{dollarsWhole(x.baseValue)}</td>
                       <td className="num">{percent(x.ltv, 1)}</td>
-                      <td className="num">{x.noBid ? <span className="muted">No bid meets the target</span> : x.bidLow === null ? NA : `${dollarsWhole(x.bidLow)} to ${dollarsWhole(x.bidHigh)}`}</td>
-                      <td>{x.ranOn ? <>{dateWords(x.ranOn)} <Chip kind={x.provisional ? 'new' : 'done'}>{x.provisional ? 'Provisional' : 'Final'}</Chip></> : <span className="muted">None saved</span>}</td>
+                      <td className="num">{x.notWorked ? <span className="muted">{NOT_WORKED_OUT}</span> : x.noBid ? <span className="muted">No bid meets the target</span> : x.bidLow === null ? NA : `${dollarsWhole(x.bidLow)} to ${dollarsWhole(x.bidHigh)}`}</td>
+                      <td>{x.ranOn ? <>{dateWords(x.ranOn)} {x.notWorked ? <span className="muted small">{NOT_WORKED_OUT}</span> : <Chip kind={x.provisional ? 'new' : 'done'}>{x.provisional ? 'Provisional' : 'Final'}</Chip>}</> : <span className="muted">None saved</span>}</td>
                     </tr>
                   );
                 })}</tbody>

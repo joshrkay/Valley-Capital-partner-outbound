@@ -1,6 +1,6 @@
 // What the calculator worked out: the three values, the position, the three ways out with the highest bid for each, the sensitivity grid, and every
 // input and assumption it used. It states assumptions; it does not recommend a bid. The same component shows today's calculation and a saved run.
-import { dollars, percent, ratio, monthsWords, dateWords, shownAssumption, sourceWords, NA } from '../../../lib/deals-view.mjs';
+import { dollars, percent, ratio, monthsWords, dateWords, shownAssumption, sourceWords, NA, NOT_WORKED_OUT } from '../../../lib/deals-view.mjs';
 import { Chip, Note, Disclosure } from '../../ui.jsx';
 
 const Cannot = ({ x }) => <p className="muted">{x.reason}</p>;
@@ -98,7 +98,9 @@ export default function Outputs({ result, sizeUnit }) {
   if (result.ok === false) return <Note tone="warn" role="note"><span>{result.reason}.</span></Note>;
   return (
     <>
-      {result.provisional
+      {result.exitsWorked === 0
+        ? <Note tone="warn" role="note"><span><b>{NOT_WORKED_OUT}.</b> None of the three ways out could be worked out, so nothing here is a finished calculation. The parts below say what is missing.</span></Note>
+        : result.provisional
         ? <Note tone="warn" role="note"><span><b>Provisional.</b> This calculation uses {result.provisionalBecause.length} rule-file value{result.provisionalBecause.length === 1 ? '' : 's'} that no principal has confirmed. Confirm them in <code>underwriting.json</code>, or give your own for this deal.</span></Note>
         : <Note tone="info" role="note"><span>Every assumption used is either confirmed in the rule file or your own for this deal.</span></Note>}
       {result.warnings.length ? <div className="banner warn" role="note"><ul>{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div> : null}

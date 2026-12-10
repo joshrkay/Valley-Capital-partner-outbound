@@ -3,7 +3,7 @@
 import { cache } from 'react';
 import { requirePrincipal as signedIn } from '../../../lib/session.mjs';
 import { dealData } from '../../../lib/deals-pages.mjs';
-import { dateWords } from '../../../lib/deals-view.mjs';
+import { dateWords, NOT_WORKED_OUT } from '../../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../../ui.jsx';
 import { saveRunAction } from '../actions.js';
 import InputsForm from './inputs-form.jsx';
@@ -56,7 +56,7 @@ export default async function Deal({ params, searchParams }) {
           <h2 id="h-runs">Saved runs ({d.saved.length})</h2>
           {d.saved.length ? (
             <ul>{[...d.saved].reverse().map((r2) => (
-              <li key={r2.n}><a href={`/deals/${id}?run=${r2.n}`}>Run {r2.n}</a>, {dateWords(r2.ranOn)}, saved by {r2.by} <Chip kind={r2.provisional ? 'new' : 'done'}>{r2.provisional ? 'Provisional' : 'Final'}</Chip></li>
+              <li key={r2.n}><a href={`/deals/${id}?run=${r2.n}`}>Run {r2.n}</a>, {dateWords(r2.ranOn)}, saved by {r2.by} {r2.notWorked ? <span className="muted small">{NOT_WORKED_OUT}</span> : <Chip kind={r2.provisional ? 'new' : 'done'}>{r2.provisional ? 'Provisional' : 'Final'}</Chip>}</li>
             ))}</ul>
           ) : <p className="muted">None saved yet.</p>}
         </section>

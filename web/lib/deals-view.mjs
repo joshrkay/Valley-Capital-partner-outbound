@@ -57,6 +57,9 @@ export function sourceWords(s, sources) {
   return `${label}, as of ${dateWords(s.asOf)}`;
 }
 
+// What a run where no way out could be worked out says, on the list and on the page: it is a true record of what was known, never a finished calculation.
+export const NOT_WORKED_OUT = 'Not worked out: inputs are missing';
+
 // One output's status line for a part that could not be worked out: the reason as the calculator wrote it.
 export const cannot = (x) => (x && x.ok === false ? x.reason : null);
 
@@ -66,6 +69,6 @@ export function listRow(deal, summary, titleOf) {
   return {
     id: deal.id, title: titleOf(deal), type: summary.type, metro: summary.metro ?? summary.state ?? NA,
     balance: summary.balance, baseValue: summary.baseValue, ltv: summary.ltv,
-    bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null, noBid: !!l && (l.bidLow ?? null) === null, ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, runs: deal.runCount ?? 0,
+    bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null, notWorked: !!l && l.exitsWorked === 0, noBid: !!l && l.exitsWorked > 0 && (l.bidLow ?? null) === null, ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, runs: deal.runCount ?? 0,
   };
 }
