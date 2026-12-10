@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDir, put } from './kit.mjs';
 import { manyRows } from './austin-kit.mjs';
-import { NOT_DECIDED } from '../src/austin.mjs';
+import { NOT_DECIDED, TERMS_CHANGED } from '../src/austin.mjs';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const PRELOAD = join(REPO, 'test', 'austin-cli-preload.mjs');
@@ -47,4 +47,33 @@ test('the file import is not gated, reads only named columns and makes no reques
   assert.ok(existsSync(join(dir, 'place/austin/state.json')));
   const missing = cli(makeDir(), ['sources', 'run', 'austin', '--from-file', join(from, 'nope')], join(makeDir(), 'l'));
   assert.notEqual(missing.code, 0);
+});
+
+// The spike through the real command line, with the fake City service (test/austin-cli-fake-preload.mjs). The command line reads config.json from the repository root only, so the
+// preload answers that one read with the shipped file plus a recorded test decision; the file itself is untouched (and still says enabled false).
+function spikeCli(mode) {
+  const dir = makeDir(), log = join(makeDir(), 'requests.log');
+  const env = { PATH: process.env.PATH, OUTBOUND_DATA_DIR: dir, FAKE_LOG: log, FAKE_MODE: mode };
+  let r;
+  try { r = { out: execFileSync(process.execPath, ['--import', join(REPO, 'test', 'austin-cli-fake-preload.mjs'), join(REPO, 'cli.mjs'), 'sources', 'run', 'austin', '--spike'], { env, encoding: 'utf8', stdio: 'pipe' }), code: 0 }; } catch (e) { r = { out: String(e.stdout), code: e.status }; }
+  return { ...r, requests: logOf(log).split('\n').filter(Boolean), dir };
+}
+test('the spike through the command line: a changed description stops it after the metadata with the sentence and a non-zero exit; a failed metadata request does too, with no address; good metadata exits 0 with five requests', () => {
+  assert.equal(JSON.parse(readFileSync(join(REPO, 'config.json'), 'utf8')).place.austin.enabled, false, 'the shipped file is not the fixture');
+  const changed = spikeCli('desc');
+  assert.equal(changed.code, 1, changed.out);
+  assert.equal(changed.requests.length, 1);
+  assert.ok(changed.out.includes(TERMS_CHANGED), changed.out);
+  const o = JSON.parse(changed.out);
+  assert.deepEqual([o.outcome, o.reason, o.requests, o.metaOk, o.sampled], ['failed', 'terms_changed', 1, false, 0]);
+  const down = spikeCli('meta404');
+  assert.equal(down.code, 1, down.out);
+  assert.equal(JSON.parse(down.out).error, 'The City\'s metadata could not be read (HTTP 404), so nothing more was requested.');
+  assert.doesNotMatch(down.out, /https?:|austintexas|\/api\/views/);
+  const good = spikeCli('ok');
+  assert.equal(good.code, 0, good.out);
+  assert.equal(good.requests.length, 5);
+  const g = JSON.parse(good.out);
+  assert.deepEqual([g.outcome, g.metaOk, g.requests], ['spike', true, 5]);
+  assert.deepEqual(walk(join(good.dir, 'place')), []);
 });

@@ -137,7 +137,7 @@ export function requestProblems(rules, req) {
   if (select !== undefined) {
     for (const part of select.split(',').flatMap((p) => p.split(/\)\s*,/))) {
       const f = part.trim().replace(/ as \w+$/, '').replace(/^(?:sum|max|count)\(/, '').replace(/\)$/, '');
-      if (f !== '*' && f !== '' && !rules.fields.includes(f) && !['n', 'u', 's', 'uc', 'sc'].includes(f)) out.push('$select names a field outside the allow-list');
+      if (f !== '*' && f !== '' && !rules.fields.includes(f) && !['n', 'u', 's'].includes(f)) out.push('$select names a field outside the allow-list');
     }
   }
   return out;

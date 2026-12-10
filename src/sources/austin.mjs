@@ -135,9 +135,15 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
   const pace = newPace(rules, sleep), tally = { requests: 0 };
   const year = yearFrom(rules, now);
   const out = { outcome: 'spike', requests: 0, written: 0, metaOk: null, count: null, latest: null, sampled: 0, fieldNames: [], otherFieldNames: 0, conform: {}, years: {}, supply: { groups: null, cut: null, conform: {} } };
-  const once = async (r, req) => { await pace(); return ask(r, req, { fetchImpl, sleep, pace, tally }).catch((e) => ({ __error: failure(e) })); };
+  // An error text in the spike's output never carries an address: the request's own sentence is cut back to its status.
+  const plain = (e) => failure(e).replace(/ from https?:\/\/\S*/g, '').replace(/https?:\/\/\S*/g, 'the City');
+  const once = async (r, req) => { await pace(); return ask(r, req, { fetchImpl, sleep, pace, tally }).catch((e) => ({ __error: plain(e) })); };
   const meta = await once(rules, buildRequest(rules, 'meta'));
-  if (meta.__error) { out.error = meta.__error; out.requests = tally.requests; return out; }
+  if (meta.__error) {
+    const status = /\bHTTP (\d{3})\b/.exec(meta.__error)?.[1];
+    const error = `The City's metadata could not be read${status ? ` (HTTP ${status})` : ''}, so nothing more was requested.`;
+    return { ...out, outcome: 'failed', action: 'refused', reason: 'metadata_failed', error, errors: [error], requests: tally.requests };
+  }
   const m = readMeta(meta, rules);
   out.metaOk = m.ok;
   if (!m.ok && m.terms) {   // the same promise as the plan: when the City's terms text changed, nothing is requested beyond the metadata
@@ -171,6 +177,24 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
   const sj = await once(small, buildRequest(small, 'supply', { year }));
   if (!sj.__error && Array.isArray(sj)) {
     out.supply.groups = sj.length; out.supply.cut = sj.length >= sample;
+    // Counts only, no value: whether the City's count(column) leaves out the permits with no value. A count below the group's permits is the proof; a count above 0 beside no sum is the sign of a service
+    // that counts every permit (the pull refuses on such a group).
+    const tally2 = () => ({ countBelowPermits: 0, noSumAndCountZero: 0, noSumAndCountAboveZero: 0, countAbovePermits: 0 });
+    const evidence = { units: tally2(), floorArea: tally2() };
+    const whole = (v) => (/^\d{1,12}$/.test(String(v ?? '').trim()) ? Number(String(v).trim()) : null);
+    for (const r of sj) {
+      const n = whole(r?.n);
+      if (n === null) continue;
+      for (const [field, sumKey, countKey] of [['units', 'u', 'uc'], ['floorArea', 's', 'sc']]) {
+        const c = whole(r?.[countKey]), t = evidence[field], noSum = r?.[sumKey] === null || r?.[sumKey] === undefined || String(r[sumKey]).trim() === '';
+        if (c === null) continue;
+        if (c < n) t.countBelowPermits += 1;
+        if (c > n) t.countAbovePermits += 1;
+        if (noSum && c === 0) t.noSumAndCountZero += 1;
+        if (noSum && c > 0) t.noSumAndCountAboveZero += 1;
+      }
+    }
+    out.supply.figureCountEvidence = evidence;
     out.supply.conform = { zip5: sj.filter((r) => /^\d{5}$/.test(String(r?.original_zip ?? ''))).length, numbers: sj.filter((r) => /^\d{1,12}$/.test(String(r?.n ?? ''))).length, figureCounts: sj.filter((r) => ['uc', 'sc'].every((k) => /^\d{1,12}$/.test(String(r?.[k] ?? '')))).length };
   } else if (sj.__error) out.supply.error = sj.__error;
   out.requests = tally.requests;

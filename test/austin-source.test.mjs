@@ -426,3 +426,69 @@ test('the spike with a metadata problem that is not about the terms goes on to s
   assert.deepEqual([good.outcome, good.metaOk, good.requests, good.metaProblem], ['spike', true, 5, undefined]);
   assert.ok(good.supply.groups > 0 && good.supply.conform.figureCounts === good.supply.groups);
 });
+
+const figureRows = () => {
+  const at = (i, o) => rowAttrs({ project_id: String(9100001 + i), permit_number: `9126-${String(100001 + i)} BP`, original_address1: `${901 + i} E QUILLON WAY`, ...o });
+  const RETAIL = 'C- 327 Stores & Customer Services';
+  return [at(0, { original_zip: '78791', housing_units: '118' }), at(1, { original_zip: '78791', housing_units: undefined }),   // a mixed units group
+    at(2, { original_zip: '78792', permit_class: RETAIL, housing_units: undefined, total_new_add_sqft: '5000' }), at(3, { original_zip: '78792', permit_class: RETAIL, housing_units: undefined, total_new_add_sqft: undefined }),   // a mixed floor-area group
+    at(4, { original_zip: '78793', housing_units: undefined }), at(5, { original_zip: '78793', housing_units: undefined }),   // no unit figure at all
+    at(6, { original_zip: '78794', housing_units: '10' }), at(7, { original_zip: '78794', housing_units: '20' })];   // all present
+};
+
+test('the spike counts, without any value, what shows whether the City\'s count leaves out permits with no value, for units and for floor area; a service that counts every permit shows in the tally and the pull then refuses', async () => {
+  const good = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: fakeAustin({ rows: figureRows() }).fetchImpl, sleep });
+  assert.deepEqual(good.supply.figureCountEvidence, {
+    units: { countBelowPermits: 3, noSumAndCountZero: 2, noSumAndCountAboveZero: 0, countAbovePermits: 0 },
+    floorArea: { countBelowPermits: 1, noSumAndCountZero: 0, noSumAndCountAboveZero: 0, countAbovePermits: 0 } });
+  // A service whose count is count(*): no count is below its permits, and the groups with no sum carry a count above 0.
+  const every = fakeAustin({ rows: [...manyRows(40), ...figureRows()], countEvery: true });
+  const spike = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: every.fetchImpl, sleep });
+  const u = spike.supply.figureCountEvidence.units;
+  assert.deepEqual([u.countBelowPermits, u.noSumAndCountZero, u.countAbovePermits], [0, 0, 0]);
+  assert.ok(u.noSumAndCountAboveZero >= 2);
+  const dir = makeDir();
+  const r = await run(dir, fakeAustin({ rows: [...manyRows(40), ...figureRows()], countEvery: true }));
+  assert.deepEqual([r.outcome, r.errors], ['failed', ['a count of permits with a figure from the City did not fit its group, so nothing was stored']]);
+  assert.deepEqual(walk(join(dir, 'place')), []);
+  assert.doesNotMatch(JSON.stringify(spike), /https?:|QUILLON|78791/);
+});
+
+test('the spike never puts an address in its output: a failed metadata request is a failed run with a fixed sentence and a status, and a failed page or grouped request names only the status', async () => {
+  const down = fakeAustin({ failMeta: 500 });
+  const s = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: down.fetchImpl, sleep });
+  assert.deepEqual([s.outcome, s.action, s.reason, s.metaOk, s.error, s.errors], ['failed', 'refused', 'metadata_failed', null, 'The City\'s metadata could not be read (HTTP 500), so nothing more was requested.', ['The City\'s metadata could not be read (HTTP 500), so nothing more was requested.']]);
+  assert.doesNotMatch(JSON.stringify(s), /https?:|austintexas|api\/views/);
+  const page = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: fakeAustin({ failStatus: 400 }).fetchImpl, sleep });
+  assert.equal(page.outcome, 'spike');
+  assert.equal(page.error, 'page:0: HTTP 400');
+  assert.doesNotMatch(JSON.stringify(page), /https?:|austintexas|resource\//);
+});
+
+test('a hand-download CSV of the supply answer: the counts are read from their columns (a mixed group stores "1 with no figure"), and an old-shape CSV with sums and no counts is refused', () => {
+  const mk = (csv) => {
+    const from = makeDir();
+    put(from, 'permits.json', manyRows(60));
+    put(from, 'supply.csv', csv);
+    put(from, 'mix.json', [{ original_zip: '78701', jurisdiction: 'AUSTIN FULL PURPOSE', n: '20' }]);
+    put(from, 'excluded.json', [{ original_zip: '78701', calendar_year_issued: '2025', n: '1' }]);
+    const dir = makeDir();
+    return { dir, r: runAustinImport({ dir, fromDir: from, rules, now: NOW, pullId: 'file-1' }) };
+  };
+  const head = 'original_zip,calendar_year_issued,permit_class,n,u,uc,s,sc';
+  const ok = mk([head, `78701,2025,"${MULTI}",3,300,2,280000,3`].join('\n'));
+  assert.equal(ok.r.outcome, 'ok', JSON.stringify(ok.r.errors));
+  assert.deepEqual(JSON.parse(readFileSync(join(ok.dir, 'place/austin/supply/787.json'), 'utf8')).zips['78701'].c, [[2025, 'housing3', 3, 300, 1]]);
+  const old = mk(['original_zip,calendar_year_issued,permit_class,n,u,s', `78701,2025,"${MULTI}",3,300,280000`].join('\n'));
+  assert.deepEqual([old.r.outcome, old.r.errors], ['failed', ['the City\'s answer did not say how many permits carried a figure, so nothing was stored']]);
+  assert.deepEqual(walk(join(old.dir, 'place')), []);
+});
+
+test('a ZIP that differs from another only by spaces around it is the same group: the second is a repeated group and the build is refused', () => {
+  const g = (zip) => ({ original_zip: zip, calendar_year_issued: '2025', permit_class: MULTI, n: '3', u: '30', uc: '3' });
+  const mixed = [{ original_zip: '78701', jurisdiction: 'AUSTIN FULL PURPOSE', n: '4' }];
+  for (const [a, b] of [['78701', ' 78701'], ['78701', '78701 '], [' 78701 ', '78701']]) {
+    const r = buildDocuments({ permits: null, supply: [g(a), g(b)], excluded: [], zipmix: mixed, rules, pullId: 'p', now: NOW });
+    assert.deepEqual([r.ok, r.problems, r.docs], [false, ['a grouped answer from the City repeated a group, so nothing was stored'], undefined]);
+  }
+});
