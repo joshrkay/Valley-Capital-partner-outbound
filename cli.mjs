@@ -1075,7 +1075,7 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (sub === 'run') {
       const r = await runSweep({ dir, models: rules.models, buybox: rules.buybox, dryRun: !!flags['dry-run'], now: new Date(),
         params: { candidate: opt(flags, 'candidate'), tier: opt(flags, 'tier'), limit: opt(flags, 'limit'), effort: opt(flags, 'effort'), escalate: !!flags.escalate, lane: opt(flags, 'lane'), force: !!flags.force } });
-      if (r.dryRun) return out(r.request ? `--- REQUEST for one bank (nothing sent, nothing spent; ${r.selected} bank(s) would be swept) ---\n${JSON.stringify(r.request, null, 2)}` : 'No bank selected.');
+      if (r.dryRun) return out(r.request ? `--- REQUEST for one bank (nothing sent, nothing spent; ${r.selected} bank(s) selected; those already asked this lane within its cadence would be skipped unless --force) ---\n${JSON.stringify(r.request, null, 2)}` : 'No bank selected.');
       if (!r.ok) process.exitCode = 1;
       if (r.reason) return out(`${r.reason}: ${r.detail}`);
       out(sweepSummary(r));

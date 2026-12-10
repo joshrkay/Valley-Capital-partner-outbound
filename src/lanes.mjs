@@ -21,8 +21,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const GENERAL = 'general';
 export const MAX_SITES = 20;
 export const PLACEHOLDERS = Object.freeze(['bank', 'where', 'cert', 'from', 'to']);
-const LANE_FIELDS = ['id', 'name', 'purpose', 'topics', 'question', 'sites', 'windowMonths', 'cadenceDays', 'effort', 'maxSteps', 'maxCostUsdPerRun', 'enabled', 'skipPhrases'];
-const OPTIONAL = ['skipPhrases'];
+const LANE_FIELDS = ['id', 'name', 'purpose', 'topics', 'question', 'sites', 'windowMonths', 'cadenceDays', 'effort', 'maxSteps', 'maxCostUsdPerRun', 'enabled', 'skipPhrases', 'hold'];
+const OPTIONAL = ['skipPhrases', 'hold'];
 const TOP_FIELDS = ['_note', 'lanes'];
 const SITE_FIELDS = ['bankSite', 'hosts'];
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -83,6 +83,10 @@ export function validateLanes(raw, { topics = [], blocked = [] } = {}) {
     if ('skipPhrases' in l) {
       const p = l.skipPhrases;
       if (!Array.isArray(p) || p.length > 50 || new Set(p).size !== p.length || p.some((x) => typeof x !== 'string' || !x.trim() || x.length > 60 || x !== x.toLowerCase() || /[\r\n]/.test(x))) bad('skipPhrases must be a list of at most 50 distinct plain lower-case phrases of 1 to 60 characters, each on one line.');
+    }
+    if ('hold' in l) {
+      if (typeof l.hold !== 'string' || !l.hold.trim() || l.hold.length > 200 || /[\r\n]/.test(l.hold)) bad('hold must be a one-line plain reason of 1 to 200 characters.');
+      else if (l.enabled === true) bad(`this lane is on hold (${l.hold.trim()}) and cannot be enabled. Remove the hold first, when its reason no longer applies.`);
     }
     if (l.id === GENERAL) {
       if (l.enabled !== true) bad(`the "${GENERAL}" lane must stay on (a sweep with no lane named runs it).`);

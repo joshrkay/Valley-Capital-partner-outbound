@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDir, put, models, loadJson, REPO, account } from './kit.mjs';
-import { runSweep, readSweep, renderSweep, buildSweepPrompt, buildSweepRequest, sweepConfig, TOPICS } from '../src/sweep.mjs';
+import { runSweep, readSweep, renderSweep, buildSweepPrompt, buildSweepRequest, sweepConfig, checkFacts, TOPICS } from '../src/sweep.mjs';
 import { loadLanes, validateLanes, laneDue } from '../src/lanes.mjs';
 import { forgetInFolder } from '../src/forget.mjs';
 import { runJob } from '../src/platform/worker.mjs';
@@ -111,7 +111,8 @@ test('4: regulator-actions asks only about the institution, and drops a fact tha
   assert.match(reg.question, /only actions against the institution itself/i);
   assert.match(reg.question, /leave out any action against an individual/i);
   assert.match(reg.question, /name no individual/i);
-  assert.ok(reg.skipPhrases.includes('prohibition') && reg.skipPhrases.includes('former officer'));
+  assert.deepEqual(reg.skipPhrases.filter((p) => !p.startsWith('former ') && !p.startsWith('against m')), [], 'person-specific phrases only');
+  assert.ok(reg.skipPhrases.includes('former officer') && reg.skipPhrases.includes('against mr.'));
   const personQ = 'the FDIC issued a prohibition order against Jordan Sample, a former loan officer';
   const bankQ = 'Zephyr Test Bank 101 entered into a consent order with the FDIC';
   const dir = world(1);
@@ -205,4 +206,34 @@ test('9: sweep show prints the total cost across the lane sections', async () =>
   await run(dir, { candidate: 'fdic:101', lane: 'disclosures' }, fake(() => agentOut({ cost: 0.03 })));
   const text = renderSweep(rec(dir));
   assert.match(text, /cost \$0\.0500 across 2 lanes \(last run \$0\.0300\)/);
+});
+
+// ---- hold, and the trimmed phrase list ---------------------------------------------------------------------------------------------------
+test('hold: the shipped file loads with regulator-actions held and off; enabling it is refused; with the hold removed it loads; a hold must be one plain line', () => {
+  const raw = JSON.parse(readFileSync(join(REPO, 'lanes.json'), 'utf8'));
+  const reg = raw.lanes.find((l) => l.id === 'regulator-actions');
+  assert.equal(reg.enabled, false);
+  assert.match(reg.hold, /names/);
+  assert.deepEqual(validateLanes(raw, { topics }), []);
+  const withLane = (over) => ({ ...raw, lanes: raw.lanes.map((l) => (l.id === 'regulator-actions' ? { ...l, ...over } : l)) });
+  const refused = validateLanes(withLane({ enabled: true }), { topics });
+  assert.equal(refused.length, 1);
+  assert.match(refused[0], /regulator-actions.*on hold.*cannot be enabled/);
+  const { hold, ...noHold } = reg;
+  assert.deepEqual(validateLanes({ ...raw, lanes: raw.lanes.map((l) => (l.id === 'regulator-actions' ? { ...noHold, enabled: true } : l)) }, { topics }), []);
+  for (const bad of ['', '   ', 'two\nlines', 7, null, 'x'.repeat(201)]) assert.ok(validateLanes(withLane({ hold: bad }), { topics }).some((e) => /hold must be a one-line/.test(e)), String(bad).slice(0, 20));
+});
+
+test('the trimmed phrase list keeps ordinary wording of orders against a bank, and still drops a person', () => {
+  const reg = SHIPPED.find((l) => l.id === 'regulator-actions');
+  const sentences = ['the Bank, its institution-affiliated parties, and its successors, agreed to the order', 'a prohibition on the payment of dividends without prior approval', 'the order stays in force until the removal of the order by the regulator', 'a review of an individual loan was required'];
+  const results = [{ url: FDIC, snippet: 'Zephyr Test Bank 101 consent order', title: 't' }];
+  const f = (s) => ({ topic: 'event', scope: 'category', statement: s, sourceUrl: FDIC, sourceDate: '2026-08-01', quote: s });
+  const cfg = sweepConfig(models());
+  const tie = { cert: '101', names: ['Zephyr Test Bank 101'], ciks: [] };
+  const kept = checkFacts({ facts: sentences.map(f), results, cfg, now: NOW, tie, topics: ['event'], allow: ['fdic.gov'], skipPhrases: reg.skipPhrases });
+  assert.equal(kept.kept.length, 4);
+  assert.equal(kept.dropped.excludedPhrase, 0);
+  const person = checkFacts({ facts: ['an order against Jordan Sample, a former officer of the bank', 'a notice against Mr. Sample'].map(f), results, cfg, now: NOW, tie, topics: ['event'], allow: ['fdic.gov'], skipPhrases: reg.skipPhrases });
+  assert.deepEqual([person.kept.length, person.dropped.excludedPhrase], [0, 2]);
 });
