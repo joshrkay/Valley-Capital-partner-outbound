@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { REPO } from './kit.mjs';
 
 const PG = process.env.OUTBOUND_TEST_PG;
@@ -201,7 +201,8 @@ test('the sweep migration (20261209120000) adds sweep.run and keeps every earlie
 test('the SBA 504 migration (20261209130000) adds sources.sba504, with or without parameters, and no kind that sends', { skip }, () => {
   const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
   for (const kind of NEWEST_KINDS) assert.ok(constraint.includes(`'${kind}'`), `${kind} is missing from ${constraint}`);
-  assert.equal((constraint.match(/'[a-z0-9.]+'/g) ?? []).length, NEWEST_KINDS.length, 'exactly the newest list of kinds');
+  // Not a frozen count: later migrations rightly add kinds. What the count protected is that no kind sends, and that is checked on whatever the list is now.
+  assert.deepEqual((constraint.match(/'[a-z0-9._]+'/g) ?? []).filter((k) => /send/.test(k)), [], 'no kind that sends, in the list as it stands after every migration');
   const plain = must(as('authenticated', PAT, `select enqueue_job('sources.sba504')`));
   assert.match(plain, /^\d+$/);
   const searched = must(as('authenticated', PAT, `select enqueue_job('sources.sba504', ${lit(JSON.stringify({ filters: { state: ['UT'] }, name: 'utah' }))}::jsonb)`));
@@ -324,4 +325,17 @@ test('mail sign-in attempt: one live attempt per principal, spent once, only by 
   assert.equal(must(psql(`select (expires_at > now() + interval '9 minutes 50 seconds' and expires_at <= now() + interval '10 minutes')::text from mail_oauth_states where principal = 'pat@example.test'`)), 'true', 'ten minutes');
   assert.equal(as('authenticated', PAT, `select mail_state_put('not-a-hash', '${VERIFIER}', '${NONCE}')`).ok, false);
   assert.equal(as('authenticated', PAT, `select mail_state_put('${HASH}', 'short', '${NONCE}')`).ok, false);
+});
+
+test('every jobs_* migration\'s kind list holds every kind of the one before it, and the final constraint holds them all', { skip }, () => {
+  const files = readdirSync(join(REPO, 'supabase', 'migrations')).filter((f) => /_jobs_/.test(f)).sort();
+  const kindsOf = (f) => new Set([...readFileSync(join(REPO, 'supabase', 'migrations', f), 'utf8').matchAll(/'([a-z0-9]+\.[a-z0-9_]+)'/g)].map((m) => m[1]));
+  let before = new Set();
+  for (const f of files) {
+    const now = kindsOf(f);
+    for (const k of before) assert.ok(now.has(k), `${f} drops the kind ${k} that an earlier migration added`);
+    before = now;
+  }
+  const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
+  for (const k of before) assert.ok(constraint.includes(`'${k}'`), `${k} is missing from the final constraint`);
 });
