@@ -11,7 +11,7 @@ import { join } from 'node:path';
 const ROOT = new URL('..', import.meta.url).pathname;
 const INVENTED = new Set(['QUILLON', 'SAMPLE', 'EXAMPLE', 'ZEPHYR', 'MARIGOLD', 'TESTVILLE', 'ANYTOWN', 'BORROWDALE', 'OWNER', 'QUILLAN', 'CORNER', 'CALL', 'NOW', 'TEST', 'SCRIPT', 'UNRELATED', 'INVENTED', 'ELSEWHERE', 'MAIN', 'MAINE', 'OSAMPLE', 'O',
   'FIRST', 'TWELFTH', 'SAINT', 'ST', 'MOUNT', 'MT', 'WEST', 'NORTH', 'SOUTH', 'EAST', 'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'US', 'HIGHWAY', 'HWY', 'COUNTY', 'ROAD', 'STATE', 'SH', 'CR', 'ROUTE', 'RTE',
-  'INTERSTATE', 'IH', 'FM', 'I', 'LOT', 'FLOOR', 'SPACE', 'CENTER', 'PARK', 'PAUL', 'VERNON', 'UNIT', 'SUITE', 'CAFE', 'CAFÉ', 'THE', 'AND', 'OF', 'A', 'AN']);
+  'INTERSTATE', 'IH', 'FM', 'I', 'RM', 'RR', 'RANCH', 'HOLDINGS', 'BLDG', 'CO', 'FARM', 'MARKET', 'TO', 'LOT', 'FLOOR', 'SPACE', 'CENTER', 'PARK', 'PAUL', 'VERNON', 'UNIT', 'SUITE', 'CAFE', 'CAFÉ', 'THE', 'AND', 'OF', 'A', 'AN']);
 const REAL = ['BROADWAY', 'COLFAX', 'LARIMER', 'BLAKE', 'WAZEE', 'WYNKOOP', 'SPEER', 'SANTA FE', 'PEORIA', 'MONACO', 'HAMPDEN', 'ALAMEDA', 'DOWNING', 'CHERRY CREEK'];
 // Well-known Austin street names, names only (no numbers): none may appear beside a street number, with or without a direction. They are not checked on their own, since some are
 // ordinary words; beside a number they read as an address.

@@ -63,7 +63,7 @@ test('no model-facing step can read an Austin document: under every other list a
   }
 });
 
-const NAMES = /['"`\x60]place\/austin|\bLOADS\.austin|\bdealAustinLoads\b|\baustinState\b|(?:\/|['"`])(?:sources\/)?austin\.mjs\b|\bloadAustinRules\b|\bplanAustin\b|\bfetchAustin\b|\bstoreAustin\b|\brunAustin\b|\bspikeAustin\b/;
+const NAMES = /['"`\x60]place\/austin|\bLOADS\.austin|\bdealAustinLoads\b|\baustinState\b|(?:\/|['"`])(?:sources\/)?austin\.mjs\b|\bloadAustinRules\b|\bplanAustin\b|\bfetchAustin\b|\bstoreAustin\b|\brunAustin\b|\bspikeAustin\b|\brunAustinImport\b/;
 export const namesAustin = (text) => NAMES.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
 
 test('no source file outside the Austin modules, the unit of work, the command line and the worker names place/austin, the Austin lists or the Austin modules; the web names them only in the deals pages', () => {
@@ -84,4 +84,16 @@ test('no source file outside the Austin modules, the unit of work, the command l
   }
   assert.ok(![...readFileSync(join(ROOT, 'src/austin.mjs'), 'utf8').matchAll(/from\s+'([^']+)'/g)].some((m) => /sources/.test(m[1])), 'the pure module never imports the source module');
   for (const f of ['src/denver.mjs', 'src/sources/denver.mjs']) assert.doesNotMatch(readFileSync(join(ROOT, f), 'utf8'), /austin/i, `${f} knows nothing of Austin`);
+});
+
+// The two places stay apart: no Austin module names Denver's folder, lists, loaders or modules, and no Denver module names Austin's. (The Denver scan in test/denver-handoff.test.mjs matches
+// place/denver only, so each place's pattern is checked against the other's files here.)
+const DENVER_NAMES = /['"`\x60]place\/denver|\bLOADS\.denver|\bdealDenverLoads\b|\bdenverState\b|(?:\/|['"`])(?:sources\/)?denver\.mjs\b|\bloadDenverRules\b|\bplanDenver\b|\bfetchDenver\b|\bstoreDenver\b|\brunDenver\b|\bspikeDenver\b|\bdenverDecision\b/;
+const naming = (re, text) => re.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
+test('an Austin module never names Denver\'s documents, lists or loaders, and a Denver module never names Austin\'s', () => {
+  for (const f of ['src/austin.mjs', 'src/sources/austin.mjs', 'web/lib/deals-austin.mjs', 'web/app/deals/[id]/austin-panel.jsx']) assert.ok(!naming(DENVER_NAMES, readFileSync(join(ROOT, f), 'utf8')), `${f} names Denver`);
+  for (const f of ['src/denver.mjs', 'src/sources/denver.mjs', 'web/lib/deals-denver.mjs', 'web/app/deals/[id]/denver-panel.jsx']) assert.ok(!naming(NAMES, readFileSync(join(ROOT, f), 'utf8')) && !/austin/i.test(readFileSync(join(ROOT, f), 'utf8')), `${f} names Austin`);
+  for (const bad of ["const p = 'place/denver/state.json';", 'LOADS.denver', "import { loadDenverRules } from '../denver.mjs';", "await engine('src/denver.mjs');", 'dealDenverLoads({})']) assert.ok(naming(DENVER_NAMES, bad), bad);
+  for (const bad of ["const p = 'place/austin/state.json';", 'LOADS.austin', 'loadAustinRules()', "await engine('src/austin.mjs');", 'dealAustinLoads({})']) assert.ok(naming(NAMES, bad), bad);
+  assert.ok(!naming(DENVER_NAMES, "const note = 'a place'; // place/denver in a comment"));
 });

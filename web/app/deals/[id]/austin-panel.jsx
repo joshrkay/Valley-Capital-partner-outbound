@@ -8,7 +8,7 @@ function Sites({ ax, view }) {
   const p = view.permits;
   const rv = ax.rulesView;
   const fromYear = view.state.fromYear;
-  const words = { no_street: W.NO_STREET, no_number: W.NO_NUMBER, no_match: W.noMatchWords(fromYear, !!view.permits.dealZip), refreshing: W.REFRESHING, not_loaded: W.PERMITS_NOT_LOADED };
+  const words = { no_street: W.NO_STREET, no_number: W.NO_NUMBER, unreadable_street: W.UNREADABLE_STREET, no_match: W.noMatchWords(fromYear, !!view.permits.dealZip), refreshing: W.REFRESHING, not_loaded: W.PERMITS_NOT_LOADED };
   if (!p.sites.length) return <p className="muted">{words[p.status] ?? W.noMatchWords(fromYear, true)}</p>;
   const tier = p.sites[0].tier;
   return (
@@ -64,7 +64,7 @@ function Supply({ ax, view }) {
           <tr key={r.key}>{r.cells.map((x, i) => (i === 0 ? <th key={i} scope="row">{x}</th> : <td key={i} className="num">{x}</td>))}</tr>
         ))}</tbody>
       </table></div>
-      <p className="small muted">{W.commercialLine(s.commercialSqft)}</p>
+      <p className="small muted">{W.commercialLine(s.commercialSqft, s.commercialNoFigure)}</p>
       {s.years[0]?.partYear && st.latestIssue ? <p className="small muted">{W.partYearNote(st.latestIssue)}</p> : null}
       <p className="small muted">{W.SUPPLY_NOTE} {W.SUPPLY_UNITS_NOTE}</p>
       <p className="small muted">{W.LEFT_OUT(rv.leftOut)}</p>

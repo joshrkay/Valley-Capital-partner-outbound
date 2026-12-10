@@ -71,7 +71,7 @@ export async function fetchAustin({ plan, rules, config, fetchImpl = globalThis.
     for (let page = 0; ; page += 1) {
       if (page >= rules.maxPages) throw refusal('too_many_pages', `The permit table needed more than ${rules.maxPages} pages, so it was refused.`);
       await pace();
-      const r = readPage(await ask(rules, pageRequest(rules, plan.year, after), { fetchImpl, sleep, pace, tally }), rules);
+      const r = readPage(await ask(rules, pageRequest(rules, plan.year, after), { fetchImpl, sleep, pace, tally }), rules, after);
       if (!r.ok) throw refusal('unexpected_shape', `permits: ${r.problem}, so nothing was stored.`);
       rows.permits.push(...r.rows);
       if (!r.more || !r.rows.length) break;
@@ -95,7 +95,7 @@ export async function fetchAustin({ plan, rules, config, fetchImpl = globalThis.
 
 // ---- 3. Store ------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Every shard first, the state document LAST (src/sources/place.mjs). A refused build stores nothing.
-export const storeAustin = ({ dir, built }) => storeShards({ dir, built, statePath: STATE_PATH });
+export const storeAustin = ({ dir, built, write }) => storeShards({ dir, built, statePath: STATE_PATH, write });
 const logRun = (dir, o, now) => finishRun(dir, startRun({ source: 'austin', query: { dataset: 'permits' }, now: new Date(iso(now)) }), { now: new Date(iso(now)), ...o });
 
 // ---- The whole run, for the command line (a plain data folder) -----------------------------------------------------------------------------------------------------------
@@ -176,14 +176,15 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
 // be filtered by the owner first). A symbolic link is never followed. The same filters, strict parsers, drop guards and cap as a pull.
 const GROUPED = [['supply', SUPPLY_KEYS, (r) => Object.hasOwn(r, 'permit_class') && Object.hasOwn(r, 'n')], ['zipmix', ZIPMIX_KEYS, (r) => Object.hasOwn(r, 'jurisdiction') && Object.hasOwn(r, 'n')], ['excluded', EXCLUDED_KEYS, (r) => Object.hasOwn(r, 'calendar_year_issued') && Object.hasOwn(r, 'n') && !Object.hasOwn(r, 'permit_class') && !Object.hasOwn(r, 'jurisdiction')]];
 export function readImportFiles({ fromDir, rules }) {
-  const result = { permits: [], supply: null, excluded: null, zipmix: null, files: 0, skipped: 0, symlinks: 0 };
+  const result = { permits: [], supply: null, excluded: null, zipmix: null, files: 0, skipped: 0, symlinks: 0, tooLarge: 0 };
   const pick = (a, keys) => Object.fromEntries(keys.map((f) => [f, Object.hasOwn(a, f) ? a[f] : null]));
   let seq = 0;
   for (const name of readdirSync(fromDir).sort()) {
     const path = join(fromDir, name);
     const st = lstatSync(path);   // a link is never followed: it is skipped and counted
     if (st.isSymbolicLink()) { result.skipped += 1; result.symlinks += 1; continue; }
-    if (!st.isFile() || !/\.(json|csv)$/i.test(name) || st.size > rules.importMaxBytes) { result.skipped += 1; continue; }   // too large: skipped without being opened
+    if (st.isFile() && /\.(json|csv)$/i.test(name) && st.size > rules.importMaxBytes) { result.skipped += 1; result.tooLarge += 1; continue; }   // too large: skipped without being opened
+    if (!st.isFile() || !/\.(json|csv)$/i.test(name)) { result.skipped += 1; continue; }
     const text = readFileSync(path, 'utf8');
     let records;
     if (/\.json$/i.test(name)) {
@@ -206,9 +207,10 @@ export function readImportFiles({ fromDir, rules }) {
   }
   return result;
 }
-export function runImport({ dir, fromDir, rules, now = new Date(), pullId = null }) {
+export function runAustinImport({ dir, fromDir, rules, now = new Date(), pullId = null }) {
   let read;
   try { read = readImportFiles({ fromDir, rules }); } catch { return { outcome: 'failed', action: 'import', written: 0, errors: ['The folder could not be read.'] }; }
+  if (!read.permits.length && !(read.supply && read.excluded && read.zipmix) && read.tooLarge) return { outcome: 'failed', action: 'import', written: 0, errors: [`${read.tooLarge} file(s) in the folder are larger than the allowed ${rules.importMaxBytes} bytes and were skipped without being opened; filter the download to the building permits you need first.`], files: read.files, skipped: read.skipped };
   if (!read.permits.length && !(read.supply && read.excluded && read.zipmix)) return { outcome: 'failed', action: 'import', written: 0, errors: ['No permit file was found in the folder (a JSON array of permit rows or a CSV with the dataset\'s field names).'], files: read.files, skipped: read.skipped };
   const full = !!(read.supply && read.excluded && read.zipmix);
   const state = readJson(join(dir, STATE_PATH), null);

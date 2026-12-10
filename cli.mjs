@@ -14,7 +14,7 @@ import { runArea, spikeArea, censusKey } from './src/sources/area.mjs';
 import { loadAreaRules } from './src/area.mjs';
 import { runDenver, spikeDenver, runImport } from './src/sources/denver.mjs';
 import { loadDenverRules } from './src/denver.mjs';
-import { runAustin, spikeAustin, runImport as runAustinImport } from './src/sources/austin.mjs';
+import { runAustin, spikeAustin, runAustinImport } from './src/sources/austin.mjs';
 import { loadAustinRules } from './src/austin.mjs';
 import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';

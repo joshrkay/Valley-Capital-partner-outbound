@@ -228,3 +228,12 @@ test('the answers are read strictly: a count, the latest date, the class list, a
   for (const bad of [page([5, 5]), page([9, 5]), page([0]), [{ ...rowAttrs(), project_id: 'abc' }], { error: 'x' }, [1, 2], page([5]).map((x) => ({ ...x, project_id: undefined }))]) assert.equal(readPage(bad, rules).ok, false);
   assert.equal(MULTI.startsWith('C- 105'), true);
 });
+
+test('a page must start above the previous page\'s last id; a year sent as a number is read', () => {
+  const page = (ids) => ids.map((id) => rowAttrs({ project_id: String(id) }));
+  assert.equal(readPage(page([10, 11]), rules, 9).ok, true);
+  assert.equal(readPage(page([9, 11]), rules, 9).ok, false, 'the first id of a page must be higher than the previous last');
+  assert.equal(readPage(page([5, 11]), rules, 9).ok, false);
+  assert.equal(GOOD({ calendar_year_issued: 2026 }).ok, true, 'a number is read like its text');
+  assert.equal(GOOD({ calendar_year_issued: 2025 }).reason, 'date');
+});

@@ -90,7 +90,7 @@ export async function fetchDenver({ plan, rules, config, fetchImpl = globalThis.
 // ---- 3. Store ------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Writes from memory (a unit of work over LOADS.denver): every shard first, the state document LAST, so an interrupted write leaves shards that carry the old or new pull id
 // and a state that names the pull id a page may use. A refused build stores nothing.
-export const storeDenver = ({ dir, built }) => storeShards({ dir, built, statePath: STATE_PATH });
+export const storeDenver = ({ dir, built, write }) => storeShards({ dir, built, statePath: STATE_PATH, write });
 const logRun = (dir, rules, o, now) => finishRun(dir, startRun({ source: 'denver', query: { layers: ['parcels', 'permits'] }, now: new Date(iso(now)) }), { now: new Date(iso(now)), ...o });
 
 // ---- The whole run, for the command line (a plain data folder) ---------------------------------------------------------------------------------------------------------

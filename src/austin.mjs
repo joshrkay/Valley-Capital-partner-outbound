@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { REPO } from './paths.mjs';
-import { parseStreet, shardOf, compareParsed } from './streets.mjs';
+import { parseStreet, shardOf, compareParsed, DIRECTIONS, NO_NUMBER, SUFFIX_FORMS } from './streets.mjs';
 import { UNREADABLE, NOT_ON_LIST, looksPersonal, shardName, text, closedFrom, num, ymd, validYmd, ymdOf, placeDecision, docHead, sealBytes, dropShareProblem } from './place.mjs';
 
 export { UNREADABLE, NOT_ON_LIST, shardName };
@@ -56,6 +56,8 @@ export function validateAustinRules(rules) {
   if (!P.classLabels || !Object.entries(P.classLabels).every(([c, l]) => /^[CR]\d{3,4}$/.test(c) && typeof l === 'string' && l.length < 60)) bad('permits.classLabels must map class codes (C105) to short labels.');
   if (!P.statusCodes || !Object.entries(P.statusCodes).every(([k, v]) => SAFE_VALUE.test(k) && /^[A-Z]$/.test(v)) || !P.statusLabels || !Object.keys(P.statusLabels).every((k) => Object.values(P.statusCodes).includes(k))) bad('permits.statusCodes must map the City\'s words to one letter, and statusLabels the letters to words.');
   if (!P.limits || !['maxUnits', 'maxSqft', 'maxValuation'].every((k) => Number.isFinite(P.limits[k]) && P.limits[k] > 0) || !Array.isArray(P.certificate)) bad('permits.limits and permits.certificate are needed.');
+  const SN = rules.streetName;
+  if (!SN || !(Number.isInteger(SN.maxWords) && SN.maxWords >= 1 && SN.maxWords <= 10) || !['businessWords', 'unitWords'].every((k) => Array.isArray(SN[k]) && SN[k].length && SN[k].every((w) => /^[A-Z#]{1,20}$/.test(w)))) bad('streetName needs maxWords, businessWords and unitWords.');
   const S = rules.supply;
   if (!S || !SAFE_VALUE.test(S.workClass ?? '') || !Array.isArray(S.excludeStatuses) || !S.excludeStatuses.every((x) => SAFE_VALUE.test(x)) || !Array.isArray(S.excludeStatusPrefixes) || !S.excludeStatusPrefixes.every((x) => /^[A-Za-z]{3,20}$/.test(x))) bad('supply needs a work class and the statuses it leaves out.');
   if (!(S.maxUnitsPerPermit > 0 && S.maxSqftPerPermit > 0 && Number.isInteger(S.yearsShown) && S.yearsShown >= 1 && S.coverageWarnShare > 0 && S.coverageWarnShare <= 1)) bad('supply needs its caps, yearsShown and coverageWarnShare.');
@@ -169,17 +171,47 @@ export const readClassCode = (v) => {
   return m ? `${m[1]}${m[2]}` : NOT_ON_LIST;
 };
 const DIR = /^(N|S|E|W|NE|NW|SE|SW)$/;
-const NAME = /^[A-Z0-9][A-Z0-9 &/-]{0,39}$/;
+const NAME = /^[A-Z0-9][A-Z0-9 /-]{0,39}$/;
+// ---- The street reader (Austin's own front door to the shared street reader) ---------------------------------------------------------------------------------------------------
+// A Texas road word followed by a number is ONE name: RM, RR and FM with a number, RANCH ROAD, RANCH TO MARKET and FARM TO MARKET (with or without RD or ROAD) with a number. Without
+// this the shared reader takes the number after "RM" (room) or after a road word for a unit, and the number is lost. The road word is looked for only at the start of the name (after the
+// street number and an optional direction), so "RM 5" after a street type is still a unit. The same function reads a stored address and a deal's typed street, so a stored site and a typed
+// street are always read alike. Two spellings of one road (RM 920, RANCH ROAD 920) stay two different names: a missed match is acceptable, a wrong one is not. The forms the shared reader
+// already knows (HWY, US, SH, IH, CR, COUNTY ROAD with a number) are left to it.
+const ROAD_FORMS = [/^(RANCH TO MARKET|FARM TO MARKET)(?: (RD|ROAD))? (\d{1,4}[A-Z]?)(?= |$)/, /^(RANCH ROAD) (\d{1,4}[A-Z]?)(?= |$)/, /^(RM|RR|FM) (\d{1,4}[A-Z]?)(?= |$)/];
+export function joinRoadWords(text) {
+  const norm = String(text ?? '').normalize('NFKD').replace(/[^\x20-\x7E]/g, ' ').toUpperCase().replace(/[.,']/g, '').replace(/#/g, ' # ').replace(/;/g, ' ').replace(/\s+/g, ' ').trim();
+  const t = norm.split(' ');
+  if (!t.length || !(/^\d{1,6}[A-Z]?$/.test(t[0]) || /^\d{1,6}-\d{1,6}$/.test(t[0]))) return norm;
+  let i = 1;
+  if (t[i] === '1/2') i += 1;
+  if (t[i] && Object.hasOwn(DIRECTIONS, t[i]) && t[i + 1]) i += 1;
+  const rest = t.slice(i).join(' ');
+  for (const re of ROAD_FORMS) {
+    const m = re.exec(rest);
+    if (m) { const word = m.slice(1, -1).filter(Boolean).join('-').replace(/ /g, '-'); return [...t.slice(0, i), `${word}-${m.at(-1)}`, ...rest.slice(m[0].length).split(' ').filter(Boolean)].join(' '); }
+  }
+  return norm;
+}
+export const readStreet = (text) => parseStreet(joinRoadWords(text));
+// A name that is empty or only a direction is not a street name: never a match, exact or loose.
+export const emptyName = (core) => !core || Object.hasOwn(DIRECTIONS, core);
+let defaultRules = null;
+const STREET_WORDS = new Set([...SUFFIX_FORMS.flat(), ...Object.keys(DIRECTIONS)]);   // a unit that is only a street word means the reader cut the street's own type off
 // An address as the City writes it to its parts. The text itself is not stored: only the parts, each of which must fit its own strict pattern. Text that looks like an email address
-// or a phone number is unreadable; text with no street number is `no_number`. A range ("100-110") keeps its first number.
-export function parseAddress(v) {
+// or a phone number is unreadable; text with no street number is `no_number`. A range ("100-110") keeps its first number. The street name is held to a guard (a shape, not a proof):
+// at most `streetName.maxWords` words, no business word, no unit word left inside it, and (by its pattern) no "&".
+export function parseAddress(v, rules = null) {
   if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return { ok: false, reason: 'blank' };
   if (typeof v !== 'string' || v.length > 100 || looksPersonal(v)) return { ok: false, reason: 'unreadable' };
-  const st = parseStreet(v);
-  if (!st.ok) return { ok: false, reason: 'no_number' };
+  const st = readStreet(v);
+  if (!st.ok) return { ok: false, reason: st.reason === NO_NUMBER ? 'no_number' : 'unreadable' };
+  const SN = (rules ?? (defaultRules ??= loadAustinRules())).streetName;
+  const words = st.core.split(' ');
+  const nameOk = NAME.test(st.core) && !emptyName(st.core) && words.length <= SN.maxWords && !words.some((w) => SN.businessWords.includes(w) || SN.unitWords.includes(w));
   const parts = { n: st.number, ns: st.numberSuffix, pre: st.pre, name: st.core, type: st.suffix, post: st.post, unit: st.unit };
-  const ok = Number.isInteger(parts.n) && parts.n >= 0 && (parts.ns === null || /^(?:[A-Z]|1\/2)$/.test(parts.ns)) && (parts.pre === null || DIR.test(parts.pre)) && NAME.test(parts.name) && (parts.type === null || /^[A-Z]{1,6}$/.test(parts.type))
-    && (parts.post === null || DIR.test(parts.post)) && (parts.unit === null || /^[A-Z0-9-]{1,6}$/.test(parts.unit));
+  const ok = nameOk && Number.isInteger(parts.n) && parts.n >= 0 && (parts.ns === null || /^(?:[A-Z]|1\/2)$/.test(parts.ns)) && (parts.pre === null || DIR.test(parts.pre)) && (parts.type === null || /^[A-Z]{1,6}$/.test(parts.type))
+    && (parts.post === null || DIR.test(parts.post)) && (parts.unit === null || (/^[A-Z0-9-]{1,6}$/.test(parts.unit) && !STREET_WORDS.has(parts.unit)));
   return ok ? { ok: true, parts } : { ok: false, reason: 'unreadable' };
 }
 const zipOf = (v) => { if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null; return typeof v === 'string' && /^\d{5}$/.test(v.trim()) ? v.trim() : typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 100000 ? String(v).padStart(5, '0') : UNREADABLE; };
@@ -192,10 +224,11 @@ export function parsePermit(a, rules, { year, today }) {
   const no = readPermitNumber(a.permit_number);
   if (no === null || no === UNREADABLE) return { ok: false, reason: 'number' };
   const issued = readIssueDate(a.issue_date);
-  const yr = typeof a.calendar_year_issued === 'string' && /^\d{4}$/.test(a.calendar_year_issued.trim()) ? Number(a.calendar_year_issued.trim()) : null;
+  const cy = typeof a.calendar_year_issued === 'number' ? String(a.calendar_year_issued) : a.calendar_year_issued;
+  const yr = typeof cy === 'string' && /^\d{4}$/.test(cy.trim()) ? Number(cy.trim()) : null;
   if (issued === null || issued === UNREADABLE || issued > today || yr === null || Number(issued.slice(0, 4)) !== yr) return { ok: false, reason: 'date' };
   if (issued < `${year}-01-01`) return { ok: false, reason: 'window' };
-  const ad = parseAddress(a.original_address1);
+  const ad = parseAddress(a.original_address1, rules);
   if (!ad.ok) return { ok: false, reason: 'address' };
   const zip = zipOf(a.original_zip);
   const L = P.limits;
@@ -253,10 +286,10 @@ export const SUPPLY_KEYS = Object.freeze(['original_zip', 'calendar_year_issued'
 export const EXCLUDED_KEYS = Object.freeze(['original_zip', 'calendar_year_issued', 'n']);
 export const ZIPMIX_KEYS = Object.freeze(['original_zip', 'jurisdiction', 'n']);
 // One page of permit rows: only the requested fields are copied out, so nothing else a row carries survives. The project ids must be whole numbers, strictly rising, and unique.
-export function readPage(json, rules) {
+export function readPage(json, rules, afterId = 0) {
   if (!Array.isArray(json) || !json.every(isObj)) return { ok: false, problem: 'the page was not what was expected' };
   const out = [];
-  let last = 0;
+  let last = afterId;
   for (const r of json) {
     const id = typeof r.project_id === 'string' && /^\d{1,12}$/.test(r.project_id) ? Number(r.project_id) : null;
     if (!(id > 0) || id <= last) return { ok: false, problem: 'a row has a project id that is not a whole number, or repeats, or is out of order' };
@@ -336,6 +369,11 @@ export function buildDocuments({ permits = null, supply = null, excluded = null,
     const entry = (zip) => { if (!per.has(zip)) per.set(zip, { cells: new Map(), bp: 0, mix: [0, 0, 0, 0], ex: new Map() }); return per.get(zip); };
     const lastYear = Number(today.slice(0, 4));
     const reasonOf = (zip, y) => (zip === null || zip === UNREADABLE ? 'zip' : y === null || y < year || y > lastYear ? 'year' : null);
+    // A grouped answer that repeats a group, or an answer that is empty while the ZIP list is not, or a unit sum that is not a whole number, is not trusted: refused, nothing stored.
+    const repeated = (list, keyOf) => { const seen = new Set(); for (const g of list) { const k = keyOf(g); if (seen.has(k)) return true; seen.add(k); } return false; };
+    if (repeated(supply, (g) => `${g.original_zip}|${g.calendar_year_issued}|${g.permit_class}`) || repeated(excluded, (g) => `${g.original_zip}|${g.calendar_year_issued}`) || repeated(zipmix, (g) => `${g.original_zip}|${g.jurisdiction}`)) return { ok: false, problems: ['a grouped answer from the City repeated a group, so nothing was stored'], counts };
+    if (supply.length === 0 && zipmix.length > 0) return { ok: false, problems: ['the City\'s answer for new permits was empty although its list of ZIP codes was not, so nothing was stored'], counts };
+    if (supply.some((g) => g.u !== null && g.u !== undefined && String(g.u).trim() !== '' && !(numStr(g.u, { max: 1e8 }) === UNREADABLE || Number.isInteger(numStr(g.u, { max: 1e8 }))))) return { ok: false, problems: ['a sum of housing units from the City was not a whole number, so nothing was stored'], counts };
     for (const g of supply) {
       const zip = zipOf(g.original_zip), y = /^\d{4}$/.test(String(g.calendar_year_issued ?? '')) ? Number(g.calendar_year_issued) : null, bucket = bucketOf.get(g.permit_class);
       const n = toInt(g.n), u = numStr(g.u, { max: 1e8 }), s = numStr(g.s, { max: 1e11 });
@@ -344,8 +382,10 @@ export function buildDocuments({ permits = null, supply = null, excluded = null,
       if (!bucket) { counts.supplyDropped.class += 1; continue; }
       if (n === null || u === UNREADABLE || s === UNREADABLE) { counts.supplyDropped.number += 1; continue; }
       const cells = entry(zip).cells, key = `${y}|${bucket}`;
-      const cell = cells.get(key) ?? cells.set(key, [y, bucket, 0, 0]).get(key);
-      cell[2] += n; cell[3] += (rules.supply.buckets[bucket].amount === 'units' ? u : s) ?? 0;
+      const cell = cells.get(key) ?? cells.set(key, [y, bucket, 0, 0, 0]).get(key);   // [year, bucket, permits, amount, permits in a group with no figure]
+      const amount = rules.supply.buckets[bucket].amount === 'units' ? u : s;
+      cell[2] += n;
+      if (amount === null) cell[4] += n; else cell[3] += amount;
     }
     for (const reason of ['number', 'year', 'class']) {
       const problem = dropShareProblem({ dropped: counts.supplyDropped[reason], read: counts.supplyGroupsRead, noun: 'supply groups', reason: reason === 'class' ? 'permit class' : reason, max: rules.maxDropShare });
@@ -412,6 +452,7 @@ export function austinFor({ county = null, metro = null, street = null, zip = nu
   if (!el.eligible) return { loaded: false, eligible: false, status: el.reason };
   const state = read(STATE_PATH);
   if (!state || typeof state !== 'object' || state.complete !== true || !isObj(state.parts)) return null;
+  if (!(Number.isInteger(state.fromYear) && /^\d{4}-\d{2}-\d{2}$/.test(String(state.pulledOn)) && Array.isArray(state.zips) && typeof state.pullId === 'string' && ['permits', 'supply'].every((k) => typeof state.parts[k] === 'boolean'))) throw new Error('the Austin state record is damaged');
   const out = { loaded: true, eligible: true, by: el.by, state, stale: false, refreshing: false, permits: { status: null, sites: [], hidden: 0, otherZip: 0, notes: [] }, supply: null };
   if (now && state.pulledOn) out.stale = (Date.parse(`${ymdOf(now)}T00:00:00Z`) - Date.parse(`${state.pulledOn}T00:00:00Z`)) / 86400000 > rules.staleDays;
   const doc = (path) => { const d = read(path); if (d && typeof d === 'object' && d.pullId !== state.pullId) { out.refreshing = true; return null; } return d && typeof d === 'object' ? d : null; };
@@ -424,12 +465,15 @@ function permitsFor({ street, dealZip }, doc, state, rules, out) {
   const res = { status: null, sites: [], hidden: 0, otherZip: 0, notes: [], looseAlso: 0, dealZip };
   if (!state.parts.permits) { res.status = 'not_loaded'; return res; }
   if (!street || !String(street).trim()) { res.status = 'no_street'; return res; }
-  const typed = parseStreet(street);
-  if (!typed.ok) { res.status = 'no_number'; return res; }
+  const typed = readStreet(street);
+  if (!typed.ok) { res.status = typed.reason === NO_NUMBER ? 'no_number' : 'unreadable_street'; return res; }
+  if (emptyName(typed.core)) { res.status = 'unreadable_street'; return res; }
   const d = doc(permitShardPath(shardName(shardOf(typed.core, rules.shards))));
-  if (!d || !Array.isArray(d.sites)) { res.status = out.refreshing ? 'refreshing' : 'no_match'; return res; }
+  if (!d && out.refreshing) { res.status = 'refreshing'; return res; }
+  if (!d || !Array.isArray(d.sites)) throw new Error('an Austin permit shard is missing or damaged');   // every shard is written on every pull, so an absent one is damage, not no match
   const found = [];
   for (const s of d.sites) {
+    if (emptyName(s[3])) continue;
     const tier = compareParsed(typed, siteStreet(s));
     if (!tier) continue;
     if (dealZip && s[6] && s[6] !== dealZip) { res.otherZip += s[7].length; continue; }
@@ -463,19 +507,19 @@ export function supplyFor({ zip }, doc, state, rules, out = {}) {
   const d = doc(supplyPath(p3));
   if (!d) return { status: out.refreshing ? 'refreshing' : 'missing', zip };
   const e = d.zips?.[zip];
-  if (!e || !Array.isArray(e.c)) return { status: 'missing', zip };
+  if (!e || !Array.isArray(e.c) || !Array.isArray(e.ex) || !Array.isArray(e.mix)) return { status: 'missing', zip };
   const keys = Object.keys(S.buckets);
   const top = Number((state.latestIssue ?? state.pulledOn).slice(0, 4));
   const years = [];
   for (let y = top; y > top - S.yearsShown && y >= state.fromYear; y -= 1) {
-    const cells = Object.fromEntries(keys.map((k) => [k, { permits: 0, amount: 0 }]));
-    for (const c of e.c) if (c[0] === y && cells[c[1]]) { cells[c[1]].permits += c[2]; cells[c[1]].amount += c[3]; }
+    const cells = Object.fromEntries(keys.map((k) => [k, { permits: 0, amount: 0, noFigure: 0 }]));
+    for (const c of e.c) if (c[0] === y && cells[c[1]]) { cells[c[1]].permits += c[2]; cells[c[1]].amount += c[3]; cells[c[1]].noFigure += c[4] ?? 0; }
     years.push({ year: y, partYear: y === top && !!state.latestIssue && state.latestIssue < `${y}-12-31`, cells, excluded: (e.ex.find((x) => x[0] === y) ?? [y, 0])[1] });
   }
-  const totals = Object.fromEntries(keys.map((k) => [k, { permits: 0, amount: 0 }]));
-  for (const c of e.c) if (totals[c[1]]) { totals[c[1]].permits += c[2]; totals[c[1]].amount += c[3]; }
+  const totals = Object.fromEntries(keys.map((k) => [k, { permits: 0, amount: 0, noFigure: 0 }]));
+  for (const c of e.c) if (totals[c[1]]) { totals[c[1]].permits += c[2]; totals[c[1]].amount += c[3]; totals[c[1]].noFigure += c[4] ?? 0; }
   const commercialKeys = keys.filter((k) => S.buckets[k].amount === 'sqft');
   const total = e.mix.reduce((a, b) => a + b, 0);
   const share = total > 0 ? (e.mix[0] + e.mix[1]) / total : null;
-  return { status: 'ok', zip, years, totals, commercialSqft: commercialKeys.reduce((s, k) => s + totals[k].amount, 0), excludedShown: years.reduce((s, y) => s + y.excluded, 0), mix: e.mix, bp: e.bp, share, lowShare: share !== null && share < S.coverageWarnShare, sharePercent: share === null ? null : Math.round(share * 100) };
+  return { status: 'ok', zip, years, totals, commercialSqft: commercialKeys.reduce((s, k) => s + totals[k].amount, 0), commercialNoFigure: commercialKeys.reduce((s, k) => s + totals[k].noFigure, 0), excludedShown: years.reduce((s, y) => s + y.excluded, 0), mix: e.mix, bp: e.bp, share, lowShare: share !== null && share < S.coverageWarnShare, sharePercent: share === null ? null : Math.round(share * 100) };
 }

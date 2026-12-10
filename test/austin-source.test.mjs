@@ -9,7 +9,7 @@ import { makeDir, put } from './kit.mjs';
 import { fakeAustin, DECIDED } from './austin-fake.mjs';
 import { rowAttrs, manyRows, groupRow, NOW, MULTI } from './austin-kit.mjs';
 import { loadAustinRules, austinDecision, STATE_PATH, NOT_DECIDED, ALLOWED_PARAM_KEYS, DOC_KEYS } from '../src/austin.mjs';
-import { planAustin, fetchAustin, runAustin, spikeAustin, runImport, readImportFiles, TERMS_CHANGED, MOVED } from '../src/sources/austin.mjs';
+import { planAustin, fetchAustin, runAustin, spikeAustin, runAustinImport, readImportFiles, TERMS_CHANGED, MOVED } from '../src/sources/austin.mjs';
 import { readJsonl } from '../src/store.mjs';
 
 const real = loadAustinRules();
@@ -252,7 +252,7 @@ test('the file import is not behind the gate: it reads only allow-listed columns
     put(from, 'readme.txt', 'not data');
     put(from, 'other.json', { hello: 'world' });
     const dir = makeDir();
-    const r = runImport({ dir, fromDir: from, rules, now: NOW, pullId: 'file-1' });
+    const r = runAustinImport({ dir, fromDir: from, rules, now: NOW, pullId: 'file-1' });
     assert.deepEqual([r.outcome, r.action, r.files, r.skipped, r.counts.permitsStored], ['ok', 'import', 5, 2, 62]);
     const all = everything(dir) + JSON.stringify(r);
     assert.doesNotMatch(all, /JORDAN|SAMPLE HOLDINGS|PAT EXAMPLE|tenant|9000012|30\.1|hello|not a number/);
@@ -262,16 +262,16 @@ test('the file import is not behind the gate: it reads only allow-listed columns
     // Permits alone leave the supply part unloaded, and the state says so.
     const alone = makeDir(); put(alone, 'permits.json', manyRows(40));
     const d2 = makeDir();
-    const r2 = runImport({ dir: d2, fromDir: alone, rules, now: NOW });
+    const r2 = runAustinImport({ dir: d2, fromDir: alone, rules, now: NOW });
     assert.equal(r2.outcome, 'ok');
     assert.deepEqual(JSON.parse(readFileSync(join(d2, STATE_PATH), 'utf8')).parts, { permits: true, supply: false });
     // No permit file, or an empty folder: a plain failure, nothing stored.
-    const empty = runImport({ dir: makeDir(), fromDir: makeDir(), rules, now: NOW });
+    const empty = runAustinImport({ dir: makeDir(), fromDir: makeDir(), rules, now: NOW });
     assert.deepEqual([empty.outcome, empty.written], ['failed', 0]);
     assert.match(empty.errors[0], /No permit file was found/);
-    assert.equal(runImport({ dir: makeDir(), fromDir: '/nonexistent-folder-for-the-test', rules, now: NOW }).errors[0], 'The folder could not be read.');
+    assert.equal(runAustinImport({ dir: makeDir(), fromDir: '/nonexistent-folder-for-the-test', rules, now: NOW }).errors[0], 'The folder could not be read.');
     // The cap applies to an import too.
-    const capped = runImport({ dir: makeDir(), fromDir: alone, rules: { ...rules, maxStoredBytes: 20000 }, now: NOW });
+    const capped = runAustinImport({ dir: makeDir(), fromDir: alone, rules: { ...rules, maxStoredBytes: 20000 }, now: NOW });
     assert.equal(capped.outcome, 'failed');
     assert.match(capped.errors[0], /over the cap of 20000/);
   } finally { globalThis.fetch = realFetch; }
@@ -287,8 +287,20 @@ test('the file import skips a file over its size cap and a symbolic link, and co
   const read = readImportFiles({ fromDir: from, rules: small });
   assert.deepEqual([read.files, read.symlinks, read.permits.length], [1, 1, 5], 'only the real file was read');
   assert.equal(read.skipped, 2, 'the link and the file over the cap');
-  const r = runImport({ dir: makeDir(), fromDir: from, rules: small, now: NOW });
+  const r = runAustinImport({ dir: makeDir(), fromDir: from, rules: small, now: NOW });
   assert.equal(r.outcome, 'ok');
   assert.equal(r.counts.permitsRead, 5);
   assert.ok(rowAttrs().project_id);
+});
+
+test('the import reads a year sent as a number, and a file over the size cap gives the size reason, not "no permit file"', () => {
+  const from = makeDir();
+  put(from, 'permits.json', manyRows(30).map((r) => ({ ...r, calendar_year_issued: Number(r.calendar_year_issued) })));
+  const ok = runAustinImport({ dir: makeDir(), fromDir: from, rules, now: NOW });
+  assert.deepEqual([ok.outcome, ok.counts.permitsStored], ['ok', 30]);
+  const big = makeDir();
+  writeFileSync(join(big, 'all.json'), JSON.stringify(manyRows(40)));
+  const r = runAustinImport({ dir: makeDir(), fromDir: big, rules: { ...rules, importMaxBytes: 1000 }, now: NOW });
+  assert.equal(r.outcome, 'failed');
+  assert.equal(r.errors[0], '1 file(s) in the folder are larger than the allowed 1000 bytes and were skipped without being opened; filter the download to the building permits you need first.');
 });

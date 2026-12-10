@@ -27,11 +27,11 @@ export async function askPlace(rules, req, { fetchImpl, sleep, pace, tally }, { 
 
 // Writes from memory: every shard first, the state document LAST, so an interrupted write leaves shards that carry the old or new pull id and a state that names the pull id a
 // page may use. A refused build stores nothing.
-export function storeShards({ dir, built, statePath }) {
+export function storeShards({ dir, built, statePath, write = writeJson }) {
   if (!built.ok) return { written: 0, refused: true, problems: built.problems, counts: built.counts };
   const paths = Object.keys(built.docs).filter((p) => p !== statePath).sort();
-  for (const p of paths) writeJson(join(dir, p), built.docs[p]);
-  writeJson(join(dir, statePath), built.docs[statePath]);
+  for (const p of paths) write(join(dir, p), built.docs[p]);
+  write(join(dir, statePath), built.docs[statePath]);
   return { written: paths.length + 1, refused: false, bytes: built.bytes, counts: built.counts };
 }
 

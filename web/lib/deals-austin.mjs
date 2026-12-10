@@ -8,6 +8,7 @@ export const NOT_APPLICABLE = (countyName) => `These facts exist only for proper
 export const NO_COUNTY_LINE = 'Add the county under Inputs. Nothing is guessed from the city or street.';
 export const NO_STREET = 'This deal has no street address. Type one under Inputs.';
 export const NO_NUMBER = 'The street has no number, so no permit was searched.';
+export const UNREADABLE_STREET = 'The street could not be read as a street number and a name, so no permit was searched.';
 export const noMatchWords = (fromYear, hasZip) => `No stored permit matches this street and number${hasZip ? ' in this ZIP' : ''}. Only building permits in the City's commercial classes (which include buildings of three or more housing units), for new construction, additions, shells and remodels since ${fromYear}, are stored. A typo, a different spelling of the street or a property outside the City of Austin reads the same. The City writes highway addresses its own way (for example with IH and SVRD); a different spelling will not match.`;
 export const OTHER_ZIP = (n) => `${n} stored permit${n === 1 ? '' : 's'} at the same street and number sit${n === 1 ? 's' : ''} in another ZIP and ${n === 1 ? 'is' : 'are'} not shown.`;
 export const PERMITS_NOT_LOADED = 'The stored Austin tables hold no permit part (the last pull or import did not include permits), so no permit is shown.';
@@ -75,11 +76,15 @@ export const marksNotOnList = (sites, rulesView = {}) => (sites ?? []).some((s) 
 // The supply table: [heading cells], and one row per year with a count of permits and an amount per bucket. A permit count of zero is zero; so is an amount.
 export const amountText = (kind, v) => `${num(v)} ${kind === 'units' ? (v === 1 ? 'unit' : 'units') : 'sq ft'}`;
 export const supplyColumns = (buckets) => ['Year', ...buckets.map((b) => b.label)];
-const cellText = (c, kind) => `${num(c.permits)} permit${c.permits === 1 ? '' : 's'}, ${amountText(kind, c.amount)}`;
+const cellText = (c, kind) => {
+  const p = `${num(c.permits)} permit${c.permits === 1 ? '' : 's'}`;
+  if (c.permits > 0 && (c.noFigure ?? 0) >= c.permits) return `${p}, figure not recorded`;
+  return `${p}, ${amountText(kind, c.amount)}${c.noFigure ? `, ${num(c.noFigure)} with no figure` : ''}`;
+};
 export function supplyRows(sup, buckets, { fromYear }) {
   const rows = sup.years.map((y) => ({ key: String(y.year), cells: [`${y.year}${y.partYear ? ' (part year)' : ''}`, ...buckets.map((b) => cellText(y.cells[b.key], b.amount))] }));
   rows.push({ key: 'since', cells: [`Since ${fromYear}`, ...buckets.map((b) => cellText(sup.totals[b.key], b.amount))] });
   return rows;
 }
-export const commercialLine = (sqft) => `Commercial floor area since the first year kept (retail, office, hotel and other commercial added together): ${amountText('sqft', sqft)}.`;
+export const commercialLine = (sqft, noFigure = 0) => `Commercial floor area since the first year kept (retail, office, hotel and other commercial added together): ${amountText('sqft', sqft)}.${noFigure ? ` ${num(noFigure)} permit${noFigure === 1 ? ' had' : 's had'} no floor-area figure and add${noFigure === 1 ? 's' : ''} nothing.` : ''}`;
 export const partYearNote = (latest) => `The newest year is part of a year: permits issued through ${dateOf(latest)}.`;

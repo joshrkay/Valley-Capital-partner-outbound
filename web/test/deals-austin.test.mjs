@@ -61,7 +61,7 @@ test('the page reads the deal first, then exactly the paths dealAustinLoads name
   assert.deepEqual([ax.applicable, ax.failed, ax.rulesFailed, ax.figuresFailed, ax.view.permits.status, ax.view.permits.sites.length], [true, false, false, false, 'one', 1]);
   assert.deepEqual(ax.view.permits.sites[0].permits.map((q) => q.no), ['9026-000001 BP', '9025-000002 BP']);
   assert.equal(ax.view.supply.status, 'ok');
-  assert.deepEqual(ax.view.supply.years[0].cells.housing3, { permits: 4, amount: 400 });
+  assert.deepEqual(ax.view.supply.years[0].cells.housing3, { permits: 4, amount: 400, noFigure: 0 });
   const bare = await world({ withTables: false });
   const r = await ops.dealPage(bare.client, bare.id, { now: NOW, rest: bare.rest });
   assert.deepEqual(p.grade.parts, r.grade.parts, 'the grade is the same with and without the Austin tables');
@@ -174,4 +174,35 @@ test('the cells: a figure the City did not record is "not recorded", never 0; ze
   const lib = readFileSync(join(WEB, 'lib/deals-austin.mjs'), 'utf8');
   assert.doesNotMatch(lib.replace(/\/\/.*$/gm, '').replace(/'[^'\n]*rooms[^'\n]*'/g, ''), /\brooms\b/i, 'hotel units are never shown as rooms');
   assert.doesNotMatch(lib, /valuation[^\n]*(sum|total of)/i.source ? /reduce\([^)]*valuation/ : /x/);
+});
+
+test('a deal outside Texas and outside the Austin metro gets nothing; a Texas deal in another county gets one line; a damaged state record or a missing shard reads as unreadable figures', async () => {
+  const den = await world({ county: '08031', metro: '19740' });
+  const d = await ops.dealPage(den.client, den.id, { now: NOW, rest: den.rest });
+  assert.deepEqual([d.austin.applicable, d.austin.line, d.austin.view, d.austin.failed, d.austin.rulesFailed], [false, false, null, false, false]);
+  const bas = await world({ county: '48021', metro: '12420' });
+  const b = await ops.dealPage(bas.client, bas.id, { now: NOW, rest: bas.rest });
+  assert.deepEqual([b.austin.applicable, b.austin.line, b.austin.reason], [false, true, 'not_applicable']);
+  const w = await world();
+  const stateDoc = w.fake.docs.get('place/austin/state.json');
+  const saved = { ...stateDoc.body };
+  stateDoc.body = { ...saved, fromYear: undefined };
+  const p = await ops.dealPage(w.client, w.id, { now: NOW, rest: w.rest });
+  assert.deepEqual([p.austin.figuresFailed, p.austin.view], [true, null], 'no first year: unreadable figures, not "since undefined"');
+  stateDoc.body = saved;
+  w.fake.docs.delete('place/austin/permits/31.json');
+  const q = await ops.dealPage(w.client, w.id, { now: NOW, rest: w.rest });
+  assert.deepEqual([q.austin.figuresFailed, q.austin.view], [true, null], 'a missing shard is unreadable figures, not no match');
+  assert.ok(q.grade && !q.grade.unavailable);
+});
+
+test('the panel labels a loose match "(may match)", maps an unreadable street, and shows a group with no figure as "figure not recorded"', () => {
+  const panel = readFileSync(join(WEB, 'app/deals/[id]/austin-panel.jsx'), 'utf8');
+  assert.match(panel, /s\.tier === 'exact' \? '' : ' \(may match\)'/);
+  assert.match(panel, /unreadable_street: W\.UNREADABLE_STREET/);
+  assert.equal(W.UNREADABLE_STREET, 'The street could not be read as a street number and a name, so no permit was searched.');
+  const sup = { years: [{ year: 2026, partYear: false, cells: { a: { permits: 4, amount: 0, noFigure: 4 }, b: { permits: 3, amount: 30, noFigure: 1 }, c: { permits: 0, amount: 0, noFigure: 0 } } }], totals: { a: { permits: 4, amount: 0, noFigure: 4 }, b: { permits: 3, amount: 30, noFigure: 1 }, c: { permits: 0, amount: 0, noFigure: 0 } } };
+  const r = W.supplyRows(sup, [{ key: 'a', label: 'A', amount: 'units' }, { key: 'b', label: 'B', amount: 'units' }, { key: 'c', label: 'C', amount: 'sqft' }], { fromYear: 2016 });
+  assert.deepEqual(r[0].cells, ['2026', '4 permits, figure not recorded', '3 permits, 30 units, 1 with no figure', '0 permits, 0 sq ft']);
+  assert.equal(W.commercialLine(1000, 2), 'Commercial floor area since the first year kept (retail, office, hotel and other commercial added together): 1,000 sq ft. 2 permits had no floor-area figure and add nothing.');
 });

@@ -40,6 +40,12 @@
   "eligibleCounties": ["48453", "48491", "48209"],
   "metroCbsa": "12420",
   "_eligibleNote": "[CONFIRM] Travis, Williamson and Hays counties, where the City of Austin lies. A deal with no county and the Austin metro counts too. The city text of a deal is never used.",
+  "streetName": {
+    "maxWords": 5,
+    "businessWords": ["LLC", "INC", "LTD", "CORP", "CO", "LP", "LLP", "PLLC", "SONS", "HOLDINGS", "TRUST", "GROUP", "PARTNERS", "PLUMBING", "ELECTRIC", "CONSTRUCTION", "BUILDERS", "HOMES", "SERVICES", "COMPANY", "ENTERPRISES", "PROPERTIES", "INVESTMENTS", "REALTY", "MANAGEMENT", "CONTRACTORS", "ROOFING"],
+    "unitWords": ["STE", "SUITE", "UNIT", "UNT", "APT", "APARTMENT", "BLDG", "BUILDING", "FL", "FLOOR", "RM", "ROOM", "SPC", "SPACE", "LOT", "#"],
+    "_note": "[CONFIRM] A guard on the stored street name, not a proof: a name of more than maxWords words, or one that holds a business word or a unit word, is not stored and its row is dropped as an unreadable address. A real street with one of these words in its name is dropped the same way (a missed permit, never a wrong one)."
+  },
   "fields": ["permittype", "permit_class_mapped", "permit_class", "work_class", "status_current", "issue_date", "calendar_year_issued", "permit_number", "housing_units", "total_new_add_sqft", "remodel_repair_sqft", "total_job_valuation", "certificate_of_occupancy", "original_address1", "original_zip", "jurisdiction", "project_id"],
   "fieldTypes": { "permittype": "text", "permit_class_mapped": "text", "permit_class": "text", "work_class": "text", "status_current": "text", "issue_date": "calendar_date", "calendar_year_issued": "number", "permit_number": "text", "housing_units": "number", "total_new_add_sqft": "number", "remodel_repair_sqft": "number", "total_job_valuation": "number", "certificate_of_occupancy": "text", "original_address1": "text", "original_zip": "number", "jurisdiction": "text", "project_id": "number" },
   "pageFields": ["project_id", "permit_number", "issue_date", "calendar_year_issued", "permittype", "permit_class_mapped", "permit_class", "work_class", "status_current", "housing_units", "total_new_add_sqft", "remodel_repair_sqft", "total_job_valuation", "certificate_of_occupancy", "original_address1", "original_zip"],

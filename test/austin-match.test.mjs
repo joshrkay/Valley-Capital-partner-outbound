@@ -52,10 +52,10 @@ test('a build stores one document per permit shard, the supply documents and the
   assert.equal(shardOf('QUILLON'), '31');
   // Supply: per ZIP, cells of [year, bucket, permits, amount]; the housing buckets count units and the others square feet.
   const sup = b.docs[supplyPath('787')].zips;
-  assert.deepEqual(sup['78701'].c, [[2025, 'hotel', 1, 60000], [2025, 'housing3', 3, 250], [2025, 'office', 1, 12000], [2025, 'retail', 2, 31000], [2026, 'housing3', 4, 400]]);
+  assert.deepEqual(sup['78701'].c, [[2025, 'hotel', 1, 60000, 0], [2025, 'housing3', 3, 250, 0], [2025, 'office', 1, 12000, 0], [2025, 'retail', 2, 31000, 0], [2026, 'housing3', 4, 400, 0]]);
   assert.deepEqual(sup['78701'].mix, [40, 0, 10, 0]);
   assert.deepEqual(sup['78701'].ex, [[2025, 1]]);
-  assert.deepEqual(sup['78702'].c, [[2024, 'housingSmall', 9, 9], [2024, 'otherCommercial', 2, 7000]]);
+  assert.deepEqual(sup['78702'].c, [[2024, 'housingSmall', 9, 9, 0], [2024, 'otherCommercial', 2, 7000, 0]]);
   assert.deepEqual(sup['78703'], { c: [], bp: 2, mix: [0, 0, 0, 2], ex: [] });
   assert.ok(s.counts.reconcile.permitRowsNewMultifamily >= 1);
   // Building twice gives the same bytes.
@@ -221,7 +221,10 @@ test('not loaded, refreshing, stale and unreadable documents are told apart and 
   assert.equal(austinFor({ county: '48453', street: '4417 E Quillon Way', zip: '78701' }, reader(gone), rules, { now: NOW }).supply.status, 'missing');
   // Junk in a shard.
   const junk = { ...docs, [permitShardPath('31')]: { pullId: 'pull-1', sites: 'no' } };
-  assert.equal(austinFor({ county: '48453', street: '4417 E Quillon Way' }, reader(junk), rules, { now: NOW }).permits.status, 'no_match');
+  assert.throws(() => austinFor({ county: '48453', street: '4417 E Quillon Way' }, reader(junk), rules, { now: NOW }), /missing or damaged/, 'damage is unreadable figures, not no match');
+  const noShard = { ...docs }; delete noShard[permitShardPath('31')];
+  assert.throws(() => austinFor({ county: '48453', street: '4417 E Quillon Way' }, reader(noShard), rules, { now: NOW }), /missing or damaged/);
+  assert.throws(() => austinFor({ county: '48453' }, reader({ ...docs, [STATE_PATH]: { ...docs[STATE_PATH], fromYear: undefined } }), rules, { now: NOW }), /damaged/, 'a state record with no first year');
   // Stale: pulled more than staleDays before today.
   assert.equal(austinFor({ county: '48453', street: '4417 E Quillon Way' }, reader(docs), rules, { now: new Date('2027-02-01T00:00:00Z') }).stale, true);
   assert.equal(austinFor({ county: '48453', street: '4417 E Quillon Way' }, reader(docs), rules, { now: new Date('2026-12-20T00:00:00Z') }).stale, false);
@@ -233,12 +236,12 @@ test('the supply figures: years newest first, a real zero for a year with no per
   const v = austinFor({ county: '48453', street: null, zip: '78701' }, reader(docs), rules, { now: NOW }).supply;
   assert.equal(v.status, 'ok');
   assert.deepEqual(v.years.map((y) => y.year), [2026, 2025, 2024, 2023, 2022, 2021]);
-  assert.deepEqual(v.years[0].cells.housing3, { permits: 4, amount: 400 });
+  assert.deepEqual(v.years[0].cells.housing3, { permits: 4, amount: 400, noFigure: 0 });
   assert.equal(v.years[0].partYear, true, 'the latest year ends at the latest issue date');
   assert.equal(v.years[1].partYear, false);
-  assert.deepEqual(v.years[1].cells.retail, { permits: 2, amount: 31000 });
-  assert.deepEqual(v.years[2].cells.housing3, { permits: 0, amount: 0 }, 'no permit in a year of a ZIP that has permits is a real zero');
-  assert.deepEqual(v.totals.housing3, { permits: 7, amount: 650 });
+  assert.deepEqual(v.years[1].cells.retail, { permits: 2, amount: 31000, noFigure: 0 });
+  assert.deepEqual(v.years[2].cells.housing3, { permits: 0, amount: 0, noFigure: 0 }, 'no permit in a year of a ZIP that has permits is a real zero');
+  assert.deepEqual(v.totals.housing3, { permits: 7, amount: 650, noFigure: 0 });
   assert.equal(v.commercialSqft, 31000 + 12000 + 60000);
   assert.equal(v.years[1].excluded, 1);
   assert.equal(v.excludedShown, 1);
@@ -250,4 +253,122 @@ test('the supply figures: years newest first, a real zero for a year with no per
   assert.equal(austinFor({ county: '48453', zip: '78703' }, reader(docs), rules, { now: NOW }).supply.share, 0);
   assert.equal(supplyFor({ zip: '78701' }, () => null, { parts: { supply: false } }, rules).status, 'not_loaded');
   assert.ok(![UNREADABLE].includes('x'));
+});
+
+// ---- Fix round 1 -------------------------------------------------------------------------------------------------------------------------------------------------------------
+import { parseAddress, parsePermit, joinRoadWords, readStreet, emptyName } from '../src/austin.mjs';
+import { storeAustin } from '../src/sources/austin.mjs';
+import { storeDenver } from '../src/sources/denver.mjs';
+import { buildDocuments as buildDenver, loadDenverRules, STATE_PATH as DENVER_STATE } from '../src/denver.mjs';
+import { parcelAttrs, permitAttrs, NOW as DENVER_NOW } from './denver-kit.mjs';
+
+const one = (stored, typed, zip = '78701') => {
+  const b = buildDocuments({ permits: [rowAttrs({ original_address1: stored })], rules, pullId: 'p', now: NOW });
+  assert.equal(b.ok, true, stored);
+  return austinFor({ county: '48453', street: typed, zip }, reader(b.docs), rules, { now: NOW }).permits;
+};
+const ROADS = [['100 N RM 920', '100 N RM 921'], ['100 W RM 920 RD', '100 W RM 977 RD'], ['100 RM 920 RD', '100 RM 921 RD'], ['100 RM 920', '100 RM 921'], ['100 RANCH ROAD 920', '100 RANCH ROAD 921'], ['100 RR 920', '100 RR 921'], ['100 FM 920', '100 FM 921'],
+  ['100 RANCH TO MARKET RD 920', '100 RANCH TO MARKET RD 921'], ['100 RANCH TO MARKET 920', '100 RANCH TO MARKET 921'], ['100 FARM TO MARKET ROAD 920', '100 FARM TO MARKET ROAD 921'], ['100 E FARM TO MARKET 920', '100 E FARM TO MARKET 921']];
+test('a Texas road word and its number are one name: a different number is never a match, exact or loose; the same number is exact; a row at such an address is stored', () => {
+  for (const [a, b] of ROADS) {
+    assert.deepEqual([one(a, b).status, one(a, b).sites.length], ['no_match', 0], `${a} against ${b}`);
+    assert.deepEqual([one(b, a).status, one(b, a).sites.length], ['no_match', 0], `${b} against ${a}`);
+    const same = one(a, a);
+    assert.deepEqual([same.status, same.sites[0].tier], ['one', 'exact'], a);
+    const row = parsePermit(rowAttrs({ original_address1: a }), rules, { year: 2016, today: '2026-12-12' });
+    assert.equal(row.ok, true, `${a} is stored, not dropped`);
+    assert.match(row.site[3], /\d{3}$/, 'the road number is in the stored name');
+    assert.equal(row.row[10], null, 'the road number is not a unit');
+  }
+  assert.deepEqual(parseAddress('100 N RM 920').parts, { n: 100, ns: null, pre: 'N', name: 'RM-920', type: null, post: null, unit: null });
+  assert.deepEqual([parseAddress('100 W RM 920 RD').parts.name, parseAddress('100 W RM 920 RD').parts.type, parseAddress('100 W RM 920 RD').parts.pre], ['RM-920', 'RD', 'W']);
+  assert.equal(parseAddress('100 RANCH ROAD 920').parts.name, 'RANCH-ROAD-920');
+  assert.equal(parseAddress('100 RANCH ROAD 920').parts.unit, null);
+  // Two spellings of one road are two names: a missed match is acceptable, a wrong one is not.
+  assert.equal(one('100 RM 920', '100 RANCH ROAD 920').status, 'no_match');
+  assert.equal(one('100 RANCH ROAD 920', '100 RM 920').status, 'no_match');
+  // A direction or type missing on one side is loose, never exact.
+  const loose = one('100 N RM 920 RD', '100 RM 920 RD');
+  assert.deepEqual([loose.status, loose.sites[0].tier], ['several', 'loose']);
+  // A room after a street type is still a unit, and a unit after a road is still a unit.
+  assert.deepEqual([parseAddress('100 QUILLON ST RM 5').parts.name, parseAddress('100 QUILLON ST RM 5').parts.unit], ['QUILLON', '5']);
+  assert.equal(parseAddress('100 RM 920 STE 4').parts.unit, '4');
+  assert.equal(joinRoadWords('100 N RM 920'), '100 N RM-920');
+  assert.equal(joinRoadWords('QUILLON WAY'), 'QUILLON WAY');
+});
+
+test('a name that is empty or only a direction is never a match; an unreadable typed street says so, and a street with a number is never said to have none', () => {
+  assert.equal(emptyName('N'), true);
+  assert.equal(emptyName(''), true);
+  assert.equal(emptyName('QUILLON'), false);
+  const b = buildDocuments({ permits: [rowAttrs()], rules, pullId: 'p', now: NOW });
+  const read = reader(b.docs);
+  const at = (street) => austinFor({ county: '48453', street, zip: '78701' }, read, rules, { now: NOW }).permits;
+  for (const street of ['100 N', '100 E', '100 STE 4']) assert.deepEqual([at(street).status, at(street).sites.length], ['unreadable_street', 0], street);
+  assert.equal(at('Quillon Way').status, 'no_number');
+  assert.equal(parseAddress('100 N').ok, false);
+  assert.equal(readStreet('100 RM 920 RD').ok, true);
+});
+
+const manyRowsFor = (n) => Array.from({ length: n }, (_, i) => rowAttrs({ project_id: String(9100000 + i), permit_number: `9${String(i).padStart(3, '0')}-${String(i + 1).padStart(6, '0')} BP`, original_address1: `${200 + i} QUILLON WAY` }));
+test('the stored street name is a guarded shape, not a proof: free text, a business word, an ampersand, too many words or a unit word left in the name drops the row as an address, and the text is never stored', () => {
+  for (const bad of ['100 ACME PLUMBING LLC', '100 QUILLON & SONS WAY', '100 SAMPLE HOLDINGS ST', '100 QUILLON ONE TWO THREE FOUR FIVE WAY', '100 QUILLON WAY UNIT', '100 PAT EXAMPLE CONSTRUCTION', '100 QUILLON BLDG WAY', '100 TESTVILLE CO ST', '100 ZEPHYR RM WAY']) {
+    assert.equal(parseAddress(bad).ok, false, bad);
+  }
+  for (const good of ['100 QUILLON WAY', '100 N SAMPLE ST', '100 MARIGOLD TESTVILLE ANYTOWN BORROWDALE AVE', '100 ZEPHYR RM 920 RD']) assert.equal(parseAddress(good).ok, true, good);
+  const rows = [...manyRowsFor(50), rowAttrs({ project_id: '9000999', permit_number: '9026-000999 BP', original_address1: '100 ACME PLUMBING LLC' })];
+  const b = buildDocuments({ permits: rows, rules, pullId: 'p', now: NOW });
+  assert.equal(b.ok, true);
+  assert.equal(b.counts.permitsDropped.address, 1);
+  assert.doesNotMatch(JSON.stringify(b.docs), /ACME|PLUMBING|LLC/);
+  const many = manyRowsFor(50).map((r, i) => (i < 5 ? { ...r, original_address1: `${100 + i} SAMPLE HOLDINGS LLC` } : r));
+  const refused = buildDocuments({ permits: many, rules, pullId: 'p', now: NOW });
+  assert.equal(refused.ok, false, 'the same drop guard');
+  assert.match(refused.problems[0], /dropped for an unreadable address/);
+});
+
+const mix2 = () => [{ original_zip: '78701', jurisdiction: 'AUSTIN FULL PURPOSE', n: '40' }];
+test('a group with a permit count and no figure is "no figure", never 0: it is stored as a count of permits with no figure; a repeated group, an empty supply answer beside a ZIP list, and a unit sum that is not whole refuse the build', () => {
+  const g = [groupRow('78701', 2025, MULTI, 4, null, null), groupRow('78701', 2024, MULTI, 3, 30, null), groupRow('78701', 2025, 'C- 327 Stores & Customer Services', 2, null, null)];
+  const b = world({ supply: g, excluded: [], zipmix: mix2() });
+  const c = b.docs[supplyPath('787')].zips['78701'].c;
+  assert.deepEqual(c, [[2024, 'housing3', 3, 30, 0], [2025, 'housing3', 4, 0, 4], [2025, 'retail', 2, 0, 2]]);
+  const v = austinFor({ county: '48453', zip: '78701' }, reader(b.docs), rules, { now: NOW }).supply;
+  assert.deepEqual(v.years[1].cells.housing3, { permits: 4, amount: 0, noFigure: 4 });
+  assert.deepEqual(v.totals.housing3, { permits: 7, amount: 30, noFigure: 4 });
+  assert.equal(v.commercialNoFigure, 2);
+  const refuse = (o, re) => { const r = buildDocuments({ permits: null, supply: supply(), excluded: [], zipmix: mix2(), rules, pullId: 'p', now: NOW, ...o }); assert.equal(r.ok, false); assert.match(r.problems[0], re); assert.equal(r.docs, undefined); };
+  refuse({ supply: [] }, /new permits was empty although its list of ZIP codes was not, so nothing was stored/);
+  refuse({ supply: [...supply(), supply()[0]] }, /repeated a group, so nothing was stored/);
+  refuse({ excluded: [{ original_zip: '78701', calendar_year_issued: '2025', n: '1' }, { original_zip: '78701', calendar_year_issued: '2025', n: '1' }] }, /repeated a group/);
+  refuse({ zipmix: [...mix2(), mix2()[0]] }, /repeated a group/);
+  refuse({ supply: [groupRow('78701', 2025, MULTI, 4, 2.5, null)] }, /not a whole number, so nothing was stored/);
+});
+
+test('a single loose match is never "one"; the Since totals add every stored year, not only the years shown', () => {
+  const b = buildDocuments({ permits: [rowAttrs()], supply: [groupRow('78701', 2018, MULTI, 5, 500, null), groupRow('78701', 2026, MULTI, 1, 10, null)], excluded: [], zipmix: mix2(), rules, pullId: 'p', now: NOW, latest: '2026-12-08' });
+  assert.equal(b.ok, true);
+  const read = reader(b.docs);
+  const loose = austinFor({ county: '48453', street: '4417 Quillon Way', zip: '78701' }, read, rules, { now: NOW });
+  assert.deepEqual([loose.permits.sites.length, loose.permits.sites[0].tier, loose.permits.status], [1, 'loose', 'several']);
+  assert.equal(austinFor({ county: '48453', street: '4417 E Quillon Way', zip: '78701' }, read, rules, { now: NOW }).permits.status, 'one');
+  const v = loose.supply;
+  assert.equal(v.years.map((y) => y.year).includes(2018), false, '2018 is not among the six years shown');
+  assert.deepEqual(v.totals.housing3, { permits: 6, amount: 510, noFigure: 0 }, 'the total holds 2018 too');
+});
+
+test('the state record is written last, in Austin\'s write and in Denver\'s', () => {
+  const log = [];
+  const write = (path) => log.push(path.replace(/^.*\/place\//, 'place/'));
+  storeAustin({ dir: '/nowhere', built: world(), write });
+  assert.equal(log.length, 66);
+  assert.equal(log.at(-1), 'place/austin/state.json');
+  assert.equal(log.filter((p) => p.endsWith('state.json')).length, 1);
+  const dlog = [];
+  const d = buildDenver({ parcels: [parcelAttrs()], permits: [permitAttrs()], rules: loadDenverRules(), pullId: 'd1', now: DENVER_NOW, edited: {} });
+  assert.equal(d.ok, true);
+  storeDenver({ dir: '/nowhere', built: d, write: (p) => dlog.push(p.replace(/^.*\/place\//, 'place/')) });
+  assert.equal(dlog.length, 129);
+  assert.equal(dlog.at(-1), 'place/denver/state.json');
+  assert.equal(DENVER_STATE, 'place/denver/state.json');
 });
