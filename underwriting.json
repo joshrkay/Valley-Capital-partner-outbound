@@ -1,0 +1,86 @@
+{
+  "_note": "The underwriting calculator's assumptions (docs/underwriting.md, src/underwrite.mjs). A rule file, not deal data. EVERY number below is a PLACEHOLDER [CONFIRM]: written to make the maths run and to be checked, not taken from any source. A principal confirms a value by adding its path (for example \"capRates.hospitality.base\") to `confirmed`; until then a run that uses it is marked PROVISIONAL. A principal can also change any value for one deal on the deal's page: that override is the principal's own estimate, recorded with who and when, and is not provisional. Rates are decimals (0.095 is 9.5%). Money is dollars. Months are whole months. Sizes: keys for hotels, units for apartments, square feet for retail.",
+  "confirmed": [],
+  "capRates": {
+    "_note": "[CONFIRM] Capitalisation rate on net cash flow (net operating income less reserves). Low value uses base plus spread, high value uses base minus spread.",
+    "hospitality": { "base": 0.095, "spread": 0.01 },
+    "multifamily": { "base": 0.06, "spread": 0.005 },
+    "retail": { "base": 0.075, "spread": 0.0075 }
+  },
+  "perUnit": {
+    "_note": "[CONFIRM] Value per key (hotel), per unit (apartments) or per square foot (retail).",
+    "hospitality": { "low": 80000, "base": 100000, "high": 120000 },
+    "multifamily": { "low": 120000, "base": 150000, "high": 180000 },
+    "retail": { "low": 120, "base": 150, "high": 180 }
+  },
+  "reserves": {
+    "_note": "[CONFIRM] Yearly reserve for replacements, per key, per unit or per square foot, taken off net operating income before the cap rate is applied.",
+    "hospitality": 2000,
+    "multifamily": 250,
+    "retail": 0.25
+  },
+  "crossCheck": {
+    "_note": "[CONFIRM] The cross-check value is the assessor's value or the CMBS valuation, whichever is newer and not older than maxAgeYears. Low and high are the value less and plus the band.",
+    "band": 0.1,
+    "maxAgeYears": 3
+  },
+  "disagreement": {
+    "_note": "[CONFIRM] The page warns when the income value and the per-unit value differ by more than this share of the per-unit value.",
+    "warnAbove": 0.2
+  },
+  "currentLoan": {
+    "_note": "[CONFIRM] The loan's amortisation, in years, used for the debt service today when the loan is not interest-only. Not in any public record.",
+    "amortYears": 30
+  },
+  "refinance": {
+    "_note": "[CONFIRM] The refinancing test: could the property's net cash flow carry a new loan at this rate, amortisation and coverage, within the loan-to-value limit.",
+    "rate": 0.07,
+    "amortYears": 30,
+    "maxLtv": 0.65,
+    "minDscr": { "hospitality": 1.45, "multifamily": 1.25, "retail": 1.35 }
+  },
+  "targetReturn": {
+    "_note": "[CONFIRM] The annual return the firm wants, compounded once a year, before any borrowing (unlevered).",
+    "annual": 0.15
+  },
+  "exits": {
+    "_note": "[CONFIRM] Each way out of the loan. Months are whole months from the purchase.",
+    "dpo": {
+      "payoffPctOfBase": 0.85,
+      "months": 6,
+      "fixedCost": 25000,
+      "costPct": 0.005
+    },
+    "modify": {
+      "holdMonths": 36,
+      "rate": 0.05,
+      "fixedCost": 30000,
+      "servicingPctPerYear": 0.005
+    },
+    "foreclose": {
+      "salePctOfBase": 0.9,
+      "marketingMonths": 8,
+      "carryPctPerYear": 0.025,
+      "sellPct": 0.04
+    }
+  },
+  "states": {
+    "_note": "[CONFIRM] Months from the start of foreclosure to holding title, and the legal cost, by the property's state. Placeholders, not legal advice. A state not listed here needs both given for the deal.",
+    "TX": { "foreclosureMonths": 4, "legalCost": 40000 },
+    "CO": { "foreclosureMonths": 6, "legalCost": 60000 },
+    "CA": { "foreclosureMonths": 6, "legalCost": 60000 },
+    "AZ": { "foreclosureMonths": 5, "legalCost": 50000 },
+    "NV": { "foreclosureMonths": 6, "legalCost": 50000 }
+  },
+  "grid": {
+    "_note": "The sensitivity grid: percentage points added to the cap rate (down the page) and months added to the months to exit (across).",
+    "capSteps": [-0.01, -0.005, 0, 0.005, 0.01],
+    "monthSteps": [-6, 0, 6, 12]
+  },
+  "comps": {
+    "_note": "[CONFIRM] Filters for the CMBS comparables (src/comps.mjs).",
+    "capBand": [0.02, 0.2],
+    "maxValuationAgeYears": 3,
+    "minCount": 5
+  }
+}
