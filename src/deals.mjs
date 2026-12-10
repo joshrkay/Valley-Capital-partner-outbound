@@ -239,7 +239,7 @@ const SECTOR_TYPES = Object.freeze({ hospitality: 'hospitality', multifamily: 'm
 const ymdOr = (s, fallback) => (validYmd(s) ? s : fallback);
 const positive = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 
-export const rowKind = (rowId) => (/^cmbs:/.test(rowId) ? 'cmbs' : /^sba504:/.test(rowId) ? 'sba504' : /^[a-z0-9][a-z0-9_-]{0,63}:.+/.test(rowId) ? 'county' : null);
+export const rowKind = (rowId) => (/^denver:/.test(rowId) ? null : /^cmbs:/.test(rowId) ? 'cmbs' : /^sba504:/.test(rowId) ? 'sba504' : /^[a-z0-9][a-z0-9_-]{0,63}:.+/.test(rowId) ? 'county' : null);
 
 // What each kind of row gives, as { property, sourced: { path: { value, source, asOf } }, notCopied: [plain reasons] }.
 // NEVER copied: a party's name (borrower, grantor, owner, holder, servicer), a mailing address, free text, a servicer's comments.

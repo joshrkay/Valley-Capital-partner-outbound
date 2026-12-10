@@ -605,6 +605,9 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const property = { ...doc.property };
     let touched = false;
     for (const k of ['name', 'street']) if (typeof property[k] === 'string' && m.mentions(property[k], 'strong')) { property[k] = null; touched = true; }
+    // The Denver parcel (a schedule number the assessor ties to one property) goes with the name or the street whenever either was blanked, so the
+    // property cannot be looked up from what is left (docs/denver.md).
+    if (touched && property.parcel !== undefined && property.parcel !== null) property.parcel = null;
     // updatedAt moves, so a page drawn before the deletion (it carries the old one) cannot save and write the name or street back (src/deals.mjs saveInputs).
     // The actor is the principal who made the request, as in the audit line; never the person forgotten.
     // stage and moves are spread through untouched: a deletion request changes only the text that names the person, and stamps updatedAt.

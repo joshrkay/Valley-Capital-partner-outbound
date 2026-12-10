@@ -45,6 +45,9 @@ export const FIELDS = Object.freeze([
   // places, not names: a deletion request leaves them. Never guessed from a street or a city.
   { path: 'property.zip', label: 'ZIP code (five digits)', short: 'ZIP code', kind: 'zip', group: 'property' },
   { path: 'property.county', label: 'County', kind: 'county', group: 'property' },
+  // The Denver assessor's parcel (its 13-digit schedule number), for the Denver facts (docs/denver.md). A principal's explicit pick from candidates carries the row id
+  // denver:<the same 13 digits>. It is a place, not a name, but it points at one property, so a deletion request that blanks the deal's name or street blanks it too.
+  { path: 'property.parcel', label: 'Denver parcel (the 13-digit schedule number)', short: 'Denver parcel', kind: 'parcel', group: 'property' },
   { path: 'loan.balance', label: 'Unpaid balance', kind: 'money', min: 1, max: 1e11, group: 'loan' },
   { path: 'loan.owed', label: 'Total owed today (the bank\'s payoff figure: balance plus accrued and default interest, advances and fees)', short: 'Total owed today', kind: 'money', min: 1, max: 1e11, group: 'loan' },
   { path: 'loan.rate', label: 'Interest rate', kind: 'percent', min: 0.0001, minBelievable: 0.01, max: 0.25, group: 'loan' },
@@ -134,6 +137,7 @@ export function parseField(field, raw, { now = '2100-01-01' } = {}) {
     case 'lien': return Object.hasOwn(LIENS, clean(raw)) ? ok(clean(raw)) : no(`${label}: choose first, second or other.`);
     case 'zip': { const t = clean(raw); if (/^\d{5}$/.test(t)) return ok(t); return no(/^\d{5}-\d{4}$/.test(t) ? `${label}: type the five digits only (without the four after the dash).` : `${label}: type the five digits, such as 78701.`); }
     case 'county': { const t = clean(raw); return countyList().some((c) => c.fips === t) ? ok(t) : no(`${label}: choose one of the listed counties (the six metros' counties).`); }
+    case 'parcel': { const t = clean(raw).replace(/[\s-]/g, ''); return /^\d{13}$/.test(t) ? ok(t) : no(`${label}: the 13 digits of the schedule number, such as 0123456789012 (spaces and dashes are fine).`); }
     case 'cert': { const t = clean(raw); return /^\d{1,6}$/.test(t) && Number(t) > 0 ? ok(String(Number(t))) :   // a certificate is a number: 012345 is stored as 12345
      no(`${label}: the number only, up to 6 digits.`); }
     default: return no(`${label}: unknown kind of field.`);
@@ -217,7 +221,7 @@ export function parseOverride(kindOfUnit, raw, label, opts = {}) {
 
 // ---- The stored record ------------------------------------------------------------------------------------------------------------
 const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides', 'stage', 'moves'];
-const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt', 'zip', 'county'];
+const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt', 'zip', 'county', 'parcel'];
 const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly', 'holderKind'];
 const INCOME_KEYS = ['noi', 'occupancy', 'revpar', 'assessorValue', 'cmbsValuation'];
 const SOURCED_KEYS = ['value', 'source', 'asOf', 'rowId', 'copiedFrom'];
@@ -252,6 +256,7 @@ export function validateDeal(d, { catalogue = null } = {}) {
     else if (f.kind === 'lien') { if (!Object.hasOwn(LIENS, typed)) bad(`${f.path} is not a known lien position.`); }
     else if (f.kind === 'cert') { if (!/^\d{1,6}$/.test(String(typed))) bad(`${f.path} is not a certificate number.`); }
     else if (f.kind === 'date') { if (!validYmd(typed)) bad(`${f.path} is not a date.`); }
+    else if (f.kind === 'parcel') { if (!/^\d{13}$/.test(String(typed))) bad(`${f.path} is not a 13-digit schedule number.`); else if (s.rowId !== null && s.rowId !== undefined && s.rowId !== `denver:${typed}`) bad(`${f.path} has a row id that is not denver:<its own 13 digits>.`); }
     else if (f.kind === 'zip') { if (!/^\d{5}$/.test(String(typed))) bad(`${f.path} is not a five-digit ZIP code.`); }
     else if (f.kind === 'county') { if (!countyList().some((c) => c.fips === typed)) bad(`${f.path} is not one of the six metros' counties.`); else if (p.metro && metroOfCounty(typed)?.cbsa !== p.metro) bad(`${f.path} is not in the metro chosen.`); }
     else {
