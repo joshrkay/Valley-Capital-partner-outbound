@@ -97,3 +97,13 @@ test('an Austin module never names Denver\'s documents, lists or loaders, and a 
   for (const bad of ["const p = 'place/austin/state.json';", 'LOADS.austin', 'loadAustinRules()', "await engine('src/austin.mjs');", 'dealAustinLoads({})']) assert.ok(naming(NAMES, bad), bad);
   assert.ok(!naming(DENVER_NAMES, "const note = 'a place'; // place/denver in a comment"));
 });
+
+// The mirror of the Denver guard: a quoted place/ text built anywhere outside the places that may hold one fails, whichever place it is built for.
+const ANY_PLACE = /['"`\x60]place\//;
+test('a place/ path built in a model-facing file fails, for Austin as for Denver; Austin\'s own names are allowed only in the Austin modules and the shared places', () => {
+  const routes = readFileSync(join(ROOT, 'src/routes.mjs'), 'utf8');
+  const plant = `${routes}\nconst p = ['place/', 'austin'].join('');`;
+  assert.ok(naming(ANY_PLACE, plant) && !naming(ANY_PLACE, routes));
+  assert.ok(naming(NAMES, `${routes}\nconst a = 'place/austin/state.json';`));
+  for (const f of ['src/denver.mjs', 'src/sources/denver.mjs', 'src/place.mjs', 'src/sources/place.mjs', 'src/streets.mjs']) assert.ok(!naming(NAMES, readFileSync(join(ROOT, f), 'utf8')), `${f} names Austin`);
+});

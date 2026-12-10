@@ -291,7 +291,7 @@ test('a Texas road word and its number are one name: a different number is never
   const loose = one('100 N RM 920 RD', '100 RM 920 RD');
   assert.deepEqual([loose.status, loose.sites[0].tier], ['several', 'loose']);
   // A room after a street type is still a unit, and a unit after a road is still a unit.
-  assert.deepEqual([parseAddress('100 QUILLON ST RM 5').parts.name, parseAddress('100 QUILLON ST RM 5').parts.unit], ['QUILLON', '5']);
+  assert.deepEqual([parseAddress('100 QUILLON ST RM 915').parts.name, parseAddress('100 QUILLON ST RM 915').parts.unit], ['QUILLON', '915']);
   assert.equal(parseAddress('100 RM 920 STE 4').parts.unit, '4');
   assert.equal(joinRoadWords('100 N RM 920'), '100 N RM-920');
   assert.equal(joinRoadWords('QUILLON WAY'), 'QUILLON WAY');
@@ -371,4 +371,21 @@ test('the state record is written last, in Austin\'s write and in Denver\'s', ()
   assert.equal(dlog.length, 129);
   assert.equal(dlog.at(-1), 'place/denver/state.json');
   assert.equal(DENVER_STATE, 'place/denver/state.json');
+});
+
+test('a stored site whose name is empty or only a direction is skipped; an ampersand in a name is refused; the RR form is stored and matched', () => {
+  assert.equal(parseAddress('100 QUILLON & MARIGOLD WAY').ok, false, 'an ampersand is refused');
+  assert.equal(parseAddress('100 QUILLON AND MARIGOLD WAY').ok, true);
+  const b = buildDocuments({ permits: [rowAttrs(), rowAttrs({ project_id: '9000002', permit_number: '9026-000002 BP', original_address1: '100 RR 920' })], rules, pullId: 'p', now: NOW });
+  const path = permitShardPath(shardOf('QUILLON'));
+  const shard = b.docs[path];
+  const bogus = (name) => [4417, null, 'E', name, 'WAY', null, '78701', [['9026-000777 BP', '2026-06-01', 'C105', 'New', 'F', null, null, null, null, 'Yes', null]]];
+  const docs = { ...b.docs, [path]: { ...shard, sites: [...shard.sites, bogus('N'), bogus('')] } };
+  const v = austinFor({ county: '48453', street: '4417 E Quillon Way', zip: '78701' }, reader(docs), rules, { now: NOW });
+  assert.deepEqual([v.permits.status, v.permits.sites.length], ['one', 1], 'the bogus sites are never shown');
+  assert.equal(austinFor({ county: '48453', street: '4417 E N Way', zip: '78701' }, reader(docs), rules, { now: NOW }).permits.sites.length, 0);
+  assert.equal(austinFor({ county: '48453', street: '100 N', zip: '78701' }, reader(docs), rules, { now: NOW }).permits.status, 'unreadable_street');
+  const rr = austinFor({ county: '48453', street: '100 RR 920', zip: '78701' }, reader(docs), rules, { now: NOW }).permits;
+  assert.deepEqual([rr.status, rr.sites[0].site.name], ['one', 'RR-920']);
+  assert.equal(austinFor({ county: '48453', street: '100 RR 921', zip: '78701' }, reader(docs), rules, { now: NOW }).permits.status, 'no_match');
 });

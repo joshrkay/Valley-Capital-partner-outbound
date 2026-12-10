@@ -22,7 +22,7 @@ const STREET_WORD = '(?:St|Street|Ave|Avenue|Way|Blvd|Boulevard|Rd|Road|Dr|Drive
 const ADDRESS = new RegExp(`\\b\\d{1,6}[A-Za-z]?(?:-\\d{1,6})?(?: 1/2)?\\s+((?:[A-Za-z0-9.'\\u00c0-\\u017f]+\\s+){0,4}?)${STREET_WORD}\\b`, 'gi');
 const FIELD = /(?:SITUS_STR_NAME|ADDRESS_STREETNAME)\s*:\s*(?:'([^']*)'|`([^`]*)`)/g;
 
-const ROAD_NUMBER = /\b(?:US\s+(?:Highway|Hwy)|State\s+(?:Highway|Hwy)|Highway|Hwy|SH|County\s+Road|CR|Route|Rte|Interstate|IH|FM)\s+(\d+)\b|\bI-(\d+)\b/gi;
+const ROAD_NUMBER = /\b(?:US\s+(?:Highway|Hwy)|State\s+(?:Highway|Hwy)|Highway|Hwy|SH|County\s+Road|CR|Route|Rte|Interstate|IH|FM)\s+(\d+)\b|\bI-(\d+)\b|\b(?:RM|RR|FM|Ranch\s+(?:Road|Rd)|(?:Ranch|Farm)\s+to\s+Market(?:\s+(?:Road|Rd))?)[-\s]?(\d+)\b/gi;
 // Every file the Denver slice wrote or changed that can hold an address, an example or a sentence: [path, only the lines that match, when the file is mixed with other things].
 const files = () => {
   const t = readdirSync(join(ROOT, 'test')).filter((f) => /^(streets\.test|denver[a-z-]*\.test|denver-kit|denver-fake|denver-cli-preload|austin[a-z-]*\.test|austin-kit|austin-fake|austin-cli-preload|place\.test)\.(mjs)$/.test(f)).map((f) => [join(ROOT, 'test', f), null]);
@@ -53,7 +53,7 @@ export const problemsIn = (text) => {
   }
   for (const m of text.matchAll(FIELD)) { const v = m[1] ?? m[2] ?? ''; if (!v.includes('${')) for (const p of wordProblems(v)) found.push(`${m[0]}: ${p}`); }
   for (const m of text.matchAll(/const names = \[([^\]]*)\]/g)) for (const n of m[1].split(',').map((x) => x.trim()).filter((x) => /^'[^']*'$/.test(x)).map((x) => x.slice(1, -1))) for (const p of wordProblems(n)) found.push(`names: ${p}`);
-  for (const m of text.matchAll(ROAD_NUMBER)) { const n = m[1] ?? m[2]; if (!/^9\d\d$/.test(n)) found.push(`${m[0]}: a road number must be a made-up three-digit number starting with 9`); }
+  for (const m of text.matchAll(ROAD_NUMBER)) { const n = m[1] ?? m[2] ?? m[3]; if (!/^9\d\d$/.test(n)) found.push(`${m[0]}: a road number must be a made-up three-digit number starting with 9`); }
   for (const line of text.split('\n')) if (AUSTIN_BESIDE.test(line)) found.push(`a well-known Austin street name beside a number: ${AUSTIN_BESIDE.exec(line)[0]}`);
   for (const r of REAL) if (new RegExp(`\\b${r}\\b`, 'i').test(text.replace(/^.*(?:REAL)\b.*$/gm, ''))) found.push(`a well-known real street name: ${r}`);
   return found;
@@ -74,6 +74,9 @@ test('the scan can fail: a numbered grid street, a name not on the list, a real 
   assert.ok(problemsIn(['SITUS_STR_NAME', ": '", REAL[2], "'"].join('')).length, 'a field with a real name');
   for (const [word, n] of [['US Highway', `${8}${5}`], ['Interstate', '5'], ['County Road', '7'], ['State Highway', '1'], ['Route', '6'], ['FM', '12'], ['CR', '5'], ['SH', '9'], ['Hwy', '36'], ['IH', '10']]) assert.ok(problemsIn(at(0, word, n)).length, `${word} ${n}`);
   assert.ok(problemsIn(['I', `${2}${5}`].join('-')).length, 'an interstate written with a dash');
+  for (const [word, n] of [['RM', '80001'], ['RR', '80002'], ['FM', '80003'], ['Ranch Road', '80004'], ['Ranch Rd', '80005'], ['Ranch to Market', '80006'], ['Farm to Market Road', '80007'], ['Farm to Market', '80008']]) assert.ok(problemsIn(at(0, word, n)).length, `${word} ${n}`);
+  for (const bad of [['FM', '80009'].join('-'), ['FM', '80010'].join(''), ['RM', '80011'].join(' ')]) assert.ok(problemsIn(`100 ${bad}`).length, bad);
+  assert.deepEqual(problemsIn('100 RM 920, 100 RR 977 RD, 100 Ranch Road 931, 100 FM-940, 100 FM940, 100 Farm to Market Road 915'), []);
   assert.ok(problemsIn(at(0, 'US Highway', '9017')).length, 'four digits is not the made-up shape');
   for (const n of ['Congress', 'Lamar', 'Red River', 'Guadalupe', 'Burnet']) assert.ok(problemsIn(at(0, 'S', n)).length || problemsIn(at(0, n)).length, `a well-known Austin name beside a number: ${n}`);
   assert.ok(problemsIn(`${[1, 2, 3].join('')} ${['Cesar', 'Chavez'].join(' ')}`).length, 'a two-word Austin name');

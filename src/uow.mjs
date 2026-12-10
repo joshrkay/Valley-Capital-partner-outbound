@@ -6,7 +6,7 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { STATE_PATH as AUSTIN_STATE, permitShardPath, supplyPath, austinEligibility, zipOfDeal, loadAustinRules } from './austin.mjs';
+import { STATE_PATH as AUSTIN_STATE, supplyPath, austinEligibility, zipOfDeal, loadAustinRules, streetFor } from './austin.mjs';
 import { parcelShardPath, indexShardPath, shardName, STATE_PATH as DENVER_STATE, DENVER_COUNTY, parcelNumberOf, loadDenverRules } from './denver.mjs';
 import { parseStreet, shardOf } from './streets.mjs';
 import { mount, writeJson, writeText, appendJsonl, redactJsonl, safeId } from './store.mjs';
@@ -212,8 +212,8 @@ export function dealAustinLoads({ county = null, metro = null, street = null, zi
   const rules = loadAustinRules();
   if (!austinEligibility({ county, metro }, rules).eligible) return [];
   const out = [AUSTIN_STATE];
-  const typed = street ? parseStreet(String(street)) : null;
-  if (typed?.ok) out.push(permitShardPath(shardName(shardOf(typed.core, rules.shards))));
+  const sf = streetFor(street, rules);   // the same function the match uses, so the shard loaded is the shard read
+  if (sf.path) out.push(sf.path);
   const z = zipOfDeal(zip);
   if (z) out.push(supplyPath(z.slice(0, 3)));
   return out;

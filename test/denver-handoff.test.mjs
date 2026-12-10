@@ -67,6 +67,10 @@ test('no model-facing step can read a Denver document: under every other list a 
 // Does a file's text name Denver's folder, lists or modules, in any quote form?
 const NAMES = /['"`\x60]place\/denver|\bLOADS\.denver|\bdealDenverLoads\b|\bdenverState\b|(?:\/|['"`])(?:sources\/)?denver\.mjs\b|\bloadDenverRules\b|\bplanDenver\b|\bfetchDenver\b|\bstoreDenver\b|\brunDenver\b|\bspikeDenver\b|\brunImport\b/;
 export const namesDenver = (text) => NAMES.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
+// (1) ANY quoted text that begins "place/" (however the rest is built): allowed only in the Denver modules, the Austin modules, the unit of work, the command line, the worker and the web deals pages.
+// (2) Denver's own names (above): allowed in the same places as before Austin existed, and NOT in the Austin modules. Each pattern guards what the other cannot.
+const ANY_PLACE = /['"`\x60]place\//;
+export const namesAnyPlace = (text) => ANY_PLACE.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
 const THROUGH = /\bcreateRequire\b|\bengine\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*`[^`]*\$\{/;
 const loaderProblems = (text) => THROUGH.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
 
@@ -78,6 +82,15 @@ test('no source file outside the Denver modules, the unit of work, the command l
   const ok = (rel) => ALLOWED.has(rel) || /^web\/lib\/deals-[a-z]+\.mjs$/.test(rel) || /^web\/app\/deals\//.test(rel);
   assert.deepEqual(hits.filter((r) => !ok(r)), [], 'a file that names Denver\'s documents outside the allowed places');
   assert.ok(hits.includes('src/uow.mjs'), 'the scan sees what it looks for');
+  // Any quoted place/ text, anywhere but the places that may hold one.
+  const PLACE_OK = (rel) => ok(rel) || rel === 'src/austin.mjs' || rel === 'src/sources/austin.mjs';
+  const anyHits = files.map((f) => relative(ROOT, f)).filter((rel) => namesAnyPlace(readFileSync(join(ROOT, rel), 'utf8')));
+  assert.deepEqual(anyHits.filter((r) => !PLACE_OK(r)), [], 'a file that builds a place/ path outside the allowed places');
+  assert.ok(anyHits.includes('src/austin.mjs'));
+  const planted = `${readFileSync(join(ROOT, 'src/routes.mjs'), 'utf8')}\nconst p = ['place/', 'denver'].join('');`;
+  assert.ok(namesAnyPlace(planted) && !PLACE_OK('src/routes.mjs'), 'a place/ path built in a model-facing file fails');
+  assert.ok(!namesAnyPlace(readFileSync(join(ROOT, 'src/routes.mjs'), 'utf8')));
+  assert.ok(!namesAnyPlace("const a = 'a place'; // 'place/' in a comment"));
   for (const bad of ["import { runDenver } from './sources/denver.mjs';", "const m = await import(`./sources/denver.mjs`);", "const m = await import('./sources/denver.mjs?v=1');", "await engine(\"src/sources/denver.mjs\");",
     "const p = 'place/denver/state.json';", "const p = `place/denver/parcels/31.json`;", "LOADS.denver", "dealDenverLoads({})", "const a = await import(\"../src/denver.mjs\");", "runImport({})"]) assert.ok(namesDenver(bad), bad);
   assert.ok(!namesDenver("const denver = 1; // place/denver/state.json in a comment\nconst x = 'a place';"), 'a comment or the plain word is not a hit');

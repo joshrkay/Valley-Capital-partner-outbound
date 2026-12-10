@@ -57,7 +57,7 @@ export function validateAustinRules(rules) {
   if (!P.statusCodes || !Object.entries(P.statusCodes).every(([k, v]) => SAFE_VALUE.test(k) && /^[A-Z]$/.test(v)) || !P.statusLabels || !Object.keys(P.statusLabels).every((k) => Object.values(P.statusCodes).includes(k))) bad('permits.statusCodes must map the City\'s words to one letter, and statusLabels the letters to words.');
   if (!P.limits || !['maxUnits', 'maxSqft', 'maxValuation'].every((k) => Number.isFinite(P.limits[k]) && P.limits[k] > 0) || !Array.isArray(P.certificate)) bad('permits.limits and permits.certificate are needed.');
   const SN = rules.streetName;
-  if (!SN || !(Number.isInteger(SN.maxWords) && SN.maxWords >= 1 && SN.maxWords <= 10) || !['businessWords', 'unitWords'].every((k) => Array.isArray(SN[k]) && SN[k].length && SN[k].every((w) => /^[A-Z#]{1,20}$/.test(w)))) bad('streetName needs maxWords, businessWords and unitWords.');
+  if (!SN || !(Number.isInteger(SN.maxWords) && SN.maxWords >= 1 && SN.maxWords <= 10) || !['businessWords', 'unitWords', 'roadWords'].every((k) => Array.isArray(SN[k]) && SN[k].length && SN[k].every((w) => /^[A-Z#]{1,20}$/.test(w)))) bad('streetName needs maxWords, businessWords, unitWords and roadWords.');
   const S = rules.supply;
   if (!S || !SAFE_VALUE.test(S.workClass ?? '') || !Array.isArray(S.excludeStatuses) || !S.excludeStatuses.every((x) => SAFE_VALUE.test(x)) || !Array.isArray(S.excludeStatusPrefixes) || !S.excludeStatusPrefixes.every((x) => /^[A-Za-z]{3,20}$/.test(x))) bad('supply needs a work class and the statuses it leaves out.');
   if (!(S.maxUnitsPerPermit > 0 && S.maxSqftPerPermit > 0 && Number.isInteger(S.yearsShown) && S.yearsShown >= 1 && S.coverageWarnShare > 0 && S.coverageWarnShare <= 1)) bad('supply needs its caps, yearsShown and coverageWarnShare.');
@@ -175,10 +175,11 @@ const NAME = /^[A-Z0-9][A-Z0-9 /-]{0,39}$/;
 // ---- The street reader (Austin's own front door to the shared street reader) ---------------------------------------------------------------------------------------------------
 // A Texas road word followed by a number is ONE name: RM, RR and FM with a number, RANCH ROAD, RANCH TO MARKET and FARM TO MARKET (with or without RD or ROAD) with a number. Without
 // this the shared reader takes the number after "RM" (room) or after a road word for a unit, and the number is lost. The road word is looked for only at the start of the name (after the
-// street number and an optional direction), so "RM 5" after a street type is still a unit. The same function reads a stored address and a deal's typed street, so a stored site and a typed
+// street number and an optional direction), so "RM 915" after a street type is still a unit. The same function reads a stored address and a deal's typed street, so a stored site and a typed
 // street are always read alike. Two spellings of one road (RM 920, RANCH ROAD 920) stay two different names: a missed match is acceptable, a wrong one is not. The forms the shared reader
 // already knows (HWY, US, SH, IH, CR, COUNTY ROAD with a number) are left to it.
 const ROAD_FORMS = [/^(RANCH TO MARKET|FARM TO MARKET)(?: (RD|ROAD))? (\d{1,4}[A-Z]?)(?= |$)/, /^(RANCH ROAD) (\d{1,4}[A-Z]?)(?= |$)/, /^(RM|RR|FM) (\d{1,4}[A-Z]?)(?= |$)/];
+const STREET_TYPES = new Set(SUFFIX_FORMS.flat());
 export function joinRoadWords(text) {
   const norm = String(text ?? '').normalize('NFKD').replace(/[^\x20-\x7E]/g, ' ').toUpperCase().replace(/[.,']/g, '').replace(/#/g, ' # ').replace(/;/g, ' ').replace(/\s+/g, ' ').trim();
   const t = norm.split(' ');
@@ -191,12 +192,35 @@ export function joinRoadWords(text) {
     const m = re.exec(rest);
     if (m) { const word = m.slice(1, -1).filter(Boolean).join('-').replace(/ /g, '-'); return [...t.slice(0, i), `${word}-${m.at(-1)}`, ...rest.slice(m[0].length).split(' ').filter(Boolean)].join(' '); }
   }
+  // RM, RR or FM and a number after a name that is not a street type ("QUILLON RM 920"): the road number is part of the name, not a room. After a street type ("QUILLON ST RM 915") it is a unit.
+  for (let j = i + 1; j < t.length - 1; j += 1) {
+    if (['RM', 'RR', 'FM'].includes(t[j]) && /^\d{1,4}[A-Z]?$/.test(t[j + 1]) && !STREET_TYPES.has(t[j - 1])) return [...t.slice(0, j), `${t[j]}-${t[j + 1]}`, ...t.slice(j + 2)].join(' ');
+  }
   return norm;
 }
-export const readStreet = (text) => parseStreet(joinRoadWords(text));
+let defaultRules = null;
+const rulesOf = (rules) => rules ?? (defaultRules ??= loadAustinRules());
+// The general safety net: a name made ONLY of road words (RANCH, RD, RM, HIGHWAY ... : `streetName.roadWords`) is not a street name on its own. A number the shared reader took for a unit
+// belongs to the name and is joined to it; with no number the street cannot be read, so it is never a match and a stored row at it is dropped. This does not depend on a list of spellings.
+export const ROAD_ONLY = 'The street name is only road words.';
+export function readStreet(text, rules = null) {
+  const st = parseStreet(joinRoadWords(text));
+  if (!st.ok) return st;
+  const RW = rulesOf(rules).streetName.roadWords;
+  if (st.core.split(' ').every((w) => RW.includes(w))) return st.unit ? { ...st, core: `${st.core}-${st.unit}`, unit: null } : { ok: false, reason: ROAD_ONLY };
+  return st;
+}
 // A name that is empty or only a direction is not a street name: never a match, exact or loose.
 export const emptyName = (core) => !core || Object.hasOwn(DIRECTIONS, core);
-let defaultRules = null;
+// ONE function decides what a typed street is and which shard holds it. The deal page's load list (src/uow.mjs dealAustinLoads) and the match (permitsFor) both use it, so the shard that is
+// loaded is always the shard that is read.
+export function streetFor(street, rules) {
+  if (!street || !String(street).trim()) return { status: 'no_street' };
+  const typed = readStreet(street, rules);
+  if (!typed.ok) return { status: typed.reason === NO_NUMBER ? 'no_number' : 'unreadable_street' };
+  if (emptyName(typed.core)) return { status: 'unreadable_street' };
+  return { status: null, typed, path: permitShardPath(shardName(shardOf(typed.core, rules.shards))) };
+}
 const STREET_WORDS = new Set([...SUFFIX_FORMS.flat(), ...Object.keys(DIRECTIONS)]);   // a unit that is only a street word means the reader cut the street's own type off
 // An address as the City writes it to its parts. The text itself is not stored: only the parts, each of which must fit its own strict pattern. Text that looks like an email address
 // or a phone number is unreadable; text with no street number is `no_number`. A range ("100-110") keeps its first number. The street name is held to a guard (a shape, not a proof):
@@ -204,9 +228,9 @@ const STREET_WORDS = new Set([...SUFFIX_FORMS.flat(), ...Object.keys(DIRECTIONS)
 export function parseAddress(v, rules = null) {
   if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return { ok: false, reason: 'blank' };
   if (typeof v !== 'string' || v.length > 100 || looksPersonal(v)) return { ok: false, reason: 'unreadable' };
-  const st = readStreet(v);
+  const st = readStreet(v, rules);
   if (!st.ok) return { ok: false, reason: st.reason === NO_NUMBER ? 'no_number' : 'unreadable' };
-  const SN = (rules ?? (defaultRules ??= loadAustinRules())).streetName;
+  const SN = rulesOf(rules).streetName;
   const words = st.core.split(' ');
   const nameOk = NAME.test(st.core) && !emptyName(st.core) && words.length <= SN.maxWords && !words.some((w) => SN.businessWords.includes(w) || SN.unitWords.includes(w));
   const parts = { n: st.number, ns: st.numberSuffix, pre: st.pre, name: st.core, type: st.suffix, post: st.post, unit: st.unit };
@@ -370,8 +394,9 @@ export function buildDocuments({ permits = null, supply = null, excluded = null,
     const lastYear = Number(today.slice(0, 4));
     const reasonOf = (zip, y) => (zip === null || zip === UNREADABLE ? 'zip' : y === null || y < year || y > lastYear ? 'year' : null);
     // A grouped answer that repeats a group, or an answer that is empty while the ZIP list is not, or a unit sum that is not a whole number, is not trusted: refused, nothing stored.
+    const nz = (v) => { const z = zipOf(v); return z === null || z === UNREADABLE ? String(v) : z; };
     const repeated = (list, keyOf) => { const seen = new Set(); for (const g of list) { const k = keyOf(g); if (seen.has(k)) return true; seen.add(k); } return false; };
-    if (repeated(supply, (g) => `${g.original_zip}|${g.calendar_year_issued}|${g.permit_class}`) || repeated(excluded, (g) => `${g.original_zip}|${g.calendar_year_issued}`) || repeated(zipmix, (g) => `${g.original_zip}|${g.jurisdiction}`)) return { ok: false, problems: ['a grouped answer from the City repeated a group, so nothing was stored'], counts };
+    if (repeated(supply, (g) => `${nz(g.original_zip)}|${Number(g.calendar_year_issued)}|${g.permit_class}`) || repeated(excluded, (g) => `${nz(g.original_zip)}|${Number(g.calendar_year_issued)}`) || repeated(zipmix, (g) => `${nz(g.original_zip)}|${String(g.jurisdiction ?? '').trim().replace(/\s+/g, ' ').toUpperCase()}`)) return { ok: false, problems: ['a grouped answer from the City repeated a group, so nothing was stored'], counts };
     if (supply.length === 0 && zipmix.length > 0) return { ok: false, problems: ['the City\'s answer for new permits was empty although its list of ZIP codes was not, so nothing was stored'], counts };
     if (supply.some((g) => g.u !== null && g.u !== undefined && String(g.u).trim() !== '' && !(numStr(g.u, { max: 1e8 }) === UNREADABLE || Number.isInteger(numStr(g.u, { max: 1e8 }))))) return { ok: false, problems: ['a sum of housing units from the City was not a whole number, so nothing was stored'], counts };
     for (const g of supply) {
@@ -464,11 +489,10 @@ export function austinFor({ county = null, metro = null, street = null, zip = nu
 function permitsFor({ street, dealZip }, doc, state, rules, out) {
   const res = { status: null, sites: [], hidden: 0, otherZip: 0, notes: [], looseAlso: 0, dealZip };
   if (!state.parts.permits) { res.status = 'not_loaded'; return res; }
-  if (!street || !String(street).trim()) { res.status = 'no_street'; return res; }
-  const typed = readStreet(street);
-  if (!typed.ok) { res.status = typed.reason === NO_NUMBER ? 'no_number' : 'unreadable_street'; return res; }
-  if (emptyName(typed.core)) { res.status = 'unreadable_street'; return res; }
-  const d = doc(permitShardPath(shardName(shardOf(typed.core, rules.shards))));
+  const sf = streetFor(street, rules);
+  if (sf.status) { res.status = sf.status; return res; }
+  const typed = sf.typed;
+  const d = doc(sf.path);
   if (!d && out.refreshing) { res.status = 'refreshing'; return res; }
   if (!d || !Array.isArray(d.sites)) throw new Error('an Austin permit shard is missing or damaged');   // every shard is written on every pull, so an absent one is damage, not no match
   const found = [];

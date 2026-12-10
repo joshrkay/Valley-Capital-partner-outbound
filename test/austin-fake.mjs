@@ -68,7 +68,7 @@ export function fakeAustin(o = {}) {
       if (o.bodyJunk) return res(200, '<html>maintenance</html>');
       const cap = Math.min(limit, o.pageCap ?? 5000);
       const data = rows.filter(pf(year)).slice().sort((a, b) => Number(a.project_id) - Number(b.project_id));
-      const rest = data.filter((a) => o.stuck || Number(a.project_id) > Number(after));
+      const rest = data.filter((a) => o.stuck || (o.overlap ? Number(a.project_id) >= Number(after) : Number(a.project_id) > Number(after)));   // overlap: a service whose next page starts at the previous last id
       const names = rec.params.$select.split(',');
       const page = rest.slice(0, cap).map((a) => clean({ ...Object.fromEntries(names.map((n) => [n, a[n]])), ...(o.extraAttrs ?? {}) }));
       if (o.dupRow && page.length > 1) page[1] = page[0];

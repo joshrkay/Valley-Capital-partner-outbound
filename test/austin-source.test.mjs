@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { makeDir, put } from './kit.mjs';
 import { fakeAustin, DECIDED } from './austin-fake.mjs';
 import { rowAttrs, manyRows, groupRow, NOW, MULTI } from './austin-kit.mjs';
-import { loadAustinRules, austinDecision, STATE_PATH, NOT_DECIDED, ALLOWED_PARAM_KEYS, DOC_KEYS } from '../src/austin.mjs';
+import { buildDocuments, loadAustinRules, austinDecision, STATE_PATH, NOT_DECIDED, ALLOWED_PARAM_KEYS, DOC_KEYS } from '../src/austin.mjs';
 import { planAustin, fetchAustin, runAustin, spikeAustin, runAustinImport, readImportFiles, TERMS_CHANGED, MOVED } from '../src/sources/austin.mjs';
 import { readJsonl } from '../src/store.mjs';
 
@@ -303,4 +303,33 @@ test('the import reads a year sent as a number, and a file over the size cap giv
   const r = runAustinImport({ dir: makeDir(), fromDir: big, rules: { ...rules, importMaxBytes: 1000 }, now: NOW });
   assert.equal(r.outcome, 'failed');
   assert.equal(r.errors[0], '1 file(s) in the folder are larger than the allowed 1000 bytes and were skipped without being opened; filter the download to the building permits you need first.');
+});
+
+test('a page whose first id is not above the previous page\'s last id is refused, with nothing stored', async () => {
+  const small = { ...rules, pageSize: 40 };
+  const dir = makeDir();
+  const fake = fakeAustin({ rules: small, overlap: true });
+  const r = await runAustin({ dir, rules: small, config: DECIDED, fetchImpl: fake.fetchImpl, now: NOW, sleep, pullId: 'p' });
+  assert.equal(r.outcome, 'failed');
+  assert.match(r.errors[0], /^permits: a row has a project id that is not a whole number, or repeats, or is out of order, so nothing was stored\.$/);
+  assert.deepEqual(walk(join(dir, 'place')), []);
+});
+
+test('a grouped answer that sends the same ZIP once as a number and once as text in the same year is a repeated group', () => {
+  const g = (zip) => ({ original_zip: zip, calendar_year_issued: '2025', permit_class: MULTI, n: '3', u: '30' });
+  const mixed = [{ original_zip: '78701', jurisdiction: 'AUSTIN FULL PURPOSE', n: '4' }];
+  const b = buildDocuments({ permits: null, supply: [g('78701'), g(78701)], excluded: [], zipmix: mixed, rules, pullId: 'p', now: NOW });
+  assert.equal(b.ok, false);
+  assert.match(b.problems[0], /repeated a group/);
+  const c = buildDocuments({ permits: null, supply: [g('78701')], excluded: [], zipmix: [...mixed, { original_zip: 78701, jurisdiction: 'austin full  purpose', n: '1' }], rules, pullId: 'p', now: NOW });
+  assert.equal(c.ok, false);
+});
+
+test('the spike counts, without any text of a row, the sample rows the address reader would drop and why', async () => {
+  const rows = manyRows(60).map((r, i) => (i < 6 ? { ...r, original_address1: i < 3 ? 'ACME PLUMBING LLC' : '100 RANCH ROAD' } : r));
+  const fake = fakeAustin({ rows });
+  const spike = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: fake.fetchImpl, sleep, sample: 60 });
+  assert.deepEqual(spike.wouldDrop, { filter: 0, number: 0, date: 0, address: 6, window: 0 });
+  assert.ok(spike.conform.addressParsed <= 54);
+  assert.doesNotMatch(JSON.stringify(spike), /ACME|PLUMBING|RANCH/);
 });

@@ -11,7 +11,7 @@ import { realSleep } from './http.mjs';
 import { startRun, finishRun } from './runlog.mjs';
 import { readJson } from '../store.mjs';
 import { refusal, iso, failure, newPace, askPlace, storeShards, csvRows } from './place.mjs';
-import { austinDecision, requestUrl, requestProblems, guardRequests, buildRequest, pageRequest, DATA_KINDS, yearFrom, readMeta, readCount, readLatest, readClasses, readGrouped, readPage, buildDocuments, STATE_PATH, readIssueDate, readPermitNumber, readClassCode, parseAddress,
+import { austinDecision, requestUrl, requestProblems, guardRequests, buildRequest, pageRequest, DATA_KINDS, yearFrom, readMeta, readCount, readLatest, readClasses, readGrouped, readPage, buildDocuments, STATE_PATH, readIssueDate, readPermitNumber, readClassCode, parseAddress, parsePermit,
   SUPPLY_KEYS, EXCLUDED_KEYS, ZIPMIX_KEYS, TERMS_CHANGED, UNREADABLE } from '../austin.mjs';
 
 export { TERMS_CHANGED };
@@ -157,7 +157,10 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
     for (const r of pj) { const d = readIssueDate(r.issue_date); if (d && d !== UNREADABLE) years.push(Number(d.slice(0, 4))); }
     const okNum = (v) => v === undefined || v === null || /^\d{1,15}(?:\.\d{1,6})?$/.test(String(v).trim());
     out.conform = { permitNumber: n((r) => { const v = readPermitNumber(r.permit_number); return v !== null && v !== UNREADABLE; }), issueDate: n((r) => { const v = readIssueDate(r.issue_date); return v !== null && v !== UNREADABLE; }), zip5: n((r) => /^\d{5}$/.test(String(r.original_zip ?? ''))),
-      addressParsed: n((r) => parseAddress(r.original_address1).ok), classShape: n((r) => { const v = readClassCode(r.permit_class); return v !== null && v !== UNREADABLE && v !== 'not on the list'; }), numbersReadable: n((r) => ['housing_units', 'total_new_add_sqft', 'remodel_repair_sqft', 'total_job_valuation'].every((f) => okNum(r[f]))) };
+      addressParsed: n((r) => parseAddress(r.original_address1, rules).ok), classShape: n((r) => { const v = readClassCode(r.permit_class); return v !== null && v !== UNREADABLE && v !== 'not on the list'; }), numbersReadable: n((r) => ['housing_units', 'total_new_add_sqft', 'remodel_repair_sqft', 'total_job_valuation'].every((f) => okNum(r[f]))) };
+    // How many sample rows the permit reader would drop, and for which reason (counts only): the owner sees the drop share before a first pull, which is refused over maxDropShare percent.
+    out.wouldDrop = { filter: 0, number: 0, date: 0, address: 0, window: 0 };
+    for (const r of pj) { const p = parsePermit(r, rules, { year, today: iso(now).slice(0, 10) }); if (!p.ok) out.wouldDrop[p.reason] += 1; }
     out.years = years.length ? { min: Math.min(...years), max: Math.max(...years) } : {};
   }
   const sj = await once(small, buildRequest(small, 'supply', { year }));
