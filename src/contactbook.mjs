@@ -67,7 +67,7 @@ const KH = (s) => `sha256:${createHash('sha256').update(`valley-outbound|contact
 export function personKeys(accountId, name) {
   const t = nameTokens(name);
   if (!t.length) return null;
-  return { person: KH(`person|${accountId}|${t.join(' ')}`), alt: KH(`alt|${accountId}|${[t[0], t.at(-1)].sort().join(" ")}`) };
+  return { person: KH(`person|${accountId}|${[...t].sort().join(' ')}`), alt: KH(`alt|${accountId}|${[t[0], t.at(-1)].sort().join(" ")}`) };
 }
 export const currentKeys = (a) => personKeys(a?.id, a?.person?.name);
 export const personKey = (name, accountId) => personKeys(accountId, name)?.person ?? null;   // the strict key of a name in one account's book

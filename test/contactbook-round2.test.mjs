@@ -51,7 +51,7 @@ test('the stamp does not depend on the institution: a key or a new name for the 
 test('who is current is strict: the same tokens only; accents and the order of "Last, First" do not matter; Léa is not Léo', () => {
   const k = (n) => personKeys(ID, n);
   assert.equal(k('José Sample').person, k('Jose Sample').person);
-  assert.notEqual(k('Jordan Sample').person, k('Sample, Jordan').person, 'a comma is only a separator: the written order is the strict key');
+  assert.equal(k('Jordan Sample').person, k('Sample, Jordan').person, 'the stamp is of the sorted words: word order cannot change whose item it is');
   assert.equal(k('Jordan Sample').alt, k('Sample, Jordan').alt, 'but first and last are the same for a deletion request');
   assert.equal(k('Dr. Jordan Sample').person, k('Jordan Sample').person);
   assert.notEqual(k('Jordan A. Sample').person, k('Jordan Alex Sample').person, 'a middle name makes a different strict key');

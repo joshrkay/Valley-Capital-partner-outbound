@@ -8,7 +8,7 @@ import { makeDir, put, account } from './kit.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { readJson } from '../src/store.mjs';
 import { forgetPerson, personMatcher } from '../src/forget.mjs';
-import { norm, nameTokens, normName, nameHashes, personHashes, nameHashesStored, personHashesStored, suppressedPerson, nameWords, LETTER_FOLD } from '../src/guard.mjs';
+import { norm, nameTokens, normName, nameHashes, personHashes, nameHashesStored, personHashesStored, suppressedPerson, suppressedEmail, nameWords, LETTER_FOLD, sameName, nameMatcher } from '../src/guard.mjs';
 import { mentionsSuppressed } from '../src/sweep.mjs';
 
 const rules = loadRules();
@@ -153,20 +153,25 @@ test('who is the same person: the expected results of the review', () => {
     assert.equal(plain(a, b), true, `plain ${a} / ${b}`);
     assert.equal(hashed(a, b), true, `hashed ${a} / ${b}`);
   }
-  assert.ok(suppressedPerson([{ type: 'person', hashes: nameHashesStored('李明 Sample') }], '李明 Robin', INST), 'the other-script words alone are a form too');
+  assert.equal(suppressedPerson([{ type: 'person', hashes: nameHashesStored('李明 Sample') }], '李明 Robin', INST), null, 'the other-script words alone are not a form: a name in another script matches only itself');
   // A comma is a separator, and order does not matter on the check side.
-  for (const [a, b] of [['Garcia Lopez, Maria', 'Maria Garcia Lopez'], ['van der Example, Jordan', 'Jordan van der Example'], ['Sample, Dr. Jordan', 'Jordan Sample'], ['Sample Example, Jordan', 'Jordan Sample Example'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample', 'SAMPLE, Jordan A.'], ['Jordan Sample, MBA', 'Jordan Sample'], ['Jordan Sample, Chief Credit Officer', 'Jordan Sample'], ['Jordan Sample', 'Jordan Sample, Chief Credit Officer'], ['José Sample', 'Jose Sample']]) {
+  for (const [a, b] of [['Garcia Lopez, Maria', 'Maria Garcia Lopez'], ['van der Example, Jordan', 'Jordan van der Example'], ['Sample, Dr. Jordan', 'Jordan Sample'], ['Sample Example, Jordan', 'Jordan Sample Example'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample', 'SAMPLE, Jordan A.'], ['José Sample', 'Jose Sample']]) {
     assert.equal(hashed(a, b), true, `hashed ${a} / ${b}`);
     assert.equal(plain(a, b), true, `plain ${a} / ${b}`);
   }
   assert.deepEqual(nameTokens('Sample, Jordan'), ['sample', 'jordan'], 'a comma is only a separator');
-  assert.deepEqual(nameHashesStored('Jordan Sample, MBA'), [H('person|jordan sample mba'), H('person|jordan sample')]);
-  assert.deepEqual(nameHashesStored('Jordan Sample (李明)'), [H('person|jordan sample 李明'), H('person|jordan sample'), H('person|李明')]);
+  assert.deepEqual(nameHashesStored('Jordan Sample, MBA'), [H('person|jordan sample mba')], 'one stored form: a credential is part of the name');
+  assert.deepEqual(nameHashesStored('Jordan Sample (李明)'), [H('person|jordan sample 李明'), H('person|jordan sample')]);
   assert.deepEqual(nameHashesStored('Jordan 李'), [H('person|jordan 李')], 'nothing extra');
   // A credential the honorific set does not know is part of the name unless a comma puts two words before it: a known limit, pinned here.
   assert.equal(hashed('Jordan Sample MBA', 'Jordan Sample'), false);
   assert.equal(hashed('Sample, Jordan, MBA', 'Jordan Sample'), false);
-  assert.equal(hashed('Jordan Sample, MBA', 'Jordan Sample'), true);
+  assert.equal(hashed('Jordan Sample, MBA', 'Jordan Sample'), false, 'a credential after a comma is part of the name too');
+  assert.equal(hashed('Jordan Sample, Chief Credit Officer', 'Jordan Sample'), false, 'so is a title');
+  assert.equal(hashed('Jordan Alex Sample', 'Jordan Sample'), false, 'a middle name added or dropped is a different name');
+  assert.equal(hashed('李明', '李伟'), false);
+  assert.equal(hashed('李明', '李明'), true);
+  assert.equal(hashed('Jordan Sample', 'Jor\u200Bdan Sam\u00ADple'), true, 'a zero-width character or a soft hyphen inside a word is ignored');
   assert.equal(normName('Jordan Sample, Ph.D.'), 'jordan sample', 'a dotted Ph.D. is read as phd');
 });
 
@@ -196,4 +201,97 @@ test('the chain: a plain opt-out for Léa does not stand in for Léo, so Léo\'s
   assert.ok(suppressedPerson(e, 'Léo Sample', ['Acme Community Bank', 'fdic:99999']));
   assert.ok(suppressedPerson(e, 'Léa Sample', ['Beta Savings Bank']));
   assert.ok(!JSON.stringify(e).includes('Sample'), 'hashes only');
+});
+
+// ---- Round five: one matching rule for plain and hash entries, used everywhere ---------------------------------------------------------------
+test('a plain entry matches exactly when a hash entry written for the same name does: 6,000 generated pairs, five and six token names included', () => {
+  const pool = ['jordan', 'robin', 'casey', 'sample', 'example', 'demo', 'de', 'la', 'cruz', 'maria', 'jose', 'van', 'der', 'lee', '李明', '王伟', 'mba'];
+  let seed = 99;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  const pickName = (n) => Array.from({ length: n }, () => pool[rnd(pool.length)]).join(rnd(5) === 0 ? ', ' : ' ');
+  const shuffle = (name) => { const w = name.split(/,?\s+/); for (let i = w.length - 1; i > 0; i--) { const j = rnd(i + 1); [w[i], w[j]] = [w[j], w[i]]; } return w.join(' '); };
+  let agree = 0;
+  let matched = 0;
+  for (let i = 0; i < 6000; i++) {
+    const a = pickName(2 + rnd(5));
+    const b = i % 3 === 0 ? pickName(2 + rnd(5)) : i % 3 === 1 ? shuffle(a) : a.split(/,?\s+/).slice(0, 2 + rnd(4)).join(' ');
+    const plain = !!suppressedPerson([{ type: 'person', value: a }], b, INST);
+    const hash = !!suppressedPerson([{ type: 'person', hashes: nameHashesStored(a) }], b, INST);
+    const at = !!suppressedPerson([{ type: 'person', hashes: personHashesStored(a, INST) }], b, INST);
+    assert.equal(plain, hash, `${a} / ${b}`);
+    assert.equal(plain, at, `${a} / ${b}`);
+    agree++;
+    if (plain) matched++;
+  }
+  assert.equal(agree, 6000);
+  assert.ok(matched > 500, `only ${matched} pairs matched: the generator is too thin to prove anything`);
+  // The matcher worked out once agrees with suppressedPerson, and sameName with both.
+  const m = nameMatcher('Maria Jose de la Cruz', INST);
+  assert.equal(m({ type: 'person', value: 'de la Cruz Maria Jose' }), true);
+  assert.equal(m({ type: 'person', value: 'Jose Maria de la Cruz' }), false);
+  assert.equal(sameName('Maria Jose de la Cruz', 'Jose Maria de la Cruz'), false);
+  assert.equal(sameName('Jordan Sample (李明)', 'Jordan Sample'), true);
+  assert.equal(sameName('Jordan Sample', 'Jordan Sample (李明)'), true);
+  assert.equal(sameName('Sample, Jordan', 'Jordan Sample'), true);
+  assert.equal(sameName('Léa Sample', 'Léo Sample'), false);
+  assert.equal(sameName('李明', '李伟'), false);
+});
+
+test('the chain with long names: a plain opt-out for one person never stands in for another person\'s deletion request', async () => {
+  const { forgetInFolder } = await import('../src/forget.mjs');
+  for (const [A, B] of [['Maria Jose de la Cruz', 'Jose Maria de la Cruz'], ['Robin Casey Sample Demo Example', 'Casey Robin Sample Demo Example'], ['Li Wei', 'Wei Li']]) {
+    const dir = makeDir();
+    put(dir, 'accounts/acme-bank.json', account({ person: { name: B, email: 'b@acmebank.test' } }));
+    put(dir, 'accounts/beta-bank.json', account({ id: 'beta-bank', name: 'Beta Savings Bank', aliases: [], institutionKey: 'fdic:88888', person: { name: A, email: 'a@beta.test' }, domains: [] }));
+    put(dir, 'suppression.json', { entries: [{ type: 'person', value: A, reason: 'opt_out', added: '2026-11-01' }] });
+    await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'r', confirm: 'Acme Community Bank', rules, now: NOW });
+    const e = readJson(join(dir, 'suppression.json')).entries;
+    const bankB = ['Acme Community Bank', 'fdic:99999'];
+    assert.ok(suppressedPerson(e, B, bankB), `${B} is suppressed by its own entry`);
+    await forgetInFolder({ dir, id: 'beta-bank', by: 'Pat Example', reason: 'r', confirm: 'Beta Savings Bank', name: A, rules, now: NOW });
+    const e2 = readJson(join(dir, 'suppression.json')).entries;
+    assert.ok(suppressedPerson(e2, B, bankB), `${B} still suppressed after ${A} is forgotten`);
+    assert.ok(suppressedPerson(e2, A, ['Beta Savings Bank', 'fdic:88888']));
+    assert.ok(!JSON.stringify(e2).includes(A.split(' ')[0] + ' '), 'no plain name left');
+  }
+  // "Jordan Sample, MBA" opted out, then forgotten as "Jordan Sample MBA": the plain entry becomes hashes of its own value as well.
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', account({ person: { name: 'Jordan Sample MBA', email: 'j@acmebank.test' } }));
+  put(dir, 'suppression.json', { entries: [{ type: 'person', value: 'Jordan Sample, MBA', reason: 'opt_out', added: '2026-11-01' }] });
+  await forgetInFolder({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'r', confirm: 'Acme Community Bank', rules, now: NOW });
+  const e3 = readJson(join(dir, 'suppression.json')).entries;
+  assert.ok(!e3.some((x) => x.value), 'the plain entry is hashes now');
+  assert.ok(suppressedPerson(e3, 'Jordan Sample, MBA', ['Beta Savings Bank']));
+  assert.ok(suppressedPerson(e3, 'Sample, Jordan MBA', ['Acme Community Bank']));
+});
+
+test('forget decides who the person is with the guard\'s rule: the account keeps nothing of them whatever way the name is written or typed', () => {
+  for (const [cur, typed] of [['Jordan Sample (李明)', 'Jordan Sample'], ['Jordan Sample', 'Jordan Sample (李明)'], ['Jordan Sample', 'Sample, Jordan'], ['Sample, Jordan', 'Jordan Sample'], ['Garcia Lopez, Maria', 'Maria Garcia Lopez']]) {
+    const dir = makeDir();
+    const a = account({ institutionKey: 'fdic:12345', person: { name: cur, title: 'CCO', email: 'jordan@acme.test', phone: '555-0199' } });
+    put(dir, `accounts/${a.id}.json`, a);
+    put(dir, 'suppression.json', { entries: [] });
+    forgetPerson({ dir, id: a.id, by: 'Pat Example', reason: 'r', confirm: a.name, name: typed, rules, now: NOW });
+    const after = readJson(join(dir, 'accounts', `${a.id}.json`));
+    assert.deepEqual([after.person.name, after.person.email, after.person.phone], ['', '', ''], `${cur} / ${typed}`);
+    const sup = readJson(join(dir, 'suppression.json')).entries;
+    assert.ok(suppressedEmail(sup, 'jordan@acme.test'), 'the address is suppressed');
+    assert.ok(suppressedPerson(sup, cur, [a.name, a.institutionKey]) && suppressedPerson(sup, typed, [a.name, a.institutionKey]));
+  }
+});
+
+test('forget\'s text matcher: the Latin part of a mixed-script name is found; a page address names the person by surname with first name or initial', () => {
+  const strong = (name, text) => personMatcher({ name }, {}).mentions(text, 'strong');
+  assert.equal(strong('Jordan Sample (李明)', 'Jordan Sample is the officer.'), true);
+  assert.equal(strong('Jordan Sample (李明)', 'Sample, Jordan runs credit'), true);
+  for (const t of ['https://acme.test/team/jordan-sample', 'https://acme.test/people/jsample', 'https://acme.test/people/j-sample', 'https://acme.test/people/j.sample', 'https://acme.test/people/sample_jordan', 'https://acme.test/people/samplej', 'https://acme.test/people/sample-j', 'https://acme.test/people/jordan/sample', 'https://acme.test/people/JordanSample']) assert.equal(strong('Jordan Sample', t), true, t);
+  for (const t of ['https://acme.test/people/sample', 'https://acme.test/samples/loans', 'https://acme.test/people/jordan', 'https://acme.test/the-sample-size']) assert.equal(strong('Jordan Sample', t), false, `the surname alone does not count: ${t}`);
+  assert.equal(personMatcher({ name: 'Jordan Sample' }, {}).redact('see /people/j.sample and /team/jordan-sample', 'strong'), 'see /people/[removed] and /team/[removed]');
+});
+
+test('format characters inside a word are ignored; a soft hyphen or a zero-width space does not make another name', () => {
+  assert.equal(normName('Jor​dan Sam­ple'), 'jordan sample');
+  assert.deepEqual(nameHashesStored('Jor​dan Sample'), nameHashesStored('Jordan Sample'));
+  assert.ok(suppressedPerson([{ type: 'person', value: 'Jordan Sample' }], 'Jordan Sam­ple', INST));
+  assert.ok(suppressedPerson([{ type: 'person', hashes: nameHashesStored('Jordan Sam​ple') }], 'Jordan Sample', INST));
 });
