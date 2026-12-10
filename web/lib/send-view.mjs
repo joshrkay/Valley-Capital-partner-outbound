@@ -1,4 +1,4 @@
-// Pure. What a principal reads about sending one approved email, from the codes the send engine (src/gmailsend.mjs) returns. Plain words:
+// Pure. What a principal reads about sending one approved email, from the codes the send engine returns. Plain words:
 // no code names, no addresses, no subject or body. This is the one place a send or settle outcome becomes a sentence.
 
 // The id of a draft's account and its step, validated the way the engine does (store.safeId) BEFORE anything runs, so a bad value is
@@ -17,12 +17,20 @@ export const SWITCHED_OFF = 'Sending is switched off';
 export const approvedWords = (state) => (state === true || state?.allowed === true
   ? 'Approved. Nothing was sent. The sender presses Send under Ready to send on this page.'
   : state?.on === true && state?.killed === true ? 'Approved. Nothing was sent. The kill switch is on.'
-    : 'Approved. Nothing was sent. Sending is switched off.');
+    : state?.on === true && state?.unreadable === true ? 'Approved. Nothing was sent. The kill switch could not be checked.'
+      : 'Approved. Nothing was sent. Sending is switched off.');
+// Why Send is disabled by the sending decision (web/lib/send-ops.mjs sendingState): "switched off" wins, then the kill switch, then a kill switch that could not be read.
+// `short` goes on the button's line, `full` is the note above the drafts. With no state given the reason is "switched off".
+export function sendingReason(state) {
+  if (state?.on === true && state?.killed === true) return { short: 'The kill switch is on', full: 'The kill switch is on. Nothing can be sent until it is turned off.' };
+  if (state?.on === true && state?.unreadable === true) return { short: 'The kill switch could not be checked', full: 'The kill switch could not be checked. Nothing can be sent until it can be.' };
+  return { short: SWITCHED_OFF, full: `${SWITCHED_OFF}. Nothing can be sent until the owner turns it on.` };
+}
 export const NOT_CONNECTED_NOTE = 'Connect your Gmail on the Mail page first.';
 
 // The Send button's state. Enabled only when sending is switched on AND the principal's Gmail is connected.
-export function sendButtonState({ sendingOn, connection }) {
-  if (sendingOn !== true) return { disabled: true, note: SWITCHED_OFF };
+export function sendButtonState({ sendingOn, connection, state = null }) {
+  if (sendingOn !== true) return { disabled: true, note: sendingReason(state).short };
   if (connection !== 'CONNECTED') return { disabled: true, note: NOT_CONNECTED_NOTE };
   return { disabled: false, note: '' };
 }

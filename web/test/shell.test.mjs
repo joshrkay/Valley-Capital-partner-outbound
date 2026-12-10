@@ -107,7 +107,7 @@ test('no runtime third-party request, no send button, and the shell keeps the in
   }
   const sendView = src(join(WEB, 'app/drafts/send-view.jsx'));
   assert.match(sendView, />\s*Send email\s*</, 'the one Send button is in send-view.jsx');
-  assert.match(sendView, /const btn = sendButtonState\(\{ sendingOn, connection \}\)/, 'its state comes from sendButtonState');
+  assert.match(sendView, /const btn = sendButtonState\(\{ sendingOn, connection, state: sending \}\)/, 'its state comes from sendButtonState');
   assert.equal((sendView.match(/disabled=\{btn\.disabled\}/g) ?? []).length, 2, 'both the Send button and the confirming button are disabled by that state');
   assert.match(src(join(WEB, 'app/layout.jsx')), /countDrafts/);
   assert.match(src(join(WEB, 'app/ui.jsx')), /export function InternalNotice[\s\S]*PAPER_CONTEXT[\s\S]*CONTEXT_ONLY/);

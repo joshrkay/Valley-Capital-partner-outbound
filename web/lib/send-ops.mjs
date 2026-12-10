@@ -1,5 +1,6 @@
-// Server only. The Send and Settle buttons' reads and actions, written against the send engine (src/gmailsend.mjs) with no framework code.
-// The engine is loaded here, in the web app; cli.mjs and the worker never import it (test/gmailsend.test.mjs checks that).
+// Server only. The Send and Settle buttons' reads and actions, written against the send engine with no framework code.
+// The engine is loaded here, in the web app; cli.mjs and the worker never import it (test/gmailsend.test.mjs checks that). With the Gmail callback route, this is the
+// only web file that loads the module that can send (web/test/send.test.mjs checks that); every page reads the decision from src/sendgate.mjs instead.
 //
 // RULES: a press passes the engine ids and the signed-in principal, nothing else. In particular it NEVER passes `clock`, `now`, `timeoutMs`
 // or `fetchImpl`: the engine stamps its own deadline from its own clock and posts for at most its own 30 seconds, and the web app must not
@@ -30,12 +31,17 @@ export async function listSendable(client, principal) {
   return result;
 }
 
-// The decision the engine's send gate makes (src/gmailsend.mjs sendDecision): sending switched on, and no kill switch (config, the KILL document, OUTBOUND_KILL). `rest`, when
-// given, is read for the KILL document; without it only the config and the environment are known.
+// The decision the engine's send gate makes (src/sendgate.mjs sendDecision): sending switched on, and no kill switch (config, the KILL document, OUTBOUND_KILL). `rest`, when
+// given, is read for the KILL document; without it only the config and the environment are known. A KILL document that cannot be read counts as paused: the decision
+// is returned with `unreadable: true`, `allowed: false` and the code KILL_UNREADABLE (only when nothing else already says why: sending off, or a kill switch, win).
+// No error text, path or value is kept.
 export async function sendingState(rest = null, env = process.env) {
-  const { sendDecision } = await engine('src/gmailsend.mjs');
-  const killFile = rest?.killDocument ? await rest.killDocument().catch(() => false) : false;
-  return sendDecision({ config: (await loadRules()).config, killFile, env });
+  const { sendDecision } = await engine('src/sendgate.mjs');
+  let killFile = false, unreadable = false;
+  if (rest?.killDocument) { try { killFile = (await rest.killDocument()) === true; } catch { unreadable = true; } }
+  const d = sendDecision({ config: (await loadRules()).config, killFile, env });
+  if (!unreadable) return d;
+  return d.allowed ? { ...d, allowed: false, code: 'KILL_UNREADABLE', unreadable: true } : { ...d, unreadable: true };
 }
 export async function sendingIsOn(rest = null, env = process.env) { return (await sendingState(rest, env)).allowed; }
 

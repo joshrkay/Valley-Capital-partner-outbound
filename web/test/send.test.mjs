@@ -209,12 +209,12 @@ test('the status line is true in every combination of the sending switch and the
   assert.deepEqual([allowed.paused, allowed.text], [false, 'Sending is allowed.']);
   assert.doesNotMatch(allowed.detail, /Nothing is ever sent/);
   assert.match(src(join(WEB, 'app/status/status-view.jsx')), /sendingLine\(s\.kill, s\.sendingOn\)/);
-  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendDecision\(\{ config: rules\.config, killFile: killDoc \}\)/);
+  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendDecision\(\{ config: rules\.config, killFile: killDoc === true \}\)/);
   assert.match(src(join(WEB, 'lib/ops.mjs')), /sendingOn: send\.on/);
 });
 
 test('with sending on and OUTBOUND_KILL set, the status line and the approve message say sending is not allowed, as the engine does; with it unset they say allowed', async () => {
-  const { sendDecision } = await import('../../src/gmailsend.mjs');
+  const { sendDecision } = await import('../../src/sendgate.mjs');
   const { sendingState } = await import('../lib/send-ops.mjs');
   const on = { sending: { enabled: true } };
   const line = (d) => sendingLine({ config: d.kill.config, document: d.kill.file, env: d.kill.env }, d.on);
@@ -243,7 +243,7 @@ test('with sending on and OUTBOUND_KILL set, the status line and the approve mes
   const real = await sendingState(null, { OUTBOUND_KILL: '1' });
   assert.deepEqual([real.on, real.kill.env, real.allowed], [false, true, false]);
   assert.equal((await sendingState({ killDocument: async () => true }, {})).kill.file, true);
-  assert.equal((await sendingState({ killDocument: async () => { throw new Error('boom'); } }, {})).kill.file, false, 'an unreadable KILL document is not read as set (the engine reads it where it sends)');
+  // An unreadable KILL document counts as paused (see the test of the kill switch that cannot be read).
 });
 
 test('the approve flash says sending is switched off when it is, and points at the Send button only when that button can be pressed', () => {
@@ -252,4 +252,127 @@ test('the approve flash says sending is switched off when it is, and points at t
   assert.match(approvedWords(true), /^Approved\. Nothing was sent\. The sender presses Send under Ready to send/);
   assert.doesNotMatch(approvedWords(false), /presses Send/);
   assert.match(src(join(WEB, 'app/drafts/actions.js')), /approvedWords\(await sendingState\(ctx\.rest\)\.catch\(\(\) => false\)\)/, 'a failed read of the switch counts as off');
+});
+
+// ---- round 5: the decision is read from src/sendgate.mjs; a kill switch that cannot be read counts as paused ------------------------------------------
+import { loadRules } from '../lib/engine.mjs';
+import { sendingReason } from '../lib/send-view.mjs';
+import { sendingIsOn, sendingState } from '../lib/send-ops.mjs';
+import * as opsLib from '../lib/ops.mjs';
+
+// Switches sending on (or sets the kill switch) in the in-memory copy of config.json for one call, then puts it back. The file is never touched, and nothing
+// in web/app or web/lib has a way to do this.
+async function withConfig(patch, fn) {
+  const { config } = await loadRules();
+  const before = { sending: config.sending, killSwitch: config.killSwitch, had: 'killSwitch' in config };
+  Object.assign(config, patch);
+  try { return await fn(); } finally { config.sending = before.sending; if (before.had) config.killSwitch = before.killSwitch; else delete config.killSwitch; }
+}
+const SENDING_ON = { sending: { enabled: true } };
+const fakeRest = (kill) => ({ killDocument: kill, runs: async () => [], jobs: async () => [] });
+const SECRET_TEXT = 'boom at /srv/secret/path value=abc123';
+const throwing = async () => { throw new Error(SECRET_TEXT); };
+
+test('only web/lib/send-ops.mjs and the Gmail callback route name src/gmailsend.mjs; every other file under web/app and web/lib reads the decision from src/sendgate.mjs', () => {
+  const files = [...walk(join(WEB, 'app')), ...walk(join(WEB, 'lib'))];
+  assert.ok(files.length > 50, 'the scan reached the app and its helpers');
+  const naming = files.filter((f) => /gmailsend/.test(src(f))).map((f) => relative(WEB, f).split('\\').join('/')).sort();
+  assert.deepEqual(naming, ['app/mail/google/callback/route.js', 'lib/send-ops.mjs']);
+  const gate = files.filter((f) => /sendgate/.test(src(f))).map((f) => relative(WEB, f).split('\\').join('/'));
+  assert.ok(gate.includes('lib/ops.mjs') && gate.includes('lib/send-ops.mjs'), 'the status page and the Drafts page read the decision from the small module');
+  assert.doesNotMatch(src(join(WEB, 'lib/ops.mjs')), /gmailsend/);
+});
+
+test('the status page and the Drafts page: a KILL document that cannot be read counts as paused, with its own words, and no error text, path or value reaches the page', async () => {
+  await withConfig(SENDING_ON, async () => {
+    const env = {};
+    // The decision.
+    const s = await sendingState(fakeRest(throwing), env);
+    assert.deepEqual([s.on, s.killed, s.allowed, s.unreadable, s.code], [true, false, false, true, 'KILL_UNREADABLE']);
+    assert.equal(await sendingIsOn(fakeRest(throwing), env), false);
+    assert.doesNotMatch(JSON.stringify(s), /boom|secret|abc123/);
+    // The approve message.
+    assert.equal(approvedWords(s), 'Approved. Nothing was sent. The kill switch could not be checked.');
+    // The Send button and the note above the drafts.
+    assert.deepEqual(sendButtonState({ sendingOn: s.allowed, connection: 'CONNECTED', state: s }), { disabled: true, note: 'The kill switch could not be checked' });
+    assert.equal(sendingReason(s).full, 'The kill switch could not be checked. Nothing can be sent until it can be.');
+    // The status page.
+    const o = await opsLib.statusOverview(fakeRest(throwing), null);
+    assert.deepEqual(o.kill, { config: false, document: false, env: false, unreadable: true });
+    assert.equal(o.sendingOn, true);
+    const line = sendingLine(o.kill, o.sendingOn);
+    assert.deepEqual([line.paused, line.text, line.detail], [true, 'Sending is paused.', 'The kill switch could not be checked. Nothing can be sent until it can be.']);
+    assert.doesNotMatch(JSON.stringify({ o, line }), /boom|secret|abc123/);
+    // A readable document is not "unreadable", and a kill that IS known still says it is on.
+    const known = await sendingState(fakeRest(async () => true), env);
+    assert.deepEqual([known.allowed, known.unreadable, known.code], [false, undefined, 'KILL_SWITCH']);
+    assert.equal(approvedWords(known), 'Approved. Nothing was sent. The kill switch is on.');
+    assert.equal((await sendingState(fakeRest(async () => false), env)).allowed, true);
+    assert.equal((await opsLib.statusOverview(fakeRest(async () => false), null)).kill.unreadable, undefined);
+    // OUTBOUND_KILL names the reason when it is on even though the document cannot be read.
+    const both = await sendingState(fakeRest(throwing), { OUTBOUND_KILL: '1' });
+    assert.deepEqual([both.allowed, both.code, both.unreadable], [false, 'KILL_SWITCH', true]);
+    assert.equal(approvedWords(both), 'Approved. Nothing was sent. The kill switch is on.');
+  });
+  // With sending switched off, the words stay as they were ("switched off" wins).
+  const off = await sendingState(fakeRest(throwing), {});
+  assert.deepEqual([off.on, off.allowed, off.code], [false, false, 'SENDING_OFF']);
+  assert.equal(approvedWords(off), 'Approved. Nothing was sent. Sending is switched off.');
+  assert.equal(sendButtonState({ sendingOn: off.allowed, connection: 'CONNECTED', state: off }).note, 'Sending is switched off');
+  assert.equal(sendingReason(off).full, 'Sending is switched off. Nothing can be sent until the owner turns it on.');
+  const o = await opsLib.statusOverview(fakeRest(throwing), null);
+  assert.equal(sendingLine(o.kill, o.sendingOn).text, 'Sending is switched off.');
+  assert.doesNotMatch(sendingLine(o.kill, o.sendingOn).detail, /could not be checked/);
+});
+
+test('with sending on and the kill switch on, the Drafts page disables Send and says the kill switch is on; with sending off it says sending is switched off', async () => {
+  await withConfig(SENDING_ON, async () => {
+    // A KILL document present on the platform, read through the page's own reader (ctx.rest).
+    const s = await sendingState(fakeRest(async () => true), {});
+    assert.deepEqual([s.on, s.killed, s.allowed, s.kill.file], [true, true, false, true]);
+    const btn = sendButtonState({ sendingOn: s.allowed, connection: 'CONNECTED', state: s });
+    assert.deepEqual(btn, { disabled: true, note: 'The kill switch is on' });
+    assert.equal(sendingReason(s).full, 'The kill switch is on. Nothing can be sent until it is turned off.');
+    assert.equal(await sendingIsOn(fakeRest(async () => true), {}), false);
+    // The same reader without the KILL document (no rest) cannot know about it: this is what the page must not do.
+    assert.equal((await sendingState(null, {})).allowed, true, 'without the platform reader the KILL document is invisible');
+    // Config and environment kill switches give the same reason.
+    assert.equal(sendingReason(await sendingState(null, { OUTBOUND_KILL: '1' })).short, 'The kill switch is on');
+  });
+  const src_ = src(join(WEB, 'app/drafts/page.jsx'));
+  assert.match(src_, /sendingState\(ctx\.rest\)/, 'the page hands the platform reader to the decision');
+  assert.doesNotMatch(src_, /sendingIsOn|sendingState\(\)/, 'and never asks without it');
+  assert.match(src_, /sendingOn=\{sending\.allowed\} sending=\{sending\}/);
+  assert.match(src(join(WEB, 'app/drafts/send-view.jsx')), /sendingReason\(sending\)\.full/);
+  // Sending off with the kill switch also on: "switched off" wins, in the decision and in every sentence.
+  const off = await sendingState(fakeRest(async () => true), { OUTBOUND_KILL: '1' });
+  assert.deepEqual([off.on, off.killed, off.code], [false, true, 'SENDING_OFF']);
+  assert.equal(sendButtonState({ sendingOn: off.allowed, connection: 'CONNECTED', state: off }).note, 'Sending is switched off');
+  assert.equal(sendingReason(off).full, 'Sending is switched off. Nothing can be sent until the owner turns it on.');
+  assert.equal(approvedWords(off), 'Approved. Nothing was sent. Sending is switched off.');
+});
+
+test('a killSwitch of "yes" (any truthy value) is on for the pages as it is for the engine; only "off" and false-like values are not', async () => {
+  await withConfig({ ...SENDING_ON, killSwitch: 'yes' }, async () => {
+    const s = await sendingState(fakeRest(async () => false), {});
+    assert.deepEqual([s.allowed, s.kill.config, s.code], [false, true, 'KILL_SWITCH']);
+    assert.equal(approvedWords(s), 'Approved. Nothing was sent. The kill switch is on.');
+    assert.equal(sendButtonState({ sendingOn: s.allowed, connection: 'CONNECTED', state: s }).note, 'The kill switch is on');
+    const o = await opsLib.statusOverview(fakeRest(async () => false), null);
+    assert.equal(o.kill.config, true);
+    const line = sendingLine(o.kill, o.sendingOn);
+    assert.deepEqual([line.paused, line.text], [true, 'Sending is paused.']);
+    assert.match(line.detail, /the setting in config\.json/);
+  });
+  await withConfig({ ...SENDING_ON, killSwitch: 0 }, async () => assert.equal((await sendingState(fakeRest(async () => false), {})).allowed, true));
+});
+
+test('with sending off and the kill switch on, the decision code is SENDING_OFF (the order is pinned for the pages too)', async () => {
+  await withConfig({ sending: { enabled: false }, killSwitch: true }, async () => {
+    const s = await sendingState(fakeRest(async () => true), { OUTBOUND_KILL: '1' });
+    assert.deepEqual([s.on, s.killed, s.allowed, s.code], [false, true, false, 'SENDING_OFF']);
+    const o = await opsLib.statusOverview(fakeRest(async () => true), null);
+    assert.equal(sendingLine(o.kill, o.sendingOn).text, 'Sending is switched off.');
+    assert.match(sendingLine(o.kill, o.sendingOn).detail, /kill switch is also on/);
+  });
 });

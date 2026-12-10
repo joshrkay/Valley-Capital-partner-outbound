@@ -1,21 +1,21 @@
 // "Ready to send": the principal's own approved email drafts, each with a two-step Send and, for one whose outcome is not known, Settle.
 // It shows exactly what the Approvals list shows for a draft (account, step, the person's name, subject, text) and no address.
 // The Send button is enabled ONLY when sending is switched on (config.json) and the principal's Gmail is connected; otherwise it is shown
-// disabled with the reason ("Sending is switched off"). Step one only asks; step two states plainly that it sends one real email now.
+// disabled with the reason ("Sending is switched off", "The kill switch is on" or "The kill switch could not be checked"). Step one only asks; step two states plainly that it sends one real email now.
 // This is the one file where a Send button may exist (web/test/shell.test.mjs).
-import { sendButtonState, CONFIRM_SENTENCE, STUCK, SWITCHED_OFF } from '../../lib/send-view.mjs';
+import { sendButtonState, sendingReason, CONFIRM_SENTENCE, STUCK } from '../../lib/send-view.mjs';
 import { Note, Chip } from '../ui.jsx';
 import { askSendAction, sendAction, settleAction } from './send-actions.js';
 
 const LABEL = { approved: ['', 'Approved'], sending: ['warn', 'Marked as sending'], send_unknown: ['stop', 'Outcome not known'] };
 
-export default function SendView({ data, sendingOn, connection, confirm }) {
-  const btn = sendButtonState({ sendingOn, connection });
+export default function SendView({ data, sendingOn, sending, connection, confirm }) {
+  const btn = sendButtonState({ sendingOn, connection, state: sending });
   return (
     <div className="page">
       <h2 id="ready">Ready to send</h2>
       <p className="muted">Your own approved emails. Sending is a separate press that sends one real email from your Gmail. Approving never sends.</p>
-      {sendingOn !== true ? <Note tone="info"><div>{SWITCHED_OFF}. Nothing can be sent until the owner turns it on.</div></Note> : null}
+      {sendingOn !== true ? <Note tone="info"><div>{sendingReason(sending).full}</div></Note> : null}
       {sendingOn === true && connection !== 'CONNECTED' ? <Note tone="warn"><div>Your Gmail is not connected. <a href="/mail">Connect it on the Mail page.</a></div></Note> : null}
       {data.noSender ? <p className="muted">Your sign-in address is not the mailbox of a sender, so there is nothing here for you to send. <a href="/senders">Senders</a></p> : null}
       {!data.noSender && !data.items.length ? <p className="muted">Nothing approved is waiting for you to send.</p> : null}

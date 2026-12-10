@@ -26,6 +26,7 @@ import { loadContext, recordObservedSend, touchFromAccount } from './guard.mjs';
 import { recheckDraft, draftPath, textHash, SEND_STATES } from './draft.mjs';
 import { sendLoads } from './uow.mjs';
 import { emailSyntaxOk } from './accounts.mjs';
+import { sendingEnabled, sendDecision } from './sendgate.mjs';   // the decision lives there, in a module that cannot send; this gate uses it
 
 // The POST's own timeout (on a timeout the outcome is UNKNOWN), and the margin resolveSend adds before it will settle a draft left in "sending".
 export const SEND_TIMEOUT_MS = 30000;
@@ -37,19 +38,6 @@ export const MIN_POST_WINDOW_MS = 5000;
 export const SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 const refuse = (code, reason) => ({ ok: false, code, reason });
-
-// THE SWITCH, read in one place. Anything but the boolean true is off.
-export const sendingEnabled = (config) => config?.sending?.enabled === true;
-// Whether sending is allowed, and why not, by the rules the send gate applies (gate() below): the sending switch (config.json sending.enabled, true only when it is the
-// boolean true), then the kill switch (config.json killSwitch, a KILL file or document, or OUTBOUND_KILL=1). The pages that say whether sending is allowed (the status
-// line, the approve message, the Send button) read THIS function, so they cannot say "allowed" when the engine would refuse. `killFile`: a KILL file in the data folder,
-// or the KILL document on the platform. It does not change the engine's own refusal.
-export function sendDecision({ config, killFile = false, env = process.env } = {}) {
-  const kill = { config: !!config?.killSwitch, file: !!killFile, env: env?.OUTBOUND_KILL === '1' };
-  const on = sendingEnabled(config);
-  const killed = kill.config || kill.file || kill.env;
-  return { on, killed, kill, allowed: on && !killed, code: !on ? 'SENDING_OFF' : killed ? 'KILL_SWITCH' : null };
-}
 
 // The one sender whose mailbox is the principal's sign-in address (case-insensitive), or null when there is none or more than one.
 export function senderForPrincipal(senders, principal) {
@@ -110,7 +98,7 @@ const stateReason = {
 async function gate({ dir, rules, id, step, principal, getAccessToken, now, env }) {
   if (!sendingEnabled(rules.config)) return refuse('SENDING_OFF', 'Sending is switched off. Nothing sends until the owner turns it on.');
   const ctx = loadContext({ dir, config: rules.config, env });
-  if (rules.config.killSwitch || ctx.kill) return refuse('KILL_SWITCH', 'The kill switch is on. Nothing sends until it is turned off.');
+  if (sendDecision({ config: rules.config, killFile: ctx.kill, env }).killed) return refuse('KILL_SWITCH', 'The kill switch is on. Nothing sends until it is turned off.');
   const file = `${draftPath(dir, id, step, 'email')}.json`;
   const rec = readJson(file, null);
   if (!rec) return refuse('NO_DRAFT', 'There is no such email draft.');

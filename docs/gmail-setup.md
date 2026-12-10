@@ -2,7 +2,7 @@
 
 A signed-in principal connects their own Gmail on the **Mail** page (`/mail`). The connection can only send (scope `gmail.send`); it cannot read mail. Once connected, the principal whose sender it is can press **Send email** on one approved email draft on the Approvals page (`/drafts`, under "Ready to send"), confirm, and one real email goes out from their Gmail. Nothing else sends: approving never sends, and no job, schedule, command or page load sends. `cli.mjs` and the worker do not import `src/gmailsend.mjs`.
 
-**Sending ships OFF.** `config.json` has `sending.enabled: false`. With it off, every Send button is shown disabled with "Sending is switched off". **Switching on is a separate reviewed change to `config.json`**, made by the owner together with `test/gmailsend.test.mjs` and after counsel has read the email section of `docs/outbound-plan.md`. Nothing in this phase changes that file.
+**Sending ships OFF.** `config.json` has `sending.enabled: false`. With it off, every Send button is shown disabled with "Sending is switched off". With sending on and the kill switch on it says "The kill switch is on", and when the kill switch cannot be read it says "The kill switch could not be checked" and counts as paused. The decision itself lives in `src/sendgate.mjs`, a small module that cannot send; the pages read it from there. **Switching on is a separate reviewed change to `config.json`**, made by the owner together with `test/gmailsend.test.mjs` and after counsel has read the email section of `docs/outbound-plan.md`. Nothing in this phase changes that file.
 
 ## What the owner does, in order
 

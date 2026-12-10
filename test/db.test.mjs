@@ -368,6 +368,24 @@ function chainProblems(migrations) {
 }
 const jobMigrations = () => readdirSync(join(REPO, 'supabase', 'migrations')).filter((f) => /_jobs_/.test(f)).sort().map((name) => ({ name, sql: readFileSync(join(REPO, 'supabase', 'migrations', name), 'utf8') }));
 
+// sqlWithoutComments follows Postgres for `--`, nested block comments and '...' strings only. It does not follow dollar-quoted text ($$...$$, $tag$...$tag$), E'...' strings
+// (backslash escapes) or "quoted identifiers", and a `--` or `'` inside one of those could mislead it. Rather than half-follow them, the job-kinds tests refuse to read a
+// migration that holds one: the opening mark of each form is left in the text by the stripper, so this check cannot be hidden by the stripper's own mistake.
+const UNSUPPORTED_SQL_FORMS = /\$|"|(?<![A-Za-z0-9_$])[eE]'/;
+const unsupportedForm = (sql) => UNSUPPORTED_SQL_FORMS.exec(sqlWithoutComments(sql))?.[0] ?? null;
+
+test('job kinds: every jobs migration holds only the SQL forms the comment stripper understands (no dollar quotes, E strings or quoted identifiers), so a future file that does cannot mislead these tests', () => {
+  const ms = jobMigrations();
+  assert.ok(ms.length >= 12);
+  assert.deepEqual(ms.filter((m) => unsupportedForm(m.sql)).map((m) => m.name), []);
+  // The check itself: each form is found where the stripper would misread it, and a comment that merely mentions one is not a hit.
+  assert.equal(unsupportedForm("do $$ begin perform 'it''s'; -- x\n end $$;"), '$');
+  assert.equal(unsupportedForm('do $tag$ select 1 $tag$;'), '$');
+  assert.equal(unsupportedForm("select E'a\\'--b';"), "E'");
+  assert.equal(unsupportedForm('alter table "Jobs" add column x int;'), '"');
+  assert.equal(unsupportedForm("-- $$ \"quoted\" E'x'\n/* $tag$ */ select 'a b', 'price' ;"), null);
+});
+
 test('job kinds: no jobs migration drops a kind an earlier one added, reading only the constraint text', () => {
   const ms = jobMigrations();
   assert.ok(ms.length >= 12);

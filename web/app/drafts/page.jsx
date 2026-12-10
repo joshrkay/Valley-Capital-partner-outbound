@@ -1,6 +1,6 @@
 import { requirePrincipal } from '../../lib/session.mjs';
 import { listDrafts } from '../../lib/ops.mjs';
-import { listSendable, sendingIsOn } from '../../lib/send-ops.mjs';
+import { listSendable, sendingState } from '../../lib/send-ops.mjs';
 import { connectionState } from '../../lib/mailconn.mjs';
 import { NotAuthorized, Problem } from '../ui.jsx';
 import ApprovalsView from './approvals-view.jsx';
@@ -21,8 +21,8 @@ export default async function Drafts({ searchParams }) {
   const confirm = typeof sp.confirm === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(sp.confirm) && /^[1-9][0-9]?$/.test(String(sp.step ?? '')) ? { id: sp.confirm, step: Number(sp.step) } : null;
   let send = null;
   try {
-    const [data, sendingOn, conn] = await Promise.all([listSendable(ctx.client, ctx.principal), sendingIsOn(ctx.rest), connectionState({ rpc: ctx.rest.rpc })]);
-    send = <SendView data={data} sendingOn={sendingOn} connection={conn.state} confirm={confirm} />;
+    const [data, sending, conn] = await Promise.all([listSendable(ctx.client, ctx.principal), sendingState(ctx.rest), connectionState({ rpc: ctx.rest.rpc })]);
+    send = <SendView data={data} sendingOn={sending.allowed} sending={sending} connection={conn.state} confirm={confirm} />;
   } catch { send = <Problem text="The approved drafts could not be loaded. Nothing was sent." />; }
   return (<><ApprovalsView rows={rows} />{send}</>);
 }

@@ -78,6 +78,7 @@ export function sendingLine(kill, sendingOn) {
     return { paused: true, text: 'Sending is switched off.', detail: `No email goes out until the owner switches sending on, which is a separate reviewed change.${killed ? ` The kill switch is also on (${where.join(' and ')}).` : ''} Drafts can still be created and approved.` };
   }
   if (killed) return { paused: true, text: 'Sending is paused.', detail: `No draft is created and no mailbox is touched until it is turned off (${where.join(' and ')}).` };
+  if (kill?.unreadable === true) return { paused: true, text: 'Sending is paused.', detail: 'The kill switch could not be checked. Nothing can be sent until it can be.' };
   return { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. This app sends nothing by itself: an email goes out only when its own sender presses Send on one approved draft.' };
 }
 

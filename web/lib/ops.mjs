@@ -430,10 +430,12 @@ export async function passPilot(client, { by }) {
 // ---- Status ---------------------------------------------------------------------------------------------------------------------
 export async function statusOverview(rest, client) {
   const rules = await loadRules();
-  const [runs, jobs, killDoc, snap] = await Promise.all([rest.runs(50), rest.jobs(25), rest.killDocument(), client ? client.load(['sources/edgar/state.json']) : { docs: {} }]);
+  // A KILL document that cannot be read counts as paused (saying it could not be checked); no error text, path or value is kept.
+  const [runs, jobs, killDoc, snap] = await Promise.all([rest.runs(50), rest.jobs(25), rest.killDocument().catch(() => null), client ? client.load(['sources/edgar/state.json']) : { docs: {} }]);
   const lines = runs.map((r) => r.line);
-  const send = (await engine('src/gmailsend.mjs')).sendDecision({ config: rules.config, killFile: killDoc });   // the same decision the send gate makes (src/gmailsend.mjs)
-  return { runs: lines.slice(0, 20), recentRuns: lines, staleDays: rules.triage?.health?.staleDays ?? {}, jobs, kill: { config: send.kill.config, document: send.kill.file, env: send.kill.env }, sendingOn: send.on, edgar: edgarStatus({ state: snap.docs['sources/edgar/state.json'] ?? null, runs: lines, jobs }) };
+  const send = (await engine('src/sendgate.mjs')).sendDecision({ config: rules.config, killFile: killDoc === true });   // the same decision the send gate makes (src/sendgate.mjs)
+  const unreadable = killDoc === null;
+  return { runs: lines.slice(0, 20), recentRuns: lines, staleDays: rules.triage?.health?.staleDays ?? {}, jobs, kill: { config: send.kill.config, document: send.kill.file, env: send.kill.env, ...(unreadable ? { unreadable: true } : {}) }, sendingOn: send.on, edgar: edgarStatus({ state: snap.docs['sources/edgar/state.json'] ?? null, runs: lines, jobs }) };
 }
 
 // Signal coverage (PRD next-five E18-S1): the engine's own report (src/coverage.mjs), from stored data. The candidates come from their
