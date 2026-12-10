@@ -18,6 +18,7 @@ export default async function Opportunities({searchParams}) {
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
       lede="Research leads from the existing stored commercial mortgage-backed securities (CMBS) filings, grouped by loan. Qualified opportunities require a separate reviewed decision; nothing here authorizes outreach." />
     <div className="page">
+      <p><a className="btn" href="/opportunities/pilot-report">Four-week source coverage pilot</a></p>
       <Note tone="info" role="note">A filing establishes reported information as of its stated period. Collateral fit, loan status, first-lien priority and the current institutional route require separate evidence and principal review. No external data is requested here.</Note>
       {review ? <CollateralReviewPanel review={review}/> : null}
       {!sourcePresent ? <p className="muted">No stored CMBS loans yet.</p> :
