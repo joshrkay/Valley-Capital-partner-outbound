@@ -66,6 +66,7 @@ export function PeopleCard({ table }) {
         </>
       ) : null}
       {c.refusedLine ? <p className="card-body xs muted">{c.refusedLine}</p> : null}
+      {c.skippedLine ? <p className="card-body xs muted">{c.skippedLine}</p> : null}
       {c.hiddenLine ? <p className="card-body xs muted">{c.hiddenLine}</p> : null}
       <ul className="card-body xs muted">{c.legend.map((l) => <li key={l.id}><b>{l.label}:</b> {l.help}</li>)}</ul>
       {c.built ? <p className="card-body xs muted">{c.builtLine}</p> : null}

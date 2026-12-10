@@ -21,8 +21,15 @@ const BADGE_HELP = Object.freeze({
   disagree: 'The sources name different roles.',
   stale: 'Not seen again recently. Check the page before relying on it.',
 });
-const REFUSED_WORDS = Object.freeze({ unlisted: 'press or event pages on hosts nobody listed', filerNotConfirmed: 'filings under filers nobody confirmed', signin: 'sign-in or private pages', blockedHost: 'pages on blocked sites', blockedInPath: 'addresses that name a blocked site', embedded: 'addresses that wrap another address',
-  personal: 'titles with personal details', title: 'titles that are not job titles', departed: 'titles of people who have left', notThisBank: 'findings that name another firm', suppressed: 'suppressed people', rejected: 'rejected people' });
+// A plain-word phrase for EVERY refusal code the engine can store (test/people-round5.test.mjs checks the list against the engine's), and a plain fallback:
+// no raw code ever reaches the page.
+export const REFUSED_WORDS = Object.freeze({
+  unlisted: 'press or event pages on hosts nobody listed', filerNotConfirmed: 'filings under filers nobody confirmed', signin: 'sign-in, members-only or attendee pages', blockedHost: 'pages on blocked sites', blockedInPath: 'addresses that name a blocked site',
+  embedded: 'addresses that wrap another address', undecodable: 'addresses encoded too many times', userinfo: 'addresses with a user name in them', ipHost: 'addresses that are numbers', punycode: 'look-alike hosts', port: 'addresses with a port',
+  notHttps: 'addresses that are not https', unreadable: 'addresses that could not be read', notThisBank: 'findings that name another firm', noName: 'names of fewer than two words', noKey: 'names no key could be made for', name: 'names that are not just a name',
+  mixedScript: 'names that mix alphabets inside a word', unchecked: 'quotes that were not checked', personal: 'titles with personal details', title: 'titles that are not job titles', departed: 'titles or names of people who have left',
+  blockedText: 'texts that name a blocked site', address: 'page addresses with personal wording', suppressed: 'suppressed people', rejected: 'rejected people',
+});
 const KIND_WORDS = Object.freeze({ own_site: 'the bank\'s own site', filing: 'a filing', regulator: 'a regulator\'s page', press: 'a press article or another page', event: 'an event page' });
 
 // A page address worth linking: https or http only, so a stored value can never become a script or a data link.
@@ -74,7 +81,7 @@ export function peopleCard(table) {
   const rows = blocked ? [] : table.seats.map((s) => ({ id: s.id, label: s.label, empty: !s.holders.length, nobody: s.note || NOBODY, holders: s.holders.map(holderView) }));
   if (blocked) { table = { ...table, unplaced: [], candidates: [] }; }
   const found = rows.reduce((n, r) => n + r.holders.length, 0) + (table.unplaced ?? []).length + (table.candidates ?? []).length;
-  const refused = Object.entries(table.refused ?? {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([reason, n]) => `${n} ${REFUSED_WORDS[reason] ?? reason}`);
+  const refused = Object.entries(table.refused ?? {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([reason, n]) => `${n} ${REFUSED_WORDS[reason] ?? 'pages refused for another reason'}`);
   return {
     title: 'People at this bank',
     blocked,
@@ -86,6 +93,7 @@ export function peopleCard(table) {
     candidates: (table.candidates ?? []).map(holderView),
     candidatesNote: 'Seen only on a press or event page, so not shown as the person in a seat. Read the page before relying on the name.',
     refusedLine: refused.length ? `Refused at the last build (counts only): ${refused.join('; ')}.` : '',
+    skippedLine: table.skipped ? `${table.skipped} record${table.skipped === 1 ? '' : 's'} in the directory file ${table.skipped === 1 ? 'was' : 'were'} skipped because the key or the name is missing or bad: the seats may be incomplete. Build the directory again.` : '',
     hiddenLine: table.hidden ? `${table.hidden} person${table.hidden === 1 ? '' : 's'} or page${table.hidden === 1 ? '' : 's'} hidden: on the suppression list.` : '',
     count: found,
     legend: Object.keys(BADGE_WORDS).map((id) => ({ id, label: BADGE_WORDS[id], help: BADGE_HELP[id] })),

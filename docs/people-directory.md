@@ -10,7 +10,7 @@ web app shows it read-only.
 
 Today a person is found only as a by-product of a bank brief or a disclosure sweep. The finding sits in a file the next run overwrites, and
 nothing tracks who holds which seat at a bank. The directory keeps them: a principal opens a bank and sees, seat by seat, who the tool has
-seen, how well each is sourced, and when it last saw them. Where a seat is empty it says so ("Nobody found yet"), which is a list of what to
+seen, how well each is sourced, and when it last saw them. When records of the directory file are skipped for a missing or bad key or name, the card and `people show` say how many. Where a seat is empty it says so ("Nobody found yet"), which is a list of what to
 look for.
 
 ## What is stored, and why nothing more
@@ -42,8 +42,11 @@ departure word in it ("retired", "deceased", "former") refuses the source as **d
 sides capitalised name words, a short left side) or the right side is a generational suffix; a credential after a comma is dropped ("Jordan Sample,
 MBA" is "Jordan Sample"). What is left must be **two to five name-shaped words** (letters, hyphen, apostrophe, an initial with or without a dot),
 none of them a word of the job-title vocabulary or a departure word; otherwise the source is refused with the reason "name". The card, `people
-show` and the LinkedIn search link use the cleaned name only, and an older document's name is cleaned on read. A personal word that is also a surname
-(Christian, Bishop) cannot be told apart from a personal remark, and is not caught.
+show` and the LinkedIn search link use the cleaned name only, and an older document's name is cleaned on read. A name that the contact book's personal-life check (`personalCheck`) flags, raw or cleaned, or that holds a word of `nameRefuseWords` in people.json ("Jordan Sample
+Catholic", "Jordan Sample HIV"), refuses the source with the reason "name": nothing of it is stored, and the build prints the page address once on the terminal
+(as for titles). A "Jordan Sample, Ph.D." is kept as "Jordan Sample" and "Sample, Jordan A." as "Jordan A. Sample"; "fired", "terminated", "dismissed", "on leave" and
+"no longer with" are departure words. The word lists are not complete: a personal word that is also a surname (Christian, Bishop) cannot be told apart from a
+personal remark, and is not listed.
 
 ## How a person is identified
 
@@ -55,7 +58,8 @@ when their strict keys are equal: "Jordán Sámple", "JORDAN SAMPLE", "Sample, J
 "Jordan B. Sample", "Li Wei" and "Wei Li", "Jordan O'Sample", "Jordan Sample II", "Jordan Sample Jr." and "Jordan Sample MBA" are separate records. A
 trailing credential written without a comma is not dropped. Names in any script get a key; a name that mixes scripts inside one word is refused.
 
-**Splits are shown, not merged.** When two records in one seat share the first and last name words, each row says "may be the same person as <name>".
+**Splits are shown, not merged.** When two records in one seat share the first and last name words, each row says "may be the same person as <name>". Credentials (MBA, CPA) and
+generational suffixes (Jr., III) are left out of the comparison, so "Jordan Sample MBA" and "Jordan Sample" are shown as two rows that may be one person; they are not merged.
 
 **Rejecting removes exactly one record.** `outbound people reject` removes the record named and puts its strict key (only) on the rejected list; the
 message says what was removed. A later spelling with the same strict identity stays rejected; a different strict identity is a different candidate.
@@ -91,9 +95,14 @@ a host-like token ending in a common suffix, encoded or in base64); or is a **si
 `secure`, `account(s)`, `online-banking`, `olb`, `ebanking`, `member(s)`, `members-only`, `citrix`, `vpn`, `remote`, `sharepoint`, `hr`,
 `employee-directory`, `attendees`, `attendee-list`, `roster`, `participant-list`, `delegate-list`, `wp-admin`, `wp-login` and the rest of
 `signInWords`, or a file name starting with `login`, `attendee`, `registrant` or `authenticat` (`signInPrefixes`). `/about/leadership` and
-`/about/our-staff` pass; `/staff/` and `/attendees` do not. The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
-xing, theorg, the archive.today family and the common people-search sites; such a host can never be listed in `pressHosts` or `eventHosts` (a validation
-error names it), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,
+`private`, `internal`, `restricted`, `password-protected`, `participants`, `delegates`, `paywall` and `registration`; a segment that **pairs** a people word (member, members,
+membership, staff, employee, attendee, participant, delegate, registrant, subscriber) with an area word (directory, list, roster, area, only, portal, zone) as hyphen or underscore parts
+(`members-area`, `staff_directory`, `attendee-list`) is refused too. `/about/leadership`, `/about/our-staff`, `/about/members-of-the-board-of-directors` and
+`/community/membership-benefits` pass; `/staff/` and `/attendees` do not. A page address that carries personal wording (`personalCheck` on the path words, query and fragment; a
+phone number or email address in a query value) is refused with the reason "address". The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
+xing, theorg, the archive.today family and the people-search and sales-lead sites we know (the floor names known sites and is **not complete**; LinkedIn look-alikes with a host label `linkedin`, `linked-in` or `linkedln` are
+included). A trusted host is a principal's recorded decision, and the floor still wins: such a host can never be listed in `pressHosts`, `eventHosts` or the regulator hosts (a validation
+error names it, and the build refuses it again), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,
 sign-in, title) and trusted no further than the rules would trust it now.
 
 ## Titles
@@ -135,7 +144,7 @@ Computed whenever a record is read, never stored (`personState`):
   are one voice;
 - **on an account**: an account at this bank has this person;
 - **stale**: the newest page is more than `refreshDays` old. A dated page is as old as its date, compared at the precision it gives (a year or a
-  month in the current period is not in the future; a later one is no date). An undated page of the bank's own site with a checked quote is as fresh
+  month in the current period is not in the future; a later one, or an impossible one such as 2026-02-30, is no date). An undated page of the bank's own site with a checked quote is as fresh
   as its latest read. Any other undated page is as old as the first time the person was seen;
 - **roles disagree**: two sources place the person in seats with none in common ("sources name different roles"). An unplaced title disagrees with
   nothing. The record then takes its seat from the newest dated own-site, filing or regulator page (press never overrides), and the table shows every
@@ -202,8 +211,8 @@ outbound people reject --bank KEY --person KEY --by NAME     the record goes; la
 
 ## Known limits
 
-- A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only;
-  a members area under an unusual name passes. The directory cannot tell a leadership page from other content on the same host.
+- A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only: the shapes above are refused (a people word with an area word, and the listed words), but
+  a members area under an unusual name still passes. The directory cannot tell a leadership page from other content on the same host.
 - A misspelling ("Jordan Sammple") is another name, to the guard and here; a suppressed name does not catch it.
 - A personal word that is also a surname (Christian, Bishop) in a name, and a personal remark in Title Case after a comma ("Robin Example, Cancer
   Survivor") can be mistaken for "Last, First" only when the left side is one word; otherwise it is cut.

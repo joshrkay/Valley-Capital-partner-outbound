@@ -22,7 +22,7 @@ import { REPO } from './paths.mjs';
 import { norm, nameTokens, nameWords, personHashes, personHashesStored, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { hostBlocked, canonUrl } from './model.mjs';
 import { ciksInUrl, canonBank, mentionsSuppressed, bankHost, sweepRel } from './sweep.mjs';
-import { personalCheck, titleProblem } from './contactcheck.mjs';
+import { personalCheck, titleProblem, contactDetail } from './contactcheck.mjs';
 import { FORUM_QUESTION } from './events.mjs';
 import { LOADS } from './uow.mjs';
 
@@ -47,14 +47,16 @@ export const FLOOR_BLOCKED = Object.freeze([
   'linkedin.com', 'lnkd.in', 'licdn.com', 'facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'x.com', 'twitter.com', 't.co', 'threads.net', 'bsky.app', 'tiktok.com', 'youtube.com', 'youtu.be', 'github.com',
   'web.archive.org', 'archive.org', 'archive.ph', 'archive.is', 'webcache.googleusercontent.com', 'googleusercontent.com', 'bit.ly', 'tinyurl.com', 'ow.ly', 'bit.us',
   'whitepages.com', 'spokeo.com', 'truepeoplesearch.com', 'beenverified.com', 'radaris.com', 'mylife.com', 'crunchbase.com', 'zoominfo.com', 'rocketreach.co', 'contactout.com', 'leadiq.com', 'apollo.io', 'signalhire.com', 'lusha.com',
+  'familytreenow.com', 'ghostarchive.org', 'cachedview.com', 'searchpeoplefree.com', 'cyberbackgroundchecks.com', 'clustrmaps.com', 'peoplelooker.com', '411.com', 'anywho.com', 'ussearch.com', 'seamless.ai', 'lead411.com', 'cognism.com', 'uplead.com', 'hunter.io',
   'archive.today', 'archive.li', 'archive.vn', 'archive.fo', 'archive.md', 'translate.goog', 'ampproject.org', 'cachedview.nl', 'xing.com', 'theorg.com',
 ]);
 // And any host whose registrable NAME is one of these, under any suffix (linkedin.cn, linkedin.co.uk, xing.de): LinkedIn, professional networks, social
 // sites and the common people-search and data-broker sites. A host like this can never be accepted from pressHosts or eventHosts.
 export const FLOOR_LABELS = Object.freeze(['linkedin', 'xing', 'theorg', 'facebook', 'instagram', 'twitter', 'tiktok', 'threads', 'whitepages', 'spokeo', 'truepeoplesearch', 'beenverified', 'radaris', 'mylife', 'fastpeoplesearch',
-  'peoplefinders', 'intelius', 'zabasearch', 'thatsthem', 'usphonebook', 'idcrawl', 'truthfinder', 'instantcheckmate', 'nuwber', 'peekyou', 'pipl', 'zoominfo', 'rocketreach', 'contactout', 'leadiq', 'signalhire', 'lusha', 'crunchbase', 'archive']);
+  'peoplefinders', 'intelius', 'zabasearch', 'thatsthem', 'usphonebook', 'idcrawl', 'truthfinder', 'instantcheckmate', 'nuwber', 'peekyou', 'pipl', 'familytreenow', 'ghostarchive', 'cachedview', 'searchpeoplefree', 'cyberbackgroundchecks', 'clustrmaps', 'peoplelooker', '411', 'anywho', 'ussearch', 'lead411', 'cognism', 'uplead', 'zoominfo', 'rocketreach', 'contactout', 'leadiq', 'signalhire', 'lusha', 'crunchbase', 'archive']);
 const regLabel = (host) => { const l = String(host ?? '').toLowerCase().split('.').filter(Boolean); if (l.length < 2) return l[0] ?? ''; return (l.at(-1).length === 2 && ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac'].includes(l.at(-2)) && l.length >= 3 ? l.at(-3) : l.at(-2)); };
-export const isFloorHost = (host) => { const h = String(host ?? '').toLowerCase().replace(/\.$/, ''); return !!h && (FLOOR_BLOCKED.some((d) => h === d || h.endsWith(`.${d}`)) || FLOOR_LABELS.includes(regLabel(h)) || h.includes('linkedin')); };
+const LOOKALIKE_LABELS = new Set(['linkedin', 'linked-in', 'linkedln']);   // any host label that is one of these, at any depth
+export const isFloorHost = (host) => { const h = String(host ?? '').toLowerCase().replace(/\.$/, ''); return !!h && (FLOOR_BLOCKED.some((d) => h === d || h.endsWith(`.${d}`)) || FLOOR_LABELS.includes(regLabel(h)) || h.split('.').some((l) => LOOKALIKE_LABELS.has(l)) || h.includes('linkedin')); };
 
 // ---- Names: the only place a name is turned into a key or compared ------------------------------------------------------------------
 // Every key a name may have at a bank in the guard's own forms (the guard may give more than one where an old and a newer form differ). These are
@@ -140,6 +142,7 @@ export function validatePeopleRules(r) {
       if (!str(s.label)) e.push(`sourceKinds.${name}.label is required`);
       if (name === 'regulator') {
         if (!Array.isArray(s.hosts) || s.hosts.some((h) => !HOST_FORM.test(String(h)) || h === 'sec.gov')) e.push('sourceKinds.regulator.hosts must be a list of host names (sec.gov is a filing, never a regulator page)');
+        else for (const h of s.hosts.filter((x) => isFloorHost(x))) e.push(`sourceKinds.regulator.hosts lists ${h}, a blocked site: it can never be a source`);
       } else if (s.hosts !== undefined) e.push(`sourceKinds.${name} has hosts, but only regulator does`);
     }
     for (const strong of ['own_site', 'filing']) for (const weak of ['press', 'event']) {
@@ -150,12 +153,13 @@ export function validatePeopleRules(r) {
     if (!Array.isArray(r[f]) || r[f].some((h) => !HOST_FORM.test(String(h)))) e.push(`${f} must be a list of host names (empty until a principal lists hosts)`);
     else for (const h of r[f].filter((x) => isFloorHost(x))) e.push(`${f} lists ${h}, a blocked site (LinkedIn, a social site, a people-search site, an archive or a data broker): it can never be a source`);
   }
-  for (const f of ['titleVocabulary', 'signInPrefixes']) if (!Array.isArray(r[f]) || r[f].some((w) => !/^[a-z][a-z0-9-]*$/.test(String(w)))) e.push(`${f} must be a list of lower-case words`);
+  for (const f of ['titleVocabulary', 'signInPrefixes', 'nameRefuseWords']) if (!Array.isArray(r[f]) || r[f].some((w) => !/^[a-z][a-z0-9-]*$/.test(String(w)))) e.push(`${f} must be a list of lower-case words`);
   const t = r.titleRules;
   if (!isObj(t)) e.push('titleRules is required');
   else {
     if (!Number.isInteger(t.maxWords) || t.maxWords < 2 || t.maxWords > 30) e.push('titleRules.maxWords must be a whole number from 2 to 30');
-    for (const f of ['cutWords', 'departedWords']) if (!Array.isArray(t[f]) || !t[f].length || t[f].some((w) => !WORDS.test(String(w)))) e.push(`titleRules.${f} must be a list of lower-case words`);
+    if (!Array.isArray(t.cutWords) || !t.cutWords.length || t.cutWords.some((w) => !WORDS.test(String(w)))) e.push('titleRules.cutWords must be a list of lower-case words');
+    if (!Array.isArray(t.departedWords) || !t.departedWords.length || t.departedWords.some((w) => !/^[a-z]+( [a-z]+)*$/.test(String(w)))) e.push('titleRules.departedWords must be a list of lower-case words or phrases');
   }
   if (!Array.isArray(r.signInWords) || !r.signInWords.length || r.signInWords.some((w) => !WORD_FORM.test(String(w)))) e.push('signInWords must be a list of lower-case words (sign-in and private areas)');
   if (!Array.isArray(r.rankPrefixes) || r.rankPrefixes.some((w) => !/^[a-z ]+$/.test(String(w)))) e.push('rankPrefixes must be a list of lower-case phrases');
@@ -180,7 +184,7 @@ export const defaultPeopleRules = () => ({
   _note: 'Built-in defaults, used only when people.json cannot be read.', refreshDays: 90,
   sourceKinds: { own_site: { rank: 1, label: 'The bank\'s own site' }, filing: { rank: 2, label: 'A filing under a confirmed filer' }, regulator: { rank: 3, label: 'A regulator\'s page', hosts: ['fdic.gov', 'federalreserve.gov', 'occ.gov', 'occ.treas.gov', 'ncua.gov'] }, press: { rank: 4, label: 'A press article' }, event: { rank: 5, label: 'An event page (a speaker list)' } },
   pressHosts: [], eventHosts: [], titleRules: { maxWords: 16, cutWords: ['since', 'from', 'effective'], departedWords: ['until', 'through', 'thru', 'former', 'formerly', 'retired', 'emeritus', 'emerita', 'ex', 'previously', 'past', 'outgoing', 'late', 'prior'] },
-  signInWords: ['login', 'signin', 'sign-in', 'sso', 'owa', 'webmail', 'mail', 'intranet', 'portal', 'staff', 'employees', 'secure', 'account', 'accounts', 'members', 'attendees', 'vpn', 'remote'], signInPrefixes: ['login', 'logon', 'attendee', 'registrant'], titleVocabulary: [], rankPrefixes: [], seatTitles: {},   // no seat forms: a record derived again under these is placed by the next build
+  signInWords: ['login', 'signin', 'sign-in', 'sso', 'owa', 'webmail', 'mail', 'intranet', 'portal', 'staff', 'employees', 'secure', 'account', 'accounts', 'members', 'attendees', 'vpn', 'remote'], signInPrefixes: ['login', 'logon', 'attendee', 'registrant'], titleVocabulary: [], nameRefuseWords: ['catholic', 'sober', 'pregnant', 'hiv', 'gay', 'divorced', 'widow', 'cancer'], rankPrefixes: [], seatTitles: {},   // no seat forms: a record derived again under these is placed by the next build
 });
 // `rules` is loadRules() (with `people` when the caller has loaded people.json), the people rules themselves, or nothing: the shipped file.
 function peopleRulesOf(rules) {
@@ -229,11 +233,15 @@ const segmentsOf = (decoded) => decoded.split(/[/;?&=#]/).map((x) => x.trim().to
 // A sign-in or private area: a host label or a path segment (a whole one, a file extension allowed) that is one of the words in people.json, mail
 // followed by digits, or a file name that starts with login. "/about/our-staff" passes; "/staff/" and "staff.bank.test" do not.
 const SIGNIN_PREFIXES = ['login', 'log-in', 'logon', 'attendee', 'registrant', 'authenticat', 'employee-dir'];
+const PEOPLE_WORDS = new Set(['member', 'members', 'membership', 'staff', 'employee', 'employees', 'attendee', 'attendees', 'participant', 'participants', 'delegate', 'delegates', 'registrant', 'registrants', 'subscriber', 'subscribers']);
+const AREA_WORDS = new Set(['directory', 'list', 'roster', 'area', 'only', 'portal', 'zone']);
+// A segment made of a people word and an area word joined by hyphens or underscores (member-directory, staff_list, members-area, subscriber-only).
+const pairsPeopleArea = (seg) => { const parts = seg.replace(/\.[a-z0-9]{1,5}$/, '').split(/[-_]+/); return parts.some((x) => PEOPLE_WORDS.has(x)) && parts.some((x) => AREA_WORDS.has(x)); };
 export function signInProblem(url, words, prefixes = SIGNIN_PREFIXES) {
   let u;
   try { u = new URL(String(url).trim()); } catch { return false; }
   const set = new Set(words ?? []);
-  const bad = (seg) => { const base = seg.replace(/\.[a-z0-9]{1,5}$/, ''); return set.has(seg) || set.has(base) || WEBMAIL_MAIL.test(base) || (prefixes ?? SIGNIN_PREFIXES).some((p) => base.startsWith(p)); };
+  const bad = (seg) => { const base = seg.replace(/\.[a-z0-9]{1,5}$/, ''); return pairsPeopleArea(seg) || set.has(seg) || set.has(base) || WEBMAIL_MAIL.test(base) || (prefixes ?? SIGNIN_PREFIXES).some((p) => base.startsWith(p)); };
   const labels = u.hostname.toLowerCase().replace(/\.$/, '').split('.').slice(0, -1);
   if (labels.some((l) => set.has(l) || WEBMAIL_MAIL.test(l))) return true;
   return segmentsOf(`${decodeFully(u.pathname).value}?${decodeFully(u.search.slice(1)).value}#${decodeFully(u.hash.slice(1)).value}`).some(bad);
@@ -280,13 +288,16 @@ export function pageDay(s) {
   const mo = Number(m[2]);
   if (mo < 1 || mo > 12) return '';
   const d = m[3] ? Number(m[3]) : new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  return new Date(Date.UTC(y, mo - 1, d)).toISOString().slice(0, 10);
+  const out = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 1900 || out.getUTCMonth() !== mo - 1 || out.getUTCDate() !== d) return '';   // 2026-02-30 is no date
+  return out.toISOString().slice(0, 10);
 }
 const newestDated = (pr) => (a, b) => String(pageDay(b.pageDate)).localeCompare(String(pageDay(a.pageDate))) || byTrust(pr)(a, b);
 
 // What kind of page this is, or why it is refused. A closed list: the bank's own hosts, a confirmed filer, the listed regulators, and the
 // press and event hosts a principal listed. `hint` 'event': the page came from the forum event list.
 function classify(url, host, c, hint) {
+  if (isFloorHost(host)) return { reason: 'blockedHost' };   // whatever any list says
   if (inList(host, c.bankHosts)) return { kind: 'own_site' };
   if (hostIn(host, 'sec.gov')) { const ciks = ciksInUrl(url); return ciks.length && ciks.every((x) => c.ciks.has(x)) ? { kind: 'filing' } : { reason: 'filerNotConfirmed' }; }
   if (inList(host, c.regulatorHosts)) return { kind: 'regulator' };
@@ -298,6 +309,8 @@ function classify(url, host, c, hint) {
 const CREDENTIALS = new Set(['mba', 'cfp', 'jd', 'ccim', 'mai', 'sior', 'cmb', 'cma', 'cia', 'frm', 'pmp', 'cams', 'crcm', 'cpa', 'cfa', 'phd', 'esq', 'cre', 'chfc', 'clu', 'cbp', 'cfe']);
 const wordsOf = (t) => String(t ?? '').toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
 const departedSet = (pr) => new Set(pr.titleRules.departedWords);
+// A departure word, or a departure phrase of several words ("no longer with"), anywhere in a text.
+const hasDeparted = (text, pr) => { const t = ` ${wordsOf(text).join(' ')} `; return pr.titleRules.departedWords.some((w) => t.includes(` ${w} `)); };
 // The words a job title may use: the contact book's closed vocabulary (contacts.json knowledge) with the extension listed in people.json
 // (titleVocabulary) and the words of the bank's own names. Lower case.
 function vocabOf(rules, ownNames = []) {
@@ -313,18 +326,19 @@ function vocabOf(rules, ownNames = []) {
 export function cleanName(raw, rules, ownNames = []) {
   const pr = peopleRulesOf(rules);
   const dep = departedSet(pr);
+  const nameRefuse = new Set(pr.nameRefuseWords);
   const vocab = vocabOf(rules);   // the bank's own words are not excluded from a name: a person may be called Sample at Sample Bank
   let s = str(raw);
   const removed = [];
   s = str(s.replace(/\([^)]*(?:\)|$)|\[[^\]]*(?:\]|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)/g, (m) => { removed.push(m); return ' '; }).replace(/[()[\]"“”]/g, ' '));
-  if (removed.some((r) => wordsOf(r).some((w) => dep.has(w)))) return { reason: 'departed' };
+  if (removed.some((r) => hasDeparted(r, pr))) return { reason: 'departed' };
   const parts = s.split(',').map(str);
   if (parts.length > 1) {
     const [left, right] = parts;
-    const rw = wordsOf(right);
+    const rw = wordsOf(right.replace(/ph\.?\s?d\b\.?/gi, 'phd'));
     const tail = parts.slice(1).join(' ');
-    if (wordsOf(tail).some((w) => dep.has(w))) return { reason: 'departed' };
-    const nameOnly = (x) => /^[\p{L}\p{M}'’. -]+$/u.test(x) && !wordsOf(x).some((w) => vocab.has(w) || dep.has(w)) && x.split(' ').every((w) => !/^\p{Ll}/u.test(w));   // every word capitalised (or without case)
+    if (hasDeparted(tail, pr)) return { reason: 'departed' };
+    const nameOnly = (x) => /^[\p{L}\p{M}'’. -]+$/u.test(x) && !wordsOf(x).some((w) => w.length > 1 && (vocab.has(w) || dep.has(w))) && x.split(' ').every((w) => !/^\p{Ll}/u.test(w));   // every word capitalised (or without case)
     if (parts.length === 2 && rw.length && rw.every((w) => SUFFIXES.has(w))) s = `${left} ${right}`;
     else if (parts.length === 2 && rw.length && rw.every((w) => CREDENTIALS.has(w))) s = left;
     else if (parts.length === 2 && nameOnly(left) && nameOnly(right) && (left.split(' ').length === 1 ? right.split(' ').length <= 3 : left.split(' ').length === 2 && right.split(' ').length <= 2 && right.split(' ').filter((w) => w.replace(/\.$/, '').length > 1).length === 1)) s = `${right} ${left}`;
@@ -337,6 +351,7 @@ export function cleanName(raw, rules, ownNames = []) {
     const bare = w.toLowerCase().replace(/\.$/, '');
     if (bare.length > 1 && (vocab.has(bare) || dep.has(bare)) && !SUFFIXES.has(bare)) return { reason: 'name' };
   }
+  if (words.some((w) => nameRefuse.has(w.toLowerCase().replace(/\.$/, '')))) return { reason: 'name' };   // a personal word after a name (people.json nameRefuseWords)
   return { name: words.join(' ') };
 }
 
@@ -357,7 +372,7 @@ export function titleCheck(raw, rules, ownNames = []) {
   const cuts = [t0.indexOf(';'), ...pr.titleRules.cutWords.map((w) => { const m = new RegExp(`\\s${w}\\s`, 'i').exec(t0); return m ? m.index : -1; }), t0.search(/\d/)].filter((i) => i >= 0);
   const cut = cuts.length ? Math.min(...cuts) : t0.length;
   const head = t0.slice(0, cut).trim(), tail = t0.slice(cut);
-  if (wordsOf(`${head} ${tail} ${removed.join(' ')}`).some((w) => pr.titleRules.departedWords.includes(w))) return { reason: 'departed' };
+  if (hasDeparted(`${head} ${tail} ${removed.join(' ')}`, pr)) return { reason: 'departed' };
   if (!personalCheck(whole, contactsOf(rules)).ok) return { reason: 'personal' };
   if (!head || !/^[\p{L} .,&/'’-]+$/u.test(head) || head.split(' ').filter(Boolean).length > pr.titleRules.maxWords || /[@#]/.test(head)) return { reason: 'title' };
   const k = contactsOf(rules)?.knowledge;
@@ -385,8 +400,11 @@ function cleanSource(raw, c, why) {
   if (prob) return why(prob, url);
   if (signInProblem(url, c.signIn, c.signInPrefixes)) return why('signin', url);
   const nm = cleanName(raw?.name, c.rules, c.ownNames);
-  if (nm.reason) return why(nm.reason);
+  if (nm.reason) return why(nm.reason, nm.reason === 'name' ? url : undefined, nm.reason === 'name' ? 'name' : false);
   const name = nm.name.slice(0, 120);
+  // A personal word after a name (HIV, Pregnant, Divorced, Catholic, ...) is not a name: the source is refused and its page is shown to the person running the build.
+  if (!personalCheck(str(raw.name), contactsOf(c.rules)).ok || !personalCheck(name, contactsOf(c.rules)).ok) return why('name', url, 'name');
+  if (addressPersonal(url, c.rules)) return why('address');
   if (nameTokens(name).length < 2) return why('noName');
   if (mixesScripts(name)) return why('mixedScript');
   if (!personKey(name, c.institutionKey)) return why('noKey');
@@ -405,6 +423,18 @@ function cleanSource(raw, c, why) {
     url, host, kind: k.kind, name, title: t.title, seats: [], pageDate: pd && pageDayFor(pd, c.today) ? pd : '',   // a date in the future is no date
     retrievedAt: day(raw.retrievedAt) || c.today, quoteChecked: true, from: raw.from === 'sweep' ? 'sweep' : 'brief', ref: str(raw.ref).slice(0, 120),
   };
+}
+// Personal data in a page address: the decoded path and query, with separators turned into spaces, run through the personal-life check.
+export function addressPersonal(url, rules) {
+  let u;
+  try { u = new URL(String(url).trim()); } catch { return false; }
+  const spaced = (t) => t.replace(/[/\-_.=&?+;:]+/g, ' ');
+  // The path is checked as words (a run of digits in a path is an id or a date, not a number to call); a query value or a fragment is checked whole, so an
+  // email address or a phone number in one is found.
+  const path = spaced(decodeFully(u.pathname).value).split(' ').filter((w) => !/\d/.test(w)).join(' ');
+  const rest = spaced([...u.searchParams.entries()].flatMap(([k, v]) => [k, decodeFully(v).value]).concat(decodeFully(u.hash.slice(1)).value).join(' '));
+  const c = contactsOf(rules);
+  return !personalCheck(path, c).ok || (str(rest) !== '' && !personalCheck(rest, c).ok) || [...u.searchParams.values()].some((v) => !!contactDetail(decodeFully(v).value));
 }
 const pickSource = (s) => ({ url: s.url, host: s.host, kind: s.kind, name: s.name, title: s.title ?? '', seats: Array.isArray(s.seats) ? s.seats.filter((x) => typeof x === 'string') : [], pageDate: s.pageDate ?? '', retrievedAt: s.retrievedAt ?? '', quoteChecked: s.quoteChecked === true, from: s.from === 'sweep' ? 'sweep' : 'brief', ref: s.ref ?? '' });
 
@@ -520,7 +550,7 @@ export function linkedInSearchUrl(person, bankName, { blocked = FLOOR_BLOCKED } 
 // derived again, so a rule that tightens later hides what an earlier build stored. A `quote` or `refusedHosts` in an older document is dropped.
 function sourceStands(s, { pr, blocked, bankHosts, rules, ownNames }) {
   if (!isObj(s) || typeof s.url !== 'string' || !KINDS.includes(s.kind) || addressProblem(s.url, blocked) || signInProblem(s.url, pr.signInWords, pr.signInPrefixes)) return false;
-  if (cleanName(s.name, rules, ownNames).reason) return false;
+  if (cleanName(s.name, rules, ownNames).reason || !personalCheck(str(s.name), contactsOf(rules)).ok || addressPersonal(s.url, rules)) return false;
   const host = hostOf(s.url);
   if (namesBlocked(`${s.title ?? ''} ${s.name ?? ''}`, blocked) || LINKEDIN_TEXT.test(`${s.title ?? ''} ${s.name ?? ''}`)) return false;
   if (str(s.title) && titleCheck(s.title, rules, ownNames).reason) return false;
@@ -544,8 +574,9 @@ export function cleanDoc(doc, rules, { suppression = [] } = {}) {
   const insts = [...new Set([bank, bank ? canonBank(bank) : '', ik].filter(Boolean))];
   let hidden = 0;
   const people = [];
+  let skipped = 0;
   for (const p of doc.people) {
-    if (!isObj(p) || !KEY_FORM.test(String(p.key)) || !str(p.name)) continue;
+    if (!isObj(p) || !KEY_FORM.test(String(p.key)) || !str(p.name)) { skipped++; continue; }
     if (sup.length && suppressedPerson(sup, p.name, insts)) { hidden++; continue; }
     const sources = (Array.isArray(p.sources) ? p.sources : []).filter((s) => sourceStands(s, ctx)).map((s) => ({ ...s, name: cleanName(s.name, R, ownNames).name, host: hostOf(s.url) }))
       .filter((s) => { if (sup.length && mentionsSuppressed(sup, [s.name, s.title].filter(Boolean), insts, [s.url])) { hidden++; return false; } return true; });
@@ -554,7 +585,7 @@ export function cleanDoc(doc, rules, { suppression = [] } = {}) {
   }
   const refused = isObj(doc.refused) ? Object.fromEntries(Object.entries(doc.refused).filter(([k, n]) => /^[a-zA-Z]+$/.test(k) && Number.isInteger(n) && n > 0)) : {};
   const { refusedHosts, ...rest } = doc;
-  return { ...rest, people, hidden, refused, rejected: (Array.isArray(doc.rejected) ? doc.rejected : []).filter((h) => KEY_FORM.test(String(h))) };
+  return { ...rest, people, hidden, skipped, refused, rejected: (Array.isArray(doc.rejected) ? doc.rejected : []).filter((h) => KEY_FORM.test(String(h))) };
 }
 // The stored document of a bank: { doc, damaged }. A file that cannot be read, or is not a directory, is `damaged`: never silently an empty one.
 export function readPeopleDoc(dir, institutionKey) {
@@ -631,9 +662,11 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   const dropped = {};
   const refused = new Map();
   const refusedTitles = new Map();   // page address -> count: for the person running the build only, never stored
-  const why = (reason, url, titleUrl = false) => {
+  const refusedNames = new Map();
+  const why = (reason, url, list = false) => {
     dropped[reason] = (dropped[reason] ?? 0) + 1;
-    if (titleUrl && url) refusedTitles.set(url, (refusedTitles.get(url) ?? 0) + 1);
+    if (list === 'name' && url) refusedNames.set(url, (refusedNames.get(url) ?? 0) + 1);
+    else if (list && url) refusedTitles.set(url, (refusedTitles.get(url) ?? 0) + 1);
     const h = url ? hostOf(url) : '';
     if (h && HOST_LISTED.has(reason) && !mentionsSuppressed(sup, [h.replace(/[.-]+/g, ' ')], instNames)) { const k = `${reason}|${h}`; refused.set(k, (refused.get(k) ?? 0) + 1); }
     return null;
@@ -699,7 +732,8 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
   const added = people.filter((p) => !before.some((b) => b.key === p.key || personKey(b.name, institutionKey) === p.key)).length;
   audit(dir, { type: 'people_built', institutionKey, people: people.length, added, refused: Object.values(dropped).reduce((n, x) => n + x, 0) });
   // refusedHosts and refusedTitles are for the person running the build only: they are returned, never stored and never logged.
-  return { doc, summary: { institutionKey, bankName, people: people.length, added, onAccount: people.filter((p) => p.accountId).length, dropped: counts, refusedHosts, refusedTitles: [...refusedTitles.entries()].map(([url, count]) => ({ url, count })).sort((a, b) => a.url.localeCompare(b.url)).slice(0, 50) } };
+  return { doc, summary: { institutionKey, bankName, people: people.length, added, onAccount: people.filter((p) => p.accountId).length, dropped: counts, refusedHosts, refusedTitles: [...refusedTitles.entries()].map(([url, count]) => ({ url, count })).sort((a, b) => a.url.localeCompare(b.url)).slice(0, 50),
+    refusedNames: [...refusedNames.entries()].map(([url, count]) => ({ url, count })).sort((a, b) => a.url.localeCompare(b.url)).slice(0, 50) } };
 }
 
 // A principal says a person is wrong: exactly the one record named goes, and its own strict key goes on the rejected list, so no later build proposes
@@ -749,7 +783,7 @@ export function seatTableFrom({ doc, rules, today = ymd(new Date()), institution
   const rows = (clean?.people ?? []).map((p) => holderRow(p, { pr, today, bankName, blocked, seatLabels }))
     .sort((a, b) => (strength(b.state) - strength(a.state)) || String(b.lastSeen).localeCompare(String(a.lastSeen)) || a.name.localeCompare(b.name));
   // Split records are shown, not merged: two records in one seat that share the first and last words of the name may be one person.
-  const words = (n) => strictForm(n).split(' ').filter((w) => w && !w.endsWith('zinit') && !w.startsWith('gen'));
+  const words = (n) => strictForm(n).split(' ').filter((w) => w && !w.endsWith('zinit') && !w.startsWith('gen') && !CREDENTIALS.has(w));
   for (const a of rows) for (const b of rows) {
     if (a === b || a.key === b.key || !a.seats.some((x) => b.seats.includes(x))) continue;
     const wa = words(a.name), wb = words(b.name);
@@ -761,7 +795,7 @@ export function seatTableFrom({ doc, rules, today = ymd(new Date()), institution
     seats: seats.map((s) => { const h = holders.filter((r) => r.seats.includes(s.id)); const nc = rows.filter((r) => r.state === 'candidate' && r.seats.includes(s.id)).length; return { id: s.id, label: s.label ?? s.id, holders: h, nobody: !h.length, candidates: nc, note: h.length ? '' : nc ? `No confirmed holder; ${nc} candidate${nc === 1 ? '' : 's'} below` : 'Nobody found yet' }; }),
     candidates: rows.filter((r) => r.state === 'candidate'),
     unplaced: holders.filter((r) => !r.seats.length),
-    refused: clean?.refused ?? {}, hidden: clean?.hidden ?? 0,
+    refused: clean?.refused ?? {}, hidden: clean?.hidden ?? 0, skipped: clean?.skipped ?? 0,
   };
 }
 export function seatTable({ dir, institutionKey, rules, today = ymd(new Date()) }) {
@@ -774,9 +808,10 @@ const REASON_WORDS = Object.freeze({
   embedded: 'an address that wraps another address', undecodable: 'an address encoded too many times', userinfo: 'an address with a user name in it', ipHost: 'an address that is a number', punycode: 'a look-alike host', port: 'an address with a port',
   notHttps: 'an address that is not https', unreadable: 'an address that could not be read', notThisBank: 'a finding that names another firm', noName: 'a name of fewer than two words', name: 'a name that is not just a name', noKey: 'a name no key could be made for',
   mixedScript: 'a name that mixes alphabets inside a word', unchecked: 'a quote that was not checked', personal: 'a title with personal details', title: 'a title that is not a bank job title', departed: 'a title that says the person has left it',
-  blockedText: 'a text that names a blocked site', suppressed: 'a suppressed person', rejected: 'a rejected person',
+  blockedText: 'a text that names a blocked site', address: 'a page address that holds personal wording', suppressed: 'a suppressed person', rejected: 'a rejected person',
 });
-export const reasonWords = (r) => REASON_WORDS[r] ?? r;
+export const REFUSED_REASONS = Object.freeze(Object.keys(REASON_WORDS));
+export const reasonWords = (r) => REASON_WORDS[r] ?? 'another reason';
 
 // The seat table in plain text, for the command line. No quote is stored, so none is shown.
 export function renderPeople(t) {
@@ -801,6 +836,7 @@ export function renderPeople(t) {
   if (t.candidates.length) { L.push('', 'Candidates (seen only on pages that do not make them the holder of a seat; not offered a LinkedIn search)'); for (const h of t.candidates) { L.push(`  Seat by title: ${h.seatLabel || 'none'}`); holder(h); } }
   const refused = Object.entries(t.refused ?? {});
   if (refused.length) { L.push('', 'Refused at the last build (counts only):'); for (const [r, n] of refused) L.push(`  ${n}  ${reasonWords(r)}`); }
+  if (t.skipped) L.push('', `${t.skipped} record${t.skipped === 1 ? '' : 's'} in the directory file ${t.skipped === 1 ? 'was' : 'were'} skipped because the key or the name is missing or bad: the seats above may be incomplete. Build the directory again.`);
   if (t.hidden) L.push('', `${t.hidden} person${t.hidden === 1 ? '' : 's'} or page${t.hidden === 1 ? '' : 's'} hidden: on the suppression list.`);
   return L.join('\n');
 }
