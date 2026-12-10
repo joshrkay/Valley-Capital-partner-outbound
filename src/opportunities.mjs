@@ -5,8 +5,8 @@
 import { join } from 'node:path';
 import { readJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
-import { readMaricopa } from './origination-assessor.mjs';
-import { readRecordedDebt } from './origination-recorded-debt.mjs';
+import { readMaricopa, readPinal } from './origination-assessor.mjs';
+import { readRecordedDebt, readPinalRecordedDebt } from './origination-recorded-debt.mjs';
 import { collateralFitGate, loadCollateralRubric, collateralReviewId } from './opportunities-collateral.mjs';
 import { CODES } from './edgar-codes.mjs';
 
@@ -142,6 +142,6 @@ export function discoverOpportunities({ loans, rules = loadRules(), rubric = loa
 }
 
 export function readOpportunities(dir, options = {}) {
-  const assessor=readMaricopa(dir);
-  return { ...discoverOpportunities({ loans: readJson(join(dir, CMBS_LOANS_REL), null), ...options }), assessor, recordedDebt: readRecordedDebt(dir,{assessor}) };
+  const assessor=readMaricopa(dir), pinalAssessor=readPinal(dir);
+  return { ...discoverOpportunities({ loans: readJson(join(dir, CMBS_LOANS_REL), null), ...options }), assessor, recordedDebt: readRecordedDebt(dir,{assessor}), pinalAssessor, pinalRecordedDebt:readPinalRecordedDebt(dir,{assessor:pinalAssessor}) };
 }

@@ -12,13 +12,13 @@ export default async function Opportunities({searchParams}) {
   const result = await opportunitiesData(await requirePrincipal(), (await searchParams)?.review, true);
   if (result.kind === 'denied') return <NotAuthorized email={result.email} />;
   if (result.kind !== 'ok') return <><ContextOnlyBanner /><Problem text={result.text} /></>;
-  const { sourcePresent, rows, assessor, review, recordedDebt, qualificationStatuses } = result.d;
+  const { sourcePresent, rows, assessor, review, recordedDebt, pinalAssessor, pinalRecordedDebt, qualificationStatuses } = result.d;
   return <>
     <ContextOnlyBanner />
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
       lede="Research leads from the existing stored commercial mortgage-backed securities (CMBS) filings, grouped by loan. Qualified opportunities require a separate reviewed decision; nothing here authorizes outreach." />
     <div className="page">
-      <p><a className="btn" href="/opportunities/pilot-report">Four-week source coverage pilot</a></p>
+      <p><a className="btn" href="/opportunities/pilot-report">Four-week source coverage pilot</a> <a className="btn" href="/opportunities/rollout">County rollout readiness</a></p>
       <Note tone="info" role="note">A filing establishes reported information as of its stated period. Collateral fit, loan status, first-lien priority and the current institutional route require separate evidence and principal review. No external data is requested here.</Note>
       {review ? <CollateralReviewPanel review={review}/> : null}
       {!sourcePresent ? <p className="muted">No stored CMBS loans yet.</p> :
@@ -55,6 +55,8 @@ export default async function Opportunities({searchParams}) {
         </section>}
       <MaricopaSection assessor={assessor} />
       <RecordedDebtSection debt={recordedDebt} />
+      <MaricopaSection assessor={pinalAssessor} countyName="Pinal" />
+      <RecordedDebtSection debt={pinalRecordedDebt} countyName="Pinal" />
     </div>
   </>;
 }

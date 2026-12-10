@@ -9,10 +9,14 @@ import { insideRepo } from './paths.mjs';
 import { placeDecision } from './place.mjs';
 import { DOC_TYPES,documentId,docNumberKey,validYmd } from './loans.mjs';
 import { LENDER_ROLES,matchLender } from './lenders.mjs';
-import { readMaricopa,maricopaApn,MARICOPA_COUNTY } from './origination-assessor.mjs';
+import { readMaricopa,readPinal,maricopaApn,MARICOPA_COUNTY,PINAL_COUNTY } from './origination-assessor.mjs';
 
 export const RECORDED_DEBT_REL='place/maricopa-origination/recorded-debt.json';
-const SOURCE_URL='https://recorder.maricopa.gov/recording/account-information.html';
+export const PINAL_RECORDED_DEBT_REL='place/pinal-origination/recorded-debt.json';
+const MARICOPA=Object.freeze({fips:MARICOPA_COUNTY,name:'Maricopa',rel:RECORDED_DEBT_REL,gate:'maricopaRecordedDebt',readAssessor:readMaricopa,
+  kind:'maricopa_recorder_file',url:'https://recorder.maricopa.gov/recording/account-information.html'});
+const PINAL=Object.freeze({fips:PINAL_COUNTY,name:'Pinal',rel:PINAL_RECORDED_DEBT_REL,gate:'pinalRecordedDebt',readAssessor:readPinal,
+  kind:'pinal_recorder_file',url:'https://explore.pinal.gov/812/Copy-Image-Service-Fee-Schedule'});
 const TYPES=new Set([...Object.keys(DOC_TYPES),'modification','cancellation']);
 const ROLES=new Set([...LENDER_ROLES,'trustee','servicer']);
 const STATUSES=['recorded-evidence','needs-review','released','foreclosed-recorded'];
@@ -29,7 +33,7 @@ const unique=xs=>[...new Set(xs)].sort();
 const assessorFrame=assessor=>sha(JSON.stringify([assessor.asOf,assessor.rows]));
 const numberOf=x=>{
   if(typeof x!=='string'||!/[0-9]/.test(x)||x.length>80) return null;
-  try{documentId('maricopa-recorder',x);return docNumberKey(x);}catch{return null;}
+  try{documentId('arizona-recorder',x);return docNumberKey(x);}catch{return null;}
 };
 function privateFile(path,limit){
   if(typeof path!=='string'||insideRepo(path)) throw new Error('Recorder input must be a private file outside the repository.');
@@ -85,7 +89,7 @@ function trace(d){
 }
 function conflictTrace(n){return{documentNumber:n,documentType:'conflicting-record',recordedOn:null,rootRef:null,roles:[]};}
 
-function resolveChains(docs,assessor,ctx,asOf){
+function resolveChains(docs,assessor,ctx,asOf,county){
   const grouped=new Map();
   for(const raw of docs){
     const {doc,fingerprint}=normalizeDoc(raw,ctx,asOf);
@@ -163,7 +167,7 @@ function resolveChains(docs,assessor,ctx,asOf){
     }
     if(!termination&&!beneficiary) reasons.add('beneficiary-match-unresolved');
     const status=reasons.size?'needs-review':termination??'recorded-evidence';
-    chains.push({id:`recorder:${MARICOPA_COUNTY}:${group.number}`,rootDocumentNumber:group.number,apns,status,reasons:[...reasons].sort(),
+    chains.push({id:`recorder:${county.fips}:${group.number}`,rootDocumentNumber:group.number,apns,status,reasons:[...reasons].sort(),
       originalLender,recordedBeneficiary:status==='recorded-evidence'?beneficiary:null,originalPrincipal,
       reportedUnpaidBalance:reasons.has('conflicting-document')?null:reportedUnpaidBalance,
       currentHolder:null,currentBalance:null,lienPosition:null,loanStatus:null,documents});
@@ -173,28 +177,30 @@ function resolveChains(docs,assessor,ctx,asOf){
   return {chains,unlinked,statistics:{read:docs.length,distinctDocuments:groups.length,duplicates:docs.length-groups.length,outside,unlinked:unlinked.length,chains:chains.length,
     review:chains.filter(c=>c.status==='needs-review').length,released:chains.filter(c=>c.status==='released').length,liveVerified:false}};
 }
-const blocked="A principal has not recorded a decision on Maricopa recorder file access; no file was read.";
-export function importRecordedDebt({dir,file,manifest,config}){
-  const gate=placeDecision(config,'maricopaRecordedDebt',blocked);
+function importCountyDebt({dir,file,manifest,config},county){
+  const gate=placeDecision(config,county.gate,`A principal has not recorded a decision on ${county.name} recorder file access; no file was read.`);
   if(!gate.allowed) throw new Error(gate.reason);
-  if(insideRepo(dir)||insideRepo(join(dir,RECORDED_DEBT_REL))) throw new Error('Recorder snapshot must be stored outside the repository.');
-  const assessor=readMaricopa(dir);
-  if(!assessor.sourcePresent) throw new Error('An approved Maricopa assessor pilot file is required before linking recorder records.');
+  if(insideRepo(dir)||insideRepo(join(dir,county.rel))) throw new Error('Recorder snapshot must be stored outside the repository.');
+  const assessor=county.readAssessor(dir);
+  if(!assessor.sourcePresent||assessor.countyFips!==county.fips) throw new Error(`An approved ${county.name} assessor pilot file is required before linking recorder records.`);
   const m=privateFile(manifest,128*1024).value;
-  if(!isObject(m)||m.schema!==1||m.countyFips!==MARICOPA_COUNTY||!isDate(m.asOf)||m.asOf<assessor.asOf||m.scope!=='pilot-sample'||
+  if(!isObject(m)||m.schema!==1||m.countyFips!==county.fips||!isDate(m.asOf)||m.asOf<assessor.asOf||m.scope!=='pilot-sample'||
      !Number.isInteger(m.expectedRows)||m.expectedRows<1||m.expectedRows>MAX_DOCS||!isSha(m.expectedSha256)||m.assessorSha256!==assessor.source.sha256)
     throw new Error('Recorder reconciliation failed: invalid receipt or different assessor snapshot.');
   const {value,bytes}=privateFile(file,MAX_FILE),digest=sha(bytes);
-  if(digest!==m.expectedSha256||value?.schema!==1||value?.countyFips!==MARICOPA_COUNTY||!Array.isArray(value.documents)||value.documents.length!==m.expectedRows)
+  if(digest!==m.expectedSha256||value?.schema!==1||value?.countyFips!==county.fips||!Array.isArray(value.documents)||value.documents.length!==m.expectedRows)
     throw new Error('Recorder reconciliation failed: hash, row count or county did not match receipt.');
   const institutions=readJson(join(dir,'sources/fdic/institutions.json'),{})??{},aliases=readJson(join(dir,'candidates/aliases.json'),{})??{};
-  const resolved=resolveChains(value.documents,assessor,{institutions,aliases,documentState:'AZ'},m.asOf);
-  const snapshot={schema:1,countyFips:MARICOPA_COUNTY,asOf:m.asOf,scope:m.scope,source:{sha256:digest},assessorSha256:m.assessorSha256,assessorFrameSha256:assessorFrame(assessor),offlineVerified:true,liveVerified:false,...resolved};
-  const prev=readJson(join(dir,RECORDED_DEBT_REL),null);
+  const resolved=resolveChains(value.documents,assessor,{institutions,aliases,documentState:'AZ'},m.asOf,county);
+  const snapshot={schema:1,countyFips:county.fips,asOf:m.asOf,scope:m.scope,source:{sha256:digest},assessorSha256:m.assessorSha256,assessorFrameSha256:assessorFrame(assessor),offlineVerified:true,liveVerified:false,...resolved};
+  const prev=readJson(join(dir,county.rel),null);
   if(prev&&(!isDate(prev.asOf)||prev.asOf>snapshot.asOf)) throw new Error('Recorder snapshot date would replace newer or unreadable evidence.');
-  writeJson(join(dir,RECORDED_DEBT_REL),snapshot);
+  writeJson(join(dir,county.rel),snapshot);
   return resolved.statistics;
 }
+export const importRecordedDebt=args=>importCountyDebt(args,MARICOPA);
+export const importPinalRecordedDebt=args=>importCountyDebt(args,PINAL);
+
 function readRole(r){
   if(!ROLES.has(r?.role)||!ROLE_MATCH.includes(r.match)||!(r.key===null||isBankKey(r.key))||((r.match==='matched')!==(r.key!==null))||
      (!LENDER_ROLES.includes(r.role)&&r.key!==null)) throw new Error('Stored recorder role is unreadable.');
@@ -211,8 +217,8 @@ function readMatch(m,docs,roles){
     !docs.some(d=>d.documentNumber===m.documentNumber&&d.recordedOn===m.recordedOn&&d.roles.some(r=>r.role===m.role&&r.key===m.key&&r.match==='matched'))) throw new Error('Stored recorder match is unreadable.');
   return {key:m.key,role:m.role,documentNumber:m.documentNumber,recordedOn:m.recordedOn};
 }
-function readChain(c,sample){
-  if(!numberOf(c?.rootDocumentNumber)||c.id!==`recorder:${MARICOPA_COUNTY}:${c.rootDocumentNumber}`||!STATUSES.includes(c.status)||
+function readChain(c,sample,county){
+  if(!numberOf(c?.rootDocumentNumber)||c.id!==`recorder:${county.fips}:${c.rootDocumentNumber}`||!STATUSES.includes(c.status)||
      !Array.isArray(c.apns)||!c.apns.length||c.apns.some(a=>maricopaApn(a)!==a||!sample.has(a))||
      !Array.isArray(c.reasons)||c.reasons.some(r=>!REASONS.includes(r))||
      !Array.isArray(c.documents)||!c.documents.length) throw new Error('Stored recorder chain is unreadable.');
@@ -227,16 +233,16 @@ function readChain(c,sample){
   return {id:c.id,rootDocumentNumber:c.rootDocumentNumber,apns:c.apns,status:c.status,reasons:c.reasons,originalLender,recordedBeneficiary,
     originalPrincipal,reportedUnpaidBalance,currentHolder:null,currentBalance:null,lienPosition:null,loanStatus:null,documents};
 }
-export function readRecordedDebt(dir,{assessor=readMaricopa(dir)}={}){
-  const s=readJson(join(dir,RECORDED_DEBT_REL),null);
+function readCountyDebt(dir,county,{assessor=county.readAssessor(dir)}={}){
+  const s=readJson(join(dir,county.rel),null);
   if(!s) return {sourcePresent:false,chains:[],unlinked:[],liveVerified:false};
-  if(s.schema!==1||s.countyFips!==MARICOPA_COUNTY||!isDate(s.asOf)||s.scope!=='pilot-sample'||!isSha(s.source?.sha256)||
+  if(s.schema!==1||s.countyFips!==county.fips||!isDate(s.asOf)||s.scope!=='pilot-sample'||!isSha(s.source?.sha256)||
      !isSha(s.assessorSha256)||!isSha(s.assessorFrameSha256)||s.offlineVerified!==true||s.liveVerified!==false||!Array.isArray(s.chains)||s.chains.length>MAX_DOCS||!Array.isArray(s.unlinked)||s.unlinked.length>MAX_DOCS)
     throw new Error('Stored recorder snapshot is unreadable.');
-  const source={kind:'maricopa_recorder_file',url:SOURCE_URL,sha256:s.source.sha256};
-  if(!assessor.sourcePresent||assessor.source.sha256!==s.assessorSha256||assessorFrame(assessor)!==s.assessorFrameSha256) return {sourcePresent:true,stale:true,asOf:s.asOf,source,chains:[],unlinked:[],liveVerified:false};
+  const source={kind:county.kind,url:county.url,sha256:s.source.sha256};
+  if(!assessor.sourcePresent||assessor.countyFips!==county.fips||assessor.source.sha256!==s.assessorSha256||assessorFrame(assessor)!==s.assessorFrameSha256) return {sourcePresent:true,stale:true,asOf:s.asOf,source,chains:[],unlinked:[],liveVerified:false};
   const sample=new Map(assessor.rows.map(r=>[r.apn,r]));
-  const chains=s.chains.map(c=>readChain(c,sample));
+  const chains=s.chains.map(c=>readChain(c,sample,county));
   if(new Set(chains.map(c=>c.id)).size!==chains.length) throw new Error('Stored recorder chain is unreadable.');
   const unlinked=s.unlinked.map(r=>{
     if(!numberOf(r?.documentNumber)||numberOf(r.documentNumber)!==r.documentNumber||r.reason!=='missing-exact-deed-reference') throw new Error('Stored recorder reference is unreadable.');
@@ -244,3 +250,6 @@ export function readRecordedDebt(dir,{assessor=readMaricopa(dir)}={}){
   });
   return {sourcePresent:true,stale:false,asOf:s.asOf,scope:s.scope,source,offlineVerified:true,liveVerified:false,chains,unlinked};
 }
+
+export const readRecordedDebt=(dir,options)=>readCountyDebt(dir,MARICOPA,options);
+export const readPinalRecordedDebt=(dir,options)=>readCountyDebt(dir,PINAL,options);

@@ -28,8 +28,9 @@ import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
 import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
-import { importMaricopa } from './src/origination-assessor.mjs';
-import { importRecordedDebt } from './src/origination-recorded-debt.mjs';
+import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
+import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
+import { countyRolloutReport } from './src/opportunities-rollout.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
 import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
@@ -79,6 +80,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities list                    private, read-only property-first research leads from stored data
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
+  outbound opportunities import-pinal --file FILE --manifest FILE      separately approved offline Pinal assessor pilot
+  outbound opportunities import-pinal-debt --file FILE --manifest FILE separately approved offline Pinal recorder pilot
+  outbound opportunities rollout-report       counts-only county readiness, no source activation
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
   outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
   outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
@@ -536,6 +540,9 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if (sub === 'rollout-report') return out(countyRolloutReport({dir,rules}));
+    if (sub === 'import-pinal') return out(importPinal({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
+    if (sub === 'import-pinal-debt') return out(importPinalRecordedDebt({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
     if (sub === 'pilot-report') return out(coveragePilotReport({dir}));
     if (sub === 'pilot-freeze'||sub==='pilot-week') {
       const file=need(flags,'file'),by=need(flags,'by');
@@ -573,7 +580,7 @@ async function main() {
       const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report');
     return out(readOpportunities(dir, { rules }));
   }
 

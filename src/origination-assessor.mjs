@@ -1,4 +1,4 @@
-// Maricopa property census tracer bullet (#48). Hand-delivered, approved normalized pilot files only.
+// Arizona property census tracer bullets (#48, #53). Hand-delivered, approved normalized pilot files only.
 // No network, no person/owner/address data; source activation cannot be achieved by an import.
 // Identity is exact county + APN, not address/name; suffix clusters stay unresolved until independently verified.
 import { createHash } from 'node:crypto';
@@ -11,7 +11,13 @@ import { MULTIFAMILY_MIN_UNITS } from './sources/parcels/colorado.mjs';
 
 export const MARICOPA_SNAPSHOT_REL = 'place/maricopa-origination/snapshot.json';
 export const MARICOPA_COUNTY = '04013';
-const SOURCE_URL = 'https://www.mcassessor.maricopa.gov/faq/data_sales/';
+export const PINAL_COUNTY = '04021';
+export const PINAL_SNAPSHOT_REL = 'place/pinal-origination/snapshot.json';
+// Closed descriptors only: no untrusted county value can assemble a storage path, host or config key.
+const MARICOPA = Object.freeze({fips:MARICOPA_COUNTY, name:'Maricopa', rel:MARICOPA_SNAPSHOT_REL, gate:'maricopaOrigination',
+  kind:'maricopa_assessor_file', url:'https://www.mcassessor.maricopa.gov/faq/data_sales/'});
+const PINAL = Object.freeze({fips:PINAL_COUNTY,name:'Pinal',rel:PINAL_SNAPSHOT_REL,gate:'pinalOrigination',
+  kind:'pinal_assessor_file',url:'https://www.pinal.gov/565/CAMA-Data-Requests'});
 const MAX_ROWS = 10000; // pilot subset only, never a claim of a complete assessor census
 const MAX_FILE = 20 * 1024 * 1024;
 const SECTORS = ['hospitality','multifamily','retail'];
@@ -27,8 +33,8 @@ const classCode = (v) => {
   const s = text(v,/^(?=.*\d)[A-Z0-9.-]{1,12}$/,{upper:true});
   return s===UNREADABLE ? null : s;
 };
-// The county's FAQ documents 3+2+3 digits and an optional split letter.
-// Preserve that letter; no fuzzy joins; normalize separators only.
+// Both counties' FAQs document 3+2+3 digits and an optional split letter.
+// Preserve that letter; normalize separators only, never a numeric check digit (real layout not verified).
 export function maricopaApn(v) {
   if(typeof v !== 'string') return null;
   const s=v.trim().toUpperCase();
@@ -36,8 +42,7 @@ export function maricopaApn(v) {
   const canonical = s.replace(/[ .-]/g,'');
   return /^\d{8}[A-Z]?$/.test(canonical) ? canonical : null;
 }
-const blocked = "A principal has not recorded a decision on Maricopa assessor file access; no file was read.";
-const sourceGate = (config) => placeDecision(config,'maricopaOrigination',blocked);
+const sourceGate = (config,county) => placeDecision(config,county.gate,`A principal has not recorded a decision on ${county.name} assessor file access; no file was read.`);
 
 function readPrivateFile(path, limit) {
   if(typeof path !== 'string' || insideRepo(path)) throw new Error('Assessor input must be a private file outside the repository.');
@@ -51,8 +56,8 @@ function readPrivateFile(path, limit) {
     throw new Error('Private assessor input is unreadable or exceeds the pilot file limit.');
   }
 }
-function checkManifest(m) {
-  if(!isObject(m) || m.schema!==1 || m.countyFips!==MARICOPA_COUNTY || m.scope!=='pilot-sample' ||
+function checkManifest(m,county) {
+  if(!isObject(m) || m.schema!==1 || m.countyFips!==county.fips || m.scope!=='pilot-sample' ||
      !isDate(m.asOf) || !isDate(m.classMapReviewedOn) || m.classMapReviewedOn<m.asOf ||
      !Number.isInteger(m.expectedRows) || m.expectedRows<1 || m.expectedRows>MAX_ROWS || !isSha(m.expectedSha256) ||
      !isObject(m.classMap) || Object.keys(m.classMap).length===0 || Object.keys(m.classMap).length>500 ||
@@ -66,7 +71,7 @@ function normalizeRow(r) {
   const units=Number.isSafeInteger(r?.units) && r.units>=0 && r.units<=1e6 ? r.units : null;
   return {apn,code:classCode(r.classCode),units,state:STATES.includes(r.parcelState)?r.parcelState:'unknown'};
 }
-function classify(apn, normalized, groupSize, classMap) {
+function classify(apn, normalized, groupSize, classMap,county) {
   const rows=[...new Map(normalized.map((row)=>[JSON.stringify(row),row])).values()];
   const classCodes=[...new Set(rows.map((r)=>r.code).filter(Boolean))].sort();
   const reasons=[];
@@ -83,20 +88,20 @@ function classify(apn, normalized, groupSize, classMap) {
   if(reasons.length) status='needs-review';
   else if(mapped==='out-of-scope') {status='out-of-scope';reasons.push('sector-out-of-scope');}
   else if(mapped==='multifamily' && one.units<MULTIFAMILY_MIN_UNITS) {status='out-of-scope';reasons.push('below-multifamily-minimum');}
-  return {id:`parcel:${MARICOPA_COUNTY}:${apn}`,apn,classCodes,sector,status,reasons,units:one?.units??null,parcelState:one?.state??'unknown'};
+  return {id:`parcel:${county.fips}:${apn}`,apn,classCodes,sector,status,reasons,units:one?.units??null,parcelState:one?.state??'unknown'};
 }
 
 // Receipt is independently supplied by the principal before running; it checks the exact allowed file and row count.
 // Count/hash agreement is offline reconciliation only. A fresh/live source comparison is still missing.
-export function importMaricopa({dir,file,manifest,config}) {
-  const gate=sourceGate(config);
+function importCounty({dir,file,manifest,config},county) {
+  const gate=sourceGate(config,county);
   if(!gate.allowed) throw new Error(gate.reason);
-  if(insideRepo(dir) || insideRepo(join(dir,MARICOPA_SNAPSHOT_REL))) throw new Error('Assessor snapshot must be stored outside the repository.');
+  if(insideRepo(dir) || insideRepo(join(dir,county.rel))) throw new Error('Assessor snapshot must be stored outside the repository.');
   const m=readPrivateFile(manifest,128*1024).value;
-  checkManifest(m);
+  checkManifest(m,county);
   const {bytes,value}=readPrivateFile(file,MAX_FILE);
   const digest=sha(bytes);
-  if(digest!==m.expectedSha256 || !isObject(value) || value.schema!==1 || value.countyFips!==MARICOPA_COUNTY ||
+  if(digest!==m.expectedSha256 || !isObject(value) || value.schema!==1 || value.countyFips!==county.fips ||
      !Array.isArray(value.rows) || value.rows.length!==m.expectedRows) throw new Error('Offline assessor reconciliation failed: hash, row count, or county did not match the approved receipt.');
   const groups=new Map(), bases=new Map();
   for(const raw of value.rows) {
@@ -106,19 +111,22 @@ export function importMaricopa({dir,file,manifest,config}) {
     const base=r.apn.slice(0,8), baseIds=bases.get(base)??new Set();
     baseIds.add(r.apn);bases.set(base,baseIds);
   }
-  const rows=[...groups.entries()].map(([apn,items])=>classify(apn,items,bases.get(apn.slice(0,8)).size,m.classMap)).sort((a,b)=>a.id.localeCompare(b.id));
+  const rows=[...groups.entries()].map(([apn,items])=>classify(apn,items,bases.get(apn.slice(0,8)).size,m.classMap,county)).sort((a,b)=>a.id.localeCompare(b.id));
   const counts={read:value.rows.length,distinct:rows.length,duplicate:value.rows.length-rows.length,leads:rows.filter((r)=>r.status==='research-lead').length,
     review:rows.filter((r)=>r.status==='needs-review').length,outOfScope:rows.filter((r)=>r.status==='out-of-scope').length,liveVerified:false};
-  const snapshot={schema:1,countyFips:MARICOPA_COUNTY,asOf:m.asOf,scope:m.scope,source:{kind:'maricopa_assessor_file',url:SOURCE_URL,sha256:digest},
+  const snapshot={schema:1,countyFips:county.fips,asOf:m.asOf,scope:m.scope,source:{kind:county.kind,url:county.url,sha256:digest},
     reconciliation:{expectedRows:m.expectedRows,classMapReviewedOn:m.classMapReviewedOn,offlineVerified:true,liveVerified:false},counts,rows};
-  const previous=readJson(join(dir,MARICOPA_SNAPSHOT_REL),null);
+  const previous=readJson(join(dir,county.rel),null);
   if(previous && (!isDate(previous.asOf) || previous.asOf>snapshot.asOf)) throw new Error('Assessor snapshot date would replace newer or unreadable evidence.');
-  writeJson(join(dir,MARICOPA_SNAPSHOT_REL),snapshot);
+  writeJson(join(dir,county.rel),snapshot);
   return counts;
 }
 
-function readRow(r) {
-  if(!isObject(r)||!maricopaApn(r.apn)||maricopaApn(r.apn)!==r.apn||r.id!==`parcel:${MARICOPA_COUNTY}:${r.apn}`||
+export const importMaricopa=args=>importCounty(args,MARICOPA);
+export const importPinal=args=>importCounty(args,PINAL);
+
+function readRow(r,county) {
+  if(!isObject(r)||!maricopaApn(r.apn)||maricopaApn(r.apn)!==r.apn||r.id!==`parcel:${county.fips}:${r.apn}`||
      !Array.isArray(r.classCodes)||r.classCodes.some((c)=>classCode(c)!==c)||!STATUSES.includes(r.status)||!STATES.includes(r.parcelState)||
      !Array.isArray(r.reasons)||r.reasons.some((c)=>!REASONS.includes(c))||!(r.sector===null||SECTORS.includes(r.sector))||
      !(r.units===null||(Number.isSafeInteger(r.units)&&r.units>=0&&r.units<=1e6))) throw new Error('Stored assessor record is unreadable.');
@@ -128,18 +136,21 @@ function readRow(r) {
   // Only the allowlisted fields are projected, even if the stored object has extra fields.
   return {id:r.id,apn:r.apn,classCodes:r.classCodes,sector:r.sector,status:r.status,reasons:r.reasons,units:r.units,parcelState:r.parcelState};
 }
-export function readMaricopa(dir) {
-  const s=readJson(join(dir,MARICOPA_SNAPSHOT_REL),null);
+function readCounty(dir,county) {
+  const s=readJson(join(dir,county.rel),null);
   if(!s) return {sourcePresent:false,rows:[]};
-  if(s.schema!==1||s.countyFips!==MARICOPA_COUNTY||!isDate(s.asOf)||s.scope!=='pilot-sample'||!isSha(s.source?.sha256)||
+  if(s.schema!==1||s.countyFips!==county.fips||!isDate(s.asOf)||s.scope!=='pilot-sample'||!isSha(s.source?.sha256)||
      !isDate(s.reconciliation?.classMapReviewedOn)||!Number.isInteger(s.reconciliation?.expectedRows)||
      s.reconciliation.offlineVerified!==true||s.reconciliation.liveVerified!==false||!Array.isArray(s.rows)||s.rows.length>MAX_ROWS) {
     throw new Error('Stored assessor snapshot is unreadable.');
   }
-  const rows=s.rows.map(readRow);
+  const rows=s.rows.map(r=>readRow(r,county));
   if(new Set(rows.map(r=>r.apn)).size!==rows.length||s.reconciliation.expectedRows<rows.length||s.reconciliation.expectedRows>MAX_ROWS) throw new Error('Stored assessor snapshot is unreadable.');
   const counts={read:s.reconciliation.expectedRows,distinct:rows.length,duplicate:s.reconciliation.expectedRows-rows.length,leads:rows.filter(r=>r.status==='research-lead').length,
     review:rows.filter(r=>r.status==='needs-review').length,outOfScope:rows.filter(r=>r.status==='out-of-scope').length,liveVerified:false};
-  return {sourcePresent:true,countyFips:MARICOPA_COUNTY,asOf:s.asOf,scope:s.scope,source:{kind:'maricopa_assessor_file',url:SOURCE_URL,sha256:s.source.sha256},
+  return {sourcePresent:true,countyFips:county.fips,asOf:s.asOf,scope:s.scope,source:{kind:county.kind,url:county.url,sha256:s.source.sha256},
     reconciliation:{expectedRows:s.reconciliation.expectedRows,classMapReviewedOn:s.reconciliation.classMapReviewedOn,offlineVerified:true,liveVerified:false},counts,rows};
 }
+
+export const readMaricopa=dir=>readCounty(dir,MARICOPA);
+export const readPinal=dir=>readCounty(dir,PINAL);

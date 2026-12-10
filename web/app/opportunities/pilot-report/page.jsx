@@ -17,6 +17,7 @@ export default async function PilotReport(){
    lede="Counts-only measurement of the same frozen sample across approved sources. A measured field is not a loan acquisition authorization."
    actions={<a className="btn" href="/opportunities">Back to research leads</a>}/>
   <div className="page">
+   <p><a className="btn" href="/opportunities/rollout">County rollout readiness</a></p>
    <Note tone="info" role="note">Pilot status: <strong>{d.status}</strong>. No data purchase, source activation or outreach is authorized by this comparison.</Note>
    {d.status==='not-run'?<p>{d.reason}</p>:<>
     <p>Window: {d.window.start} – {d.window.end}; assessor frame: {d.frame}; recorder: {d.recorder}.</p>

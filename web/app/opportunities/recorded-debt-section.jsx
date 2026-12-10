@@ -8,15 +8,16 @@ const words={
 };
 const usd=n=>typeof n==='number'?'$'+n.toLocaleString('en-US'):'Unknown';
 const match=m=>m?`${m.key}, ${m.role}, recorded ${m.recordedOn} (${m.documentNumber})`:'Unknown';
-export default function RecordedDebtSection({ debt }) {
-  if(!debt?.sourcePresent)return <section className="sec" aria-labelledby="h-recorded-debt">
-    <h2 id="h-recorded-debt">Maricopa recorded debt pilot</h2><p className="muted">No approved recorder file imported. No live recorder source enabled.</p>
+export default function RecordedDebtSection({ debt, countyName='Maricopa' }) {
+  const headingId=countyName==='Pinal'?'h-pinal-recorded-debt':'h-recorded-debt';
+  if(!debt?.sourcePresent)return <section className="sec" aria-labelledby={headingId}>
+    <h2 id={headingId}>{countyName} recorded debt pilot</h2><p className="muted">No approved recorder file imported. No live recorder source enabled.</p>
   </section>;
-  if(debt.stale)return <section className="sec" aria-labelledby="h-recorded-debt">
-    <h2 id="h-recorded-debt">Maricopa recorded debt pilot</h2><Note tone="info">Assessor evidence changed. Prior recorded debt routes are withheld until the principal reconciles a new file.</Note>
+  if(debt.stale)return <section className="sec" aria-labelledby={headingId}>
+    <h2 id={headingId}>{countyName} recorded debt pilot</h2><Note tone="info">Assessor evidence changed. Prior recorded debt routes are withheld until the principal reconciles a new file.</Note>
   </section>;
-  return <section className="sec" aria-labelledby="h-recorded-debt">
-    <h2 id="h-recorded-debt">Maricopa recorded debt pilot</h2>
+  return <section className="sec" aria-labelledby={headingId}>
+    <h2 id={headingId}>{countyName} recorded debt pilot</h2>
     <Note tone="info">Approved offline receipt only. The recorded beneficiary and assignment evidence names a matched institution as of a recorded date, not the current debt holder. First-lien priority, outstanding balance and current payment status remain unknown. Live reconciliation pending.</Note>
     <p className="small">File as of {debt.asOf} · <a href={debt.source.url} target="_blank" rel="noreferrer">County recorder</a> · {debt.chains.length} deed chain(s) · {debt.unlinked.length} unlinked document(s)</p>
     {!debt.chains.length?<p className="muted">No exact deed/parcel chains in this receipt.</p>:debt.chains.map(c=><article className="sec" key={c.id}>

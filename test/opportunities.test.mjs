@@ -62,7 +62,7 @@ test('missing or malformed dates and untrusted URL fragments are left unknown', 
 });
 test('opportunity projection gets its own narrowly scoped, read-only unit of work', async () => {
   const path = 'sources/edgar/loans.json';
-  assert.deepEqual(LOADS.opportunities, [path, 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json']);
+  assert.deepEqual(LOADS.opportunities, [path, 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json','place/pinal-origination/snapshot.json','place/pinal-origination/recorded-debt.json']);
   for (const action of ['research','draft','approve','callPrep','callDesk']) {
     assert.ok(!LOADS[action].some((prefix) => covers(prefix,path)));
     assert.ok(!LOADS[action].some((prefix) => covers(prefix,'opportunities/example.json')));
