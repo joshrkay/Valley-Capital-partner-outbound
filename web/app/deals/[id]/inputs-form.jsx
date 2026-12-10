@@ -41,7 +41,7 @@ function NumberRows({ d, group, labelFor = {} }) {
           </select>
         </td>
         <td><input name={`d:${f.path}`} defaultValue={s?.asOf ?? ''} size={11} placeholder="YYYY-MM-DD" aria-label={`${f.short ?? f.label}, as of`} /></td>
-        <td className="small muted">{s ? sourceWords(s, d.sources) : ''}{s?.rowId ? <> · copied from row <code>{s.rowId}</code></> : null}{s?.copiedFrom ? <> · changed from row <code>{s.copiedFrom}</code></> : null}</td>
+        <td className="small muted">{s ? sourceWords(s, d.sources) : ''}{s?.rowId ? <> · copied from row <code>{s.rowId}</code></> : null}{s?.rowId && f.path === 'loan.fdicCert' ? <> · the lender on the record, not confirmed as today&apos;s holder</> : null}{s?.copiedFrom ? <> · changed from row <code>{s.copiedFrom}</code></> : null}</td>
       </tr>
     );
   });

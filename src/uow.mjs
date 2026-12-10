@@ -175,7 +175,7 @@ export function dealStartLoads(rowId) {
   if (/^sba504:/.test(id)) return ['deals/', 'sba504/loans.json'];
   const m = /^([a-z0-9][a-z0-9_-]{0,63}):.+/.exec(id);
   if (!m) throw new Error(`"${id.slice(0, 40)}" is not a row id this tool can start a deal from.`);
-  return ['deals/', `loans/docs/${m[1]}.json`, `loans/parcels/${m[1]}.json`];
+  return ['deals/', `loans/docs/${m[1]}.json`, `loans/parcels/${m[1]}.json`, 'loans/events.json'];   // the events: the one bank the index matched to this notice, if exactly one
 }
 
 // The recording actions' load list, narrowed to the one account they record against.

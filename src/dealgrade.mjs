@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TYPES, getPath, validYmd, holderKindOf } from './dealfields.mjs';
+import { CHECK_VALUES } from './dealstages.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PARTS = Object.freeze(['place', 'position', 'holder']);
@@ -103,6 +104,15 @@ export function validateDealGrade(rules) {
     }
   }
   if (!(rules.holder.axisFullShare > 0 && rules.holder.axisFullShare <= 1)) bad('holder.axisFullShare must be above 0 and at most 1.');
+  if (rules.board !== undefined) {
+    const checks = rules.board?.checks;
+    if (!checks || typeof checks !== 'object') bad('board.checks must be a list of checks.');
+    for (const [k, v] of Object.entries(checks)) {
+      if (!Object.hasOwn(CHECK_VALUES, k)) bad(`board.checks.${k} is not a check the board has.`);
+      if (!CHECK_VALUES[k].includes(v)) bad(`board.checks.${k} must be ${CHECK_VALUES[k].join(' or ')}.`);
+    }
+    for (const k of Object.keys(CHECK_VALUES)) if (!Object.hasOwn(checks, k)) bad(`board.checks.${k} is missing.`);
+  }
   const known = confirmablePaths(rules);
   for (const c of rules.confirmed) if (!known.has(c)) bad(`"${c}" in "confirmed" is not a value in the rule file. Use a path such as "place.occupancy", "bands" or "holder.axisFullShare".`);
   return rules;

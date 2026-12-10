@@ -8,7 +8,7 @@ import { makeDir, put, account } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, covers } from '../src/uow.mjs';
 import { forgetPerson, forgetInFolder } from '../src/forget.mjs';
-import { createDeal, saveRun, readDeal, readRuns } from '../src/deals.mjs';
+import { createDeal, saveRun, readDeal, readRuns, writeDeal, moveDeal } from '../src/deals.mjs';
 
 const NOW = new Date('2026-12-10T12:00:00Z');
 const CONFIRM = 'Acme Community Bank';
@@ -105,18 +105,32 @@ test('a page drawn before a deletion request cannot save and give the name back:
 
 const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
 
-test('every writer of deals/<id>.json is listed here, and each moves updatedAt', () => {
+test('every writer of deals/<id>.json goes through one helper with an explicit stamp, and only moveDeal passes "no stamp"; each other writer moves updatedAt', () => {
   const ROOT = new URL('..', import.meta.url).pathname;
-  const writers = {};
-  for (const f of [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs')].filter((x) => /\.mjs$/.test(x))) {
+  const calls = {}, direct = {}, noStamp = [];
+  for (const f of [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'web/lib')), ...walk(join(ROOT, 'web/app'))].filter((x) => /\.(m?js|jsx)$/.test(x))) {
     const text = readFileSync(f, 'utf8');
-    const n = (text.match(/writeJson\(dealPath\(/g) ?? []).length + (/writeJson\(p, \{ \.\.\.doc, property/.test(text) && f.endsWith('forget.mjs') ? 1 : 0);
-    if (n) writers[f.slice(ROOT.length)] = n;
+    const rel = f.slice(ROOT.length);
+    const c = (text.match(/\bwriteDeal\(/g) ?? []).length;
+    if (c) calls[rel] = c;
+    const d = (text.match(/writeJson\(dealPath\(/g) ?? []).length;
+    if (d) direct[rel] = d;
+    for (const m of text.matchAll(/stamp:\s*null/g)) noStamp.push([rel, m.index]);
     // No other file writes under deals/ by any route this scan can see: a path joined to 'deals', or a write of a deals path.
-    if (!/src\/(deals|forget)\.mjs$/.test(f)) assert.doesNotMatch(text, /writeJson\([^)]*(dealPath|['"`]deals['"`/])/, `${f} writes deals`);
+    if (!/src\/(deals|forget)\.mjs$/.test(rel)) assert.doesNotMatch(text, /writeJson\([^)]*(dealPath|['"`]deals['"`/])/, `${rel} writes deals`);
   }
-  // deals.mjs writes the record in four places (create, start from a row, save inputs, save a run); forget.mjs in one.
-  assert.deepEqual(writers, { 'src/deals.mjs': 4, 'src/forget.mjs': 1 });
+  // The record is written by exactly one direct write, inside writeDeal; the writers call the helper: deals.mjs 5 times (create, start from a row, save
+  // inputs, save a run, move) plus its definition, and forget.mjs once.
+  assert.deepEqual(direct, { 'src/deals.mjs': 1 });
+  assert.deepEqual(calls, { 'src/deals.mjs': 6, 'src/forget.mjs': 1 });
+  // "No stamp" appears once, and it is inside moveDeal.
+  assert.equal(noStamp.length, 1);
+  assert.equal(noStamp[0][0], 'src/deals.mjs');
+  const deals = readFileSync(join(ROOT, 'src/deals.mjs'), 'utf8');
+  const start = deals.indexOf('export function moveDeal(');
+  const next = deals.indexOf('\nexport ', start + 10);
+  assert.ok(start > 0 && noStamp[0][1] > start && (next === -1 || noStamp[0][1] < next), 'in moveDeal');
+  assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, {}), /pass a stamp, or null for a stage move/);
   // And each of the writers of an existing deal moves updatedAt.
   const { dir, ids } = seed();
   const id = ids.clean;
@@ -135,4 +149,27 @@ test('every writer of deals/<id>.json is listed here, and each moves updatedAt',
   assert.equal(readDeal(dir, named).property.name, null);
   assert.ok(readDeal(dir, named).updatedAt > seen.at(-1), 'forget moved it');
   for (let i = 1; i < 4; i++) assert.ok(seen[i] > seen[i - 1], `writer ${i} moved updatedAt`);
+});
+
+test('a deletion request leaves stage and moves exactly as they were, still blanks a name that names the person, and still stamps updatedAt', () => {
+  const { dir, ids } = seed();
+  const id = ids.byName;
+  moveDeal({ dir, id, to: 'screened', expectFrom: 'found', seen: readDeal(dir, id).updatedAt, by: 'Sam Example', now: '2026-12-09T12:00:00.000Z' });
+  moveDeal({ dir, id, to: 'passed', reason: 'price_gap', expectFrom: 'screened', seen: readDeal(dir, id).updatedAt, by: 'Pat Example', now: '2026-12-09T13:00:00.000Z' });
+  const before = readDeal(dir, id);
+  assert.deepEqual([before.stage, before.moves.length], ['passed', 2]);
+  const r = forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: CONFIRM, now: NOW });
+  assert.equal(r.counts.deals, 2);
+  const after = readDeal(dir, id);
+  assert.equal(after.property.name, null);
+  assert.equal(after.stage, 'passed');
+  assert.deepEqual(after.moves, before.moves, 'the history is exactly as it was');
+  assert.ok(after.updatedAt > before.updatedAt, 'the deletion stamped updatedAt');
+  assert.equal(after.updatedBy, BY);
+  // A page drawn before the deletion cannot move the deal either: its updatedAt is out of date.
+  assert.throws(() => moveDeal({ dir, id, to: 'researching', reason: 'reopened', expectFrom: 'passed', seen: before.updatedAt, by: BY, now: '2026-12-11T00:00:00.000Z' }), (e) => e.message === STALE_WORDS);
+  assert.equal(readDeal(dir, id).stage, 'passed');
+  // A move after the deletion with a fresh page works and leaves the stamp the deletion made.
+  moveDeal({ dir, id, to: 'researching', reason: 'reopened', expectFrom: 'passed', seen: after.updatedAt, by: BY, now: '2026-12-11T00:00:00.000Z' });
+  assert.equal(readDeal(dir, id).updatedAt, after.updatedAt);
 });

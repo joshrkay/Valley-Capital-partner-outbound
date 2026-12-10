@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from './paths.mjs';
+import { STAGES, FLAGS, MAX_MOVES, ALL_REASONS } from './dealstages.mjs';
 
 export const TYPES = Object.freeze({
   hospitality: Object.freeze({ label: 'Hotel', sizeUnit: 'keys', sizeLabel: 'Number of keys (rooms)' }),
@@ -199,7 +200,7 @@ export function parseOverride(kindOfUnit, raw, label, opts = {}) {
 }
 
 // ---- The stored record ------------------------------------------------------------------------------------------------------------
-const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides'];
+const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides', 'stage', 'moves'];
 const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt'];
 const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly', 'holderKind'];
 const INCOME_KEYS = ['noi', 'occupancy', 'revpar', 'assessorValue', 'cmbsValuation'];
@@ -243,6 +244,20 @@ export function validateDeal(d, { catalogue = null } = {}) {
     }
   }
   if (p.type && p.size && !Number.isInteger(p.size.value)) bad('the size is not a whole number.');
+  if (d.stage !== undefined && !STAGES.includes(d.stage)) bad('the stage is not one of found, screened, researching, underwritten, bid, won, lost or passed.');
+  if (d.moves !== undefined) {
+    if (!Array.isArray(d.moves)) bad('the moves are not a list.');
+    if (d.moves.length > MAX_MOVES) bad(`a deal can hold at most ${MAX_MOVES} moves.`);
+    for (const m of d.moves) {
+      closed(m, ['at', 'by', 'from', 'to', 'reason', 'run', 'flags'], 'a move');
+      if (typeof m.at !== 'string' || Number.isNaN(Date.parse(m.at))) bad('a move has no valid time.');
+      if (typeof m.by !== 'string' || !m.by.trim() || m.by.length > 120) bad('a move has no who.');
+      if (!STAGES.includes(m.from) || !STAGES.includes(m.to)) bad('a move names a stage that is not known.');
+      if (m.reason !== null && !ALL_REASONS.includes(m.reason)) bad('a move has a reason that is not one of the fixed reasons.');
+      if (m.run !== null && !(Number.isInteger(m.run) && m.run >= 1)) bad('a move has a run number that is not a whole number.');
+      if (!Array.isArray(m.flags) || !m.flags.every((f) => FLAGS.includes(f))) bad('a move has a warning that is not known.');
+    }
+  }
   if (d.startedFrom !== null && d.startedFrom !== undefined) {
     closed(d.startedFrom, ['kind', 'rowId'], 'startedFrom');
     if (!['county', 'cmbs', 'sba504'].includes(d.startedFrom.kind)) bad('startedFrom has an unknown kind of row.');

@@ -50,5 +50,15 @@
       "timing": { "weight": 30, "appliesTo": ["hospitality", "multifamily", "retail"] },
       "tier": { "weight": 25, "points": { "A": 1, "B": 0.5, "none": 0 }, "appliesTo": ["hospitality", "multifamily", "retail"] }
     }
+  },
+  "board": {
+    "_note": "[CONFIRM] The stage rules of the board (docs/underwriting.md section 8). Each check is hard (a move is refused in a plain sentence), warn (a move is refused until the principal ticks that they have seen the warning, and the tick is recorded on the move) or off. underwrittenNeedsRun and wonLostFromBidOnly are hard or off. These do not change a grade: the rule hash does not cover this section.",
+    "checks": {
+      "underwrittenNeedsRun": "hard",
+      "wonLostFromBidOnly": "hard",
+      "bidOnProvisionalRun": "warn",
+      "bidWithIncompleteGrade": "warn",
+      "underwrittenStale": "warn"
+    }
   }
 }

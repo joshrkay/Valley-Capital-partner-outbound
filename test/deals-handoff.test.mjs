@@ -42,21 +42,21 @@ import { triageLoads } from '../src/triage.mjs';
 import { sweepLoads } from '../src/sweep.mjs';
 import { peopleLoads } from '../src/people.mjs';
 import { contactbookLoads } from '../src/contactbook.mjs';
-import { createDeal, saveRun } from '../src/deals.mjs';
+import { createDeal, saveRun, moveDeal } from '../src/deals.mjs';
 
 const walk = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); if (f === 'node_modules' || f === '.next') return []; return statSync(p).isDirectory() ? walk(p) : [p]; });
 const ROOT = new URL('..', import.meta.url).pathname;
 const NOW = new Date('2026-11-14T15:00:00Z');
 const PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
 // The grade's own words and keys are leaks too: a bank certificate no account holds, the grade rule file's hash and component ids, and the grade sentence.
-const LEAKS = ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'deal-0a1b2c3d4e', 'deals/', '9000000', '8,000,000', 'Zephyr', '77777', 'rulesHash', 'marketOccupancy', 'bidRoom', 'incomeSupport', 'holderKind', 'Grade under these assumptions', 'dealgrade'];
+const LEAKS = ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'deal-0a1b2c3d4e', 'deals/', '9000000', '8,000,000', 'Zephyr', '77777', 'rulesHash', 'marketOccupancy', 'bidRoom', 'incomeSupport', 'holderKind', 'Grade under these assumptions', 'dealgrade', '"stage"', '"moves"', '"to":"researching"', 'incomplete_grade', 'provisional_run'];
 const OWN = ['deals', 'dealShow', 'forget'];
 const KEY = 'fdic:99999';
 const ROWS = ['cmbs:1234567:7', 'sba504:0123456789abcdef0123', 'example-county:2026-777001'];
 
 // ---- The two checks, as functions, so they can be checked themselves ----------------------------------------------------------------------------------
 // Text that names the deals folder in quotes ('deals', "deals/", `deals/${id}`), a deal module, or a deal load function.
-export const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|dealgrade|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
+export const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|dealgrade|dealstages|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
 const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
 // Argument lists to try on every *Loads function: ids, dates, hashes, kinds, banks. A function that none of them satisfies fails the test, so it is looked at.
 const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
@@ -139,7 +139,7 @@ test('the test can fail: with "deals" added to any model-facing list, the engine
 
 
 test('no source file outside the deal modules names deals/ or imports the calculator, no web file outside the deals pages and their helpers does, and no worker job runs on deals', () => {
-  const SRC_OK = new Set(['src/deals.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealfields.mjs', 'src/dealgrade.mjs', 'src/uow.mjs', 'src/forget.mjs']);
+  const SRC_OK = new Set(['src/deals.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealfields.mjs', 'src/dealgrade.mjs', 'src/dealstages.mjs', 'src/uow.mjs', 'src/forget.mjs']);
   const files = [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'scripts'))].filter((f) => /\.m?js$/.test(f));
   let checked = 0;
   for (const f of files) {
@@ -171,6 +171,10 @@ test('end to end: the briefer, the drafter and call prep, with exactly their loa
   const { id } = createDeal({ dir, by: 'Pat Example', now: '2026-11-10T12:00:00.000Z', patch: { property: { type: 'hospitality', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville', metro: '12420' },
     sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' }, 'loan.fdicCert': { value: '77777', source: 'principal_estimate', asOf: '2026-11-01' }, 'loan.lien': { value: 'first', source: 'bank_tape', asOf: '2026-11-01' } }, holderKind: 'bank' } });
   saveRun({ dir, id, by: 'Pat Example', now: '2026-11-10T13:00:00.000Z' });   // the run now holds the frozen place and position grade
+  // Two stage moves: the deal now has a stage and a history, and the model-facing steps below must show none of it.
+  moveDeal({ dir, id, to: 'screened', expectFrom: 'found', seen: readJson(join(dir, 'deals', `${id}.json`)).updatedAt, by: 'Pat Example', now: '2026-11-11T09:00:00.000Z' });
+  moveDeal({ dir, id, to: 'researching', expectFrom: 'screened', seen: readJson(join(dir, 'deals', `${id}.json`)).updatedAt, by: 'Pat Example', now: '2026-11-12T09:00:00.000Z' });
+  assert.deepEqual(readJson(join(dir, 'deals', `${id}.json`)).moves.map((m) => m.to), ['screened', 'researching']);
   put(dir, 'deals/deal-0a1b2c3d4e.json', readJson(join(dir, 'deals', `${id}.json`)));   // a deal at the id the leak list names
   const a = readJson(join(dir, 'accounts', `${ID}.json`));
   const snap = snapshotFromDir(dir);
@@ -232,7 +236,7 @@ test('the grade module is a pure module: it imports only the deal field rules an
   const text = readFileSync(join(ROOT, 'src/dealgrade.mjs'), 'utf8');
   const imports = [...text.matchAll(/^import .* from '([^']+)';/gm)].map((m) => m[1]);
   assert.ok(imports.length >= 4);
-  for (const i of imports) assert.ok(i.startsWith('node:') || i === './dealfields.mjs', `dealgrade.mjs imports ${i}`);
+  for (const i of imports) assert.ok(i.startsWith('node:') || ['./dealfields.mjs', './dealstages.mjs'].includes(i), `dealgrade.mjs imports ${i}`);
   assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /fetch\(|process\.env|Date\.now|new Date\(|Math\.random|from '\.\/(score|uow|store|guard|draft|research)/);
 });
 
@@ -240,7 +244,7 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/comps.mjs', 'src/underwrite.mjs'];
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs'];
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
   'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs',   // the web side
@@ -267,7 +271,7 @@ export function stripComments(text) {
   }
   return out;
 }
-const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,
@@ -406,4 +410,14 @@ test('followed in turn, what the deal-side modules and pages import reaches no m
   // Known and not asserted either way here: src/loans.mjs (for loadDocuments, documentDate and loanParcelsRel) pulls in src/candidates.mjs (loadAliases),
   // which pulls in src/guard.mjs. Neither calls a model or sends; they are on the list of modules whose load lists the existing hand-off tests treat as
   // model-facing, so this is reported to the owner of the test rather than allowed or denied by it.
+});
+
+test('the board and the county bank match widened no model-facing load list: nothing model-facing covers loans/events.json or the deals the board reads', () => {
+  // Starting a deal from a county row now also loads loans/events.json: that is the deal side's own start list, not a LOADS entry.
+  assert.ok(dealStartLoads('example-county:2026-1').includes('loans/events.json'));
+  const lists = Object.entries(LOADS).filter(([, list]) => list.some((x) => covers(x, 'loans/events.json') || covers(x, 'loans/docs/example-county.json')));
+  // Only the county watcher itself, the triage's Watch lines, and the CMBS link read those documents, as before.
+  assert.deepEqual(lists.map(([k]) => k).sort(), ['cmbs', 'loans', 'triage']);
+  for (const [name, list] of Object.entries(MODEL_FACING())) if (!['triage', 'triageNarrowed'].includes(name)) assert.ok(!list.some((x) => covers(x, 'loans/events.json') || covers(x, 'loans/') || x === 'loans/'), `${name} covers loans/`);
+  for (const k of ['research', 'draft', 'approve', 'callPrep', 'callNotes', 'callDesk', 'callExtract', 'callConfirm']) assert.ok(!LOADS[k].some((x) => covers(x, 'loans/events.json')), k);
 });

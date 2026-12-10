@@ -15,6 +15,7 @@ import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare, buildComps, compsFor } from './comps.mjs';
 import { freezeGrade, loadGradeInputs } from './dealgrade.mjs';
+import { STAGES, STAGE_LABELS, MAX_MOVES, checkMove, checksOf, stageOf as stageOfDeal } from './dealstages.mjs';
 
 export const SCHEMA = 1;
 export const GRADE_UNAVAILABLE_MARKER = 'The grade rules could not be read when this run was saved.';
@@ -38,8 +39,22 @@ export function readRuns(dir, id) {
   return listFiles(join(dir, 'deals', id), '.json').filter((f) => /^run-\d{4}\.json$/.test(f)).sort().map((f) => readJson(join(dir, 'deals', id, f), null)).filter(Boolean);
 }
 
+// ---- The one place a deal's record is written -------------------------------------------------------------------------------------------------------
+// Every write of deals/<id>.json goes through here (this file and src/forget.mjs), with an explicit `stamp`: { at, by } moves updatedAt (strictly forward)
+// and sets updatedBy, as every change to a deal's inputs, assumptions, runs or text must, so an open page can tell the deal moved on; `null` writes the record
+// exactly as given. Only moveDeal passes null: a stage move changes nothing the calculator or the grade reads, and must not make a saved run look out of
+// date. `prev` is the record as stored before this write (for the strictly-forward stamp). Omitting the stamp is an error.
+export function writeDeal(dir, deal, { stamp, prev = null } = {}) {
+  if (stamp === undefined) throw new Error('A write of a deal says whether it moves updatedAt: pass a stamp, or null for a stage move.');
+  const out = stamp === null ? deal : { ...deal, updatedAt: nextStamp(prev?.updatedAt, stamp.at), updatedBy: stamp.by };
+  writeJson(dealPath(dir, out.id), out);
+  return out;
+}
+// The stage a deal is in (found when it has none).
+export const stageOf = stageOfDeal;
+
 // ---- Changing a deal --------------------------------------------------------------------------------------------------------------
-const emptyDeal = (id, by, now, startedFrom = null) => ({ id, schema: SCHEMA, createdAt: now, createdBy: by, updatedAt: now, updatedBy: by, startedFrom, runCount: 0, latest: null, property: {}, loan: {}, income: {}, overrides: {} });
+const emptyDeal = (id, by, now, startedFrom = null) => ({ id, schema: SCHEMA, createdAt: now, createdBy: by, updatedAt: now, updatedBy: by, startedFrom, runCount: 0, latest: null, property: {}, loan: {}, income: {}, overrides: {}, stage: 'found', moves: [] });
 
 // patch: { property: { type, name, street, city, state, metro }, sourced: { 'loan.balance': { value, source, asOf } | null }, interestOnly, overrides: { capRate: number | null } }.
 // Returns the changed copy, validated. `now` is an ISO timestamp.
@@ -147,8 +162,7 @@ export function createDeal({ dir, by, now = new Date().toISOString(), patch = {}
   const who = need(by, 'Who made the change');
   const id = newDealId();
   const deal = applyPatch(emptyDeal(id, who, now), patch, { by: who, now });
-  writeJson(dealPath(dir, id), deal);
-  return { id, deal };
+  return { id, deal: writeDeal(dir, deal, { stamp: { at: now, by: who } }) };
 }
 export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() }) {
   const deal = readDeal(dir, id);
@@ -158,7 +172,7 @@ export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() 
   if ('seen' in patch && patch.seen !== deal.updatedAt) throw new Error(STALE_WORDS);
   const next = applyPatch(deal, patch, { by, now });
   if (JSON.stringify(next) === JSON.stringify({ ...deal, updatedAt: next.updatedAt, updatedBy: next.updatedBy })) return { id, changed: false };
-  writeJson(dealPath(dir, id), next);
+  writeDeal(dir, next, { stamp: { at: now, by }, prev: deal });
   return { id, changed: true };
 }
 
@@ -188,8 +202,9 @@ export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = l
   const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result, ...(grade ? { grade } : { gradeUnavailable }) };
   writeJson(file, run);
   const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok && e.highestBid > 0).map((e) => e.highestBid);   // a bid at or below zero is not a bid: the list shows "no bid meets the target"
-  const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, exitsWorked: result.exitsWorked ?? 0, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
-  writeJson(dealPath(dir, id), { ...deal, runCount: n, latest, updatedAt: nextStamp(deal.updatedAt, now), updatedBy: who });
+  const at = nextStamp(deal.updatedAt, now);   // the deal's updatedAt after this write: a run is current only while updatedAt equals latest.at
+  const latest = { n, ranOn: today(now), at, provisional: result.provisional, exitsWorked: result.exitsWorked ?? 0, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
+  writeDeal(dir, { ...deal, runCount: n, latest }, { stamp: { at: now, by: who }, prev: deal });
   return { id, n, provisional: result.provisional };
 }
 
@@ -235,6 +250,15 @@ function fromCounty({ dir, rowId, today: t }) {
     const value = (pm.parcels ?? []).flatMap((p) => p.codes ?? []).reduce((s, c) => s + (positive(c.value) ?? 0), 0);
     if (value > 0) out.sourced['income.assessorValue'] = { value: Math.round(value * 100) / 100, source: 'public_record', asOf: pAsOf };
   } else out.notCopied.push('The county\'s parcel record does not confirm a hotel, apartment or retail property, so the type is blank.');
+  // The bank on the record: the county index (loans/events.json) holds, for each lead, an event per bank with the document's id and the bank's key. When the
+  // document has exactly ONE event with relation "current" and its key is a bank certificate, that certificate is copied, as the lender on the record, not
+  // confirmed as today's holder, and the holder kind is a bank. None, several, or a key that is not a certificate: nothing is copied.
+  const events = Object.values(readJson(join(dir, 'loans', 'events.json'), {}) ?? {}).filter((e) => e && e.documentId === doc.id && e.relation === 'current');
+  if (events.length === 1 && /^fdic:\d{1,6}$/.test(String(events[0].key)) && Number(events[0].key.slice(5)) > 0) {
+    out.sourced['loan.fdicCert'] = { value: String(Number(events[0].key.slice(5))), source: 'public_record', asOf: ymdOr(events[0].date, ymdOr(when, t)) };
+    out.holderKind = 'bank';
+    out.notCopied.push('The bank is the lender on the record, not confirmed as today\'s holder.');
+  } else out.notCopied.push('No single bank is matched to this notice, so no bank is copied.');
   out.notCopied.push('The notice states no rate, maturity or income, so those are blank. No party\'s name is copied.');
   return out;
 }
@@ -303,11 +327,11 @@ export function startFromRow({ dir, rowId, by, now = new Date().toISOString() })
   const got = kind === 'county' ? fromCounty({ dir, rowId: row, today: t }) : kind === 'cmbs' ? fromCmbs({ dir, rowId: row, today: t }) : fromSba({ dir, rowId: row, today: t });
   let deal = emptyDeal(id, who, now, { kind, rowId: got.rowId });
   const sourced = Object.fromEntries(Object.entries(got.sourced).map(([p, v]) => [p, v]));
-  deal = applyPatch(deal, { property: got.property, sourced, ...(kind === 'cmbs' ? { holderKind: 'trust' } : {}) }, { by: who, now });   // a CMBS loan is held by a trust
+  deal = applyPatch(deal, { property: got.property, sourced, ...(kind === 'cmbs' ? { holderKind: 'trust' } : got.holderKind ? { holderKind: got.holderKind } : {}) }, { by: who, now });   // a CMBS loan is held by a trust; a county notice's one matched bank is a bank
   // The copied numbers carry the row's id.
   for (const path of Object.keys(sourced)) setPath(deal, path, { ...getPath(deal, path), rowId: got.rowId });
   validateDeal(deal, { catalogue: ASSUMPTIONS });
-  writeJson(dealPath(dir, id), deal);
+  writeDeal(dir, deal, { stamp: { at: now, by: who } });
   return { id, existing: false, created: true, kind, copied: Object.keys(sourced), notCopied: got.notCopied };
 }
 
@@ -317,10 +341,36 @@ export function startFromRow({ dir, rowId, by, now = new Date().toISOString() })
 export function summaryOf(deal, { rules = loadUnderwriting(), now, result = null }) {
   const r = result ?? underwrite({ deal, rules, now });
   return {
-    id: deal.id, type: deal.property?.type ?? null, metro: deal.property?.metro ? metroOf(deal.property.metro)?.label ?? null : null, state: deal.property?.state ?? null,
+    id: deal.id, stage: stageOfDeal(deal), type: deal.property?.type ?? null, metro: deal.property?.metro ? metroOf(deal.property.metro)?.label ?? null : null, state: deal.property?.state ?? null,
     balance: deal.loan?.balance?.value ?? null,
     baseValue: r.values?.baseValue?.ok ? r.values.baseValue.base : null,
     ltv: r.position?.ltv?.ok ? r.position.ltv.ltv : null,
     latest: deal.latest ?? null,
   };
+}
+
+// ---- Moving a deal between stages ---------------------------------------------------------------------------------------------------------------------------
+// One move, in a unit of work over the one deal. It changes only `stage` and `moves` and writes the record WITHOUT moving updatedAt or updatedBy (the one
+// named exception, see writeDeal). The order of checks, which a retry after a conflict repeats on the fresh copy: already at `to` (no write, and it says who
+// moved it and when); the stage is not the one the principal saw (`expectFrom`); the deal's updatedAt is not the one the page was drawn from (`seen`: the
+// grade on the card may have changed); then the rules of the move itself. `by` is the signed-in principal's name from the server, never a form value.
+// `gradeIncomplete`: the grade worked out in the same request is not graded (or could not be read).
+export function moveDeal({ dir, id, to, reason = null, expectFrom, seen, flags = [], by, now = new Date().toISOString(), checks = null, gradeIncomplete = false }) {
+  const who = need(by, 'Who moved the deal');
+  const deal = readDeal(dir, id);
+  if (!deal) throw new Error('No such deal.');
+  const stage = stageOfDeal(deal);
+  if (!STAGES.includes(to)) throw new Error('That is not a stage.');
+  const moves = Array.isArray(deal.moves) ? deal.moves : [];
+  if (stage === to) { const last = moves.at(-1) ?? null; return { id, moved: false, already: true, to, by: last?.by ?? null, at: last?.at ?? null }; }
+  if (expectFrom !== stage) throw new Error(`Someone moved this deal to ${STAGE_LABELS[stage]} while you were looking. Reload and try again.`);
+  if (seen !== deal.updatedAt) throw new Error(STALE_WORDS);
+  const r = checkMove({ deal, to, reason: reason || null, flags, checks: checks ?? checksOf(null), gradeIncomplete });
+  if (!r.ok) throw new Error(r.why);
+  if (moves.length >= MAX_MOVES) throw new Error(`A deal can hold at most ${MAX_MOVES} moves. This one is full.`);
+  const move = { at: now, by: who, from: stage, to, reason: reason || null, run: deal.latest?.n ?? null, flags: r.flags };
+  const next = { ...deal, stage: to, moves: [...moves, move] };
+  validateDeal(next, { catalogue: ASSUMPTIONS });
+  writeDeal(dir, next, { stamp: null });   // no stamp: a move is the one write that leaves updatedAt alone
+  return { id, moved: true, from: stage, to };
 }

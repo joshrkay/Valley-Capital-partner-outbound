@@ -220,7 +220,7 @@ test('row ids: only the three kinds, and each start loads only its own document'
   assert.deepEqual(['cmbs:1:2', 'sba504:abc', 'example-county:2026-1', 'nonsense', ''].map(rowKind), ['cmbs', 'sba504', 'county', null, null]);
   assert.deepEqual(dealStartLoads('cmbs:1:2'), ['deals/', 'sources/edgar/loans.json']);
   assert.deepEqual(dealStartLoads('sba504:abc'), ['deals/', 'sba504/loans.json']);
-  assert.deepEqual(dealStartLoads('example-county:2026-1'), ['deals/', 'loans/docs/example-county.json', 'loans/parcels/example-county.json']);
+  assert.deepEqual(dealStartLoads('example-county:2026-1'), ['deals/', 'loans/docs/example-county.json', 'loans/parcels/example-county.json', 'loans/events.json']);
   assert.throws(() => dealStartLoads('nonsense'), /not a row id/);
   assert.throws(() => dealStartLoads('../etc:x'), /not a row id/);
   assert.throws(() => startFromRow({ dir: makeDir(), rowId: 'nonsense', by: BY, now: NOW }), /not a row id/);
@@ -385,7 +385,7 @@ test('the latest run in the list holds only real bids: a bid at or below zero is
   const l1 = readDeal(dir, one).latest;
   assert.deepEqual([l1.bidLow, l1.bidHigh], [Math.min(run1.exits.dpo.highestBid, run1.exits.modify.highestBid), Math.max(run1.exits.dpo.highestBid, run1.exits.modify.highestBid)]);
   assert.ok(l1.bidLow > 0);
-  assert.equal(l1.at, NOW);
+  assert.equal(l1.at, readDeal(dir, one).updatedAt, 'latest.at is the deal\'s own updatedAt after the run: the run is current while they are equal');
   assert.equal(r1.n, 1);
   const two = mk({ fcStateLegal: 50000000, dpoFixedCost: 50000000, modFixedCost: 50000000 });
   saveRun({ dir, id: two, by: BY, now: NOW, rules });
@@ -612,4 +612,156 @@ test('the unit of work that saves a run writes only the deal and its run file: n
   assert.deepEqual(plan.docs.map((d) => d.path).sort(), [`deals/${id}.json`, `deals/${id}/run-0001.json`].sort());
   assert.deepEqual(plan.lines, []);
   assert.ok(plan.docs.every((d) => d.path.startsWith('deals/')));
+});
+
+// ---- The board: moving a deal between stages (U2b) ------------------------------------------------------------------------------------------------------------
+import { moveDeal, stageOf } from '../src/deals.mjs';
+import { MAX_MOVES } from '../src/dealstages.mjs';
+
+const T1 = '2026-12-11T09:00:00.000Z', T2 = '2026-12-11T10:00:00.000Z';
+const moveArgs = (dir, id, to, o = {}) => ({ dir, id, to, expectFrom: stageOf(readDeal(dir, id)), seen: readDeal(dir, id).updatedAt, by: 'Pat Example', now: T1, ...o });
+
+test('a move writes only deals/<id>.json, changes only stage and moves, and does not move updatedAt or updatedBy', async () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  put(dir, 'sources/edgar/loans.json', { x: 1 });
+  const before = readDeal(dir, id);
+  const { result, plan } = await withUnitOfWork({ load: async (p) => snapshotFromDir(dir, p), flush: async (pl) => applyPlanToDir(pl, dir) }, dealShowLoads(id), (root) => moveDeal(moveArgs(root, id, 'screened', { expectFrom: 'found', seen: before.updatedAt })));
+  assert.deepEqual(result, { id, moved: true, from: 'found', to: 'screened' });
+  assert.deepEqual(plan.docs.map((d) => d.path), [`deals/${id}.json`], 'one document, nothing under loans or sources');
+  const after = readDeal(dir, id);
+  assert.equal(after.stage, 'screened');
+  assert.deepEqual(after.moves, [{ at: T1, by: 'Pat Example', from: 'found', to: 'screened', reason: null, run: null, flags: [] }]);
+  assert.deepEqual({ ...after, stage: before.stage, moves: before.moves }, before, 'nothing else changed, updatedAt and updatedBy included');
+  assert.deepEqual([after.updatedAt, after.updatedBy], [before.updatedAt, before.updatedBy]);
+  // A move makes no saved run stale.
+  saveRun({ dir, id, by: BY, now: '2026-12-12T00:00:00.000Z', rules });
+  const run = readDeal(dir, id);
+  moveDeal(moveArgs(dir, id, 'researching', { now: T2 }));
+  const moved = readDeal(dir, id);
+  assert.equal(moved.updatedAt, run.updatedAt);
+  assert.equal(moved.updatedAt, moved.latest.at, 'the run is still current');
+  assert.deepEqual(moved.moves.map((m) => m.to), ['screened', 'researching']);
+  assert.equal(moved.moves.at(-1).by, 'Pat Example');
+});
+
+test('saving inputs and saving a run keep the stage and the moves exactly as they were', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  moveDeal(moveArgs(dir, id, 'screened'));
+  const moves = readDeal(dir, id).moves;
+  saveInputs({ dir, id, by: BY, now: '2026-12-12T00:00:00.000Z', patch: { property: { city: 'Elsewhere' } } });
+  saveRun({ dir, id, by: BY, now: '2026-12-12T01:00:00.000Z', rules });
+  const d = readDeal(dir, id);
+  assert.equal(d.stage, 'screened');
+  assert.deepEqual(d.moves, moves);
+  // A move of a deal whose inputs changed since the page was drawn is refused, and one for a saved run records its number.
+  assert.throws(() => moveDeal({ ...moveArgs(dir, id, 'researching'), seen: '2026-12-01T00:00:00.000Z' }), (e) => e.message === STALE_WORDS);
+  moveDeal(moveArgs(dir, id, 'researching'));
+  assert.equal(readDeal(dir, id).moves.at(-1).run, 1);
+});
+
+test('a repeat move to the stage it is already in writes nothing and says who moved it and when', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  moveDeal(moveArgs(dir, id, 'screened'));
+  const stored = JSON.stringify(readDeal(dir, id));
+  const again = moveDeal({ ...moveArgs(dir, id, 'screened', { by: 'Sam Example', now: T2 }), expectFrom: 'found' });   // the second principal's page still said "found"
+  assert.deepEqual(again, { id, moved: false, already: true, to: 'screened', by: 'Pat Example', at: T1 });
+  assert.equal(JSON.stringify(readDeal(dir, id)), stored, 'nothing written');
+  assert.equal(moveDeal({ dir, id: gradedDeal(dir), to: 'found', expectFrom: 'found', seen: 'x', by: BY }).already, true, 'a new deal is already at found, and has no mover');
+});
+
+test('the order of checks: already there, then the stage seen, then the inputs seen, then the rules of the move', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  const d = readDeal(dir, id);
+  // A stale stage beats a stale updatedAt, and both beat a move the rules refuse.
+  assert.throws(() => moveDeal({ dir, id, to: 'bid', expectFrom: 'screened', seen: 'stale', by: BY }), (e) => e.message === 'Someone moved this deal to Found while you were looking. Reload and try again.');
+  assert.throws(() => moveDeal({ dir, id, to: 'bid', expectFrom: 'found', seen: 'stale', by: BY }), (e) => e.message === STALE_WORDS);
+  assert.throws(() => moveDeal({ dir, id, to: 'bid', expectFrom: 'found', seen: d.updatedAt, by: BY }), /A deal cannot move from Found to Bid\.$/);
+  // Already there beats a stale stage and stale inputs.
+  assert.equal(moveDeal({ dir, id, to: 'found', expectFrom: 'bid', seen: 'stale', by: BY }).already, true);
+  assert.throws(() => moveDeal({ dir, id, to: 'screened', expectFrom: 'found', seen: d.updatedAt, by: '' }), /Who moved the deal is required/);
+  assert.throws(() => moveDeal({ dir, id, to: 'hot', expectFrom: 'found', seen: d.updatedAt, by: BY }), /not a stage/);
+  assert.equal(readDeal(dir, id).moves.length, 0, 'none of the refusals wrote');
+});
+
+test('a deal with no stage reads as found and its first move records from found; the 201st move is refused', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  const old = readDeal(dir, id); delete old.stage; delete old.moves;
+  put(dir, `deals/${id}.json`, old);
+  assert.equal(stageOf(readDeal(dir, id)), 'found');
+  moveDeal(moveArgs(dir, id, 'screened'));
+  assert.equal(readDeal(dir, id).moves[0].from, 'found');
+  // Fill the history to the cap by moving back and forth, then refuse the next.
+  const d = readDeal(dir, id);
+  const pad = Array.from({ length: MAX_MOVES - 1 }, () => ({ at: T1, by: BY, from: 'screened', to: 'found', reason: null, run: null, flags: [] }));
+  put(dir, `deals/${id}.json`, { ...d, moves: [...d.moves, ...pad], stage: 'screened' });
+  assert.equal(readDeal(dir, id).moves.length, MAX_MOVES);
+  assert.throws(() => moveDeal(moveArgs(dir, id, 'researching')), /A deal can hold at most 200 moves\. This one is full\./);
+  assert.equal(readDeal(dir, id).moves.length, MAX_MOVES);
+});
+
+test('a move records the warnings ticked, the latest run\'s number and the fixed reason; the principal\'s name is the caller\'s, nothing else is a field', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  saveRun({ dir, id, by: BY, now: '2026-12-12T00:00:00.000Z', rules });
+  for (const to of ['screened', 'researching', 'underwritten']) moveDeal(moveArgs(dir, id, to, { now: T1 }));
+  assert.throws(() => moveDeal(moveArgs(dir, id, 'bid', { now: T2 })), /The latest saved run is provisional.*Tick the box/);
+  assert.throws(() => moveDeal(moveArgs(dir, id, 'bid', { now: T2, flags: ['provisional_run'], gradeIncomplete: true })), /The grade is incomplete.*Tick the box/);
+  assert.equal(readDeal(dir, id).stage, 'underwritten', 'a refusal writes nothing');
+  moveDeal(moveArgs(dir, id, 'bid', { now: T2, by: 'Sam Example', flags: ['provisional_run', 'incomplete_grade'], gradeIncomplete: true }));
+  const bid = readDeal(dir, id).moves.at(-1);
+  assert.deepEqual(bid, { at: T2, by: 'Sam Example', from: 'underwritten', to: 'bid', reason: null, run: 1, flags: ['provisional_run', 'incomplete_grade'] });
+  moveDeal(moveArgs(dir, id, 'lost', { now: T2, reason: 'outbid' }));
+  assert.equal(readDeal(dir, id).moves.at(-1).reason, 'outbid');
+  assert.throws(() => moveDeal(moveArgs(dir, id, 'researching', { now: T2, reason: 'because we felt like it' })), /That reason is not one of the reasons/);
+  moveDeal(moveArgs(dir, id, 'researching', { now: T2, reason: 'reopened' }));
+  assert.equal(readDeal(dir, id).stage, 'researching');
+  assert.ok(readDeal(dir, id).moves.every((m) => Object.keys(m).sort().join() === 'at,by,flags,from,reason,run,to'));
+  // The checks come from the rule file's board section: with the provisional-run warning off, the tick is not needed.
+  const dir2 = makeDir();
+  const id2 = gradedDeal(dir2);
+  saveRun({ dir: dir2, id: id2, by: BY, now: '2026-12-12T00:00:00.000Z', rules });
+  for (const to of ['screened', 'researching', 'underwritten']) moveDeal(moveArgs(dir2, id2, to, { now: T1 }));
+  moveDeal(moveArgs(dir2, id2, 'bid', { now: T2, checks: { underwrittenNeedsRun: 'hard', wonLostFromBidOnly: 'hard', bidOnProvisionalRun: 'off', bidWithIncompleteGrade: 'off', underwrittenStale: 'off' } }));
+  assert.deepEqual(readDeal(dir2, id2).moves.at(-1).flags, []);
+});
+
+test('a deal started from a county notice takes the one bank the county index matched to it as the lender on the record; none or several, nothing', async () => {
+  const bankEvent = (n, key, rel = 'current') => ({ id: `ev${n}`, kind: 'event', type: 'county_document', key, documentId: COUNTY_ID, relation: rel, date: '2026-11-11', label: 'A notice in Example County' });
+  const run = async (events) => {
+    const dir = countyDir();
+    if (events) put(dir, 'loans/events.json', Object.fromEntries(events.map((e) => [e.id, e])));
+    const r = await inUow(dir, dealStartLoads(COUNTY_ID), (root) => startFromRow({ dir: root, rowId: COUNTY_ID, by: BY, now: NOW }));
+    return { r, d: readDeal(dir, r.id) };
+  };
+  // One current event with a bank key: the certificate is copied with the row's id, and the holder is a bank.
+  const one = await run([bankEvent(1, 'fdic:012345'), bankEvent(2, 'fdic:99999', 'originated')]);
+  assert.deepEqual(one.d.loan.fdicCert, { value: '12345', source: 'public_record', asOf: '2026-11-11', rowId: COUNTY_ID });
+  assert.equal(one.d.loan.holderKind, 'bank');
+  assert.ok(one.r.copied.includes('loan.fdicCert'));
+  assert.ok(one.r.notCopied.includes('The bank is the lender on the record, not confirmed as today\'s holder.'));
+  assert.ok(!JSON.stringify(one.d).includes('Example County'), 'the event\'s label is not copied');
+  assert.doesNotThrow(() => validateDeal(one.d));
+  // None: no events file, an events file with other documents, or only a bank that originated the loan.
+  for (const events of [null, [{ ...bankEvent(1, 'fdic:12345'), documentId: 'example-county:OTHER' }], [bankEvent(1, 'fdic:12345', 'originated')], []]) {
+    const none = await run(events);
+    assert.equal(none.d.loan.fdicCert, undefined);
+    assert.equal(none.d.loan.holderKind, undefined);
+    assert.ok(none.r.notCopied.includes('No single bank is matched to this notice, so no bank is copied.'));
+  }
+  // Several current events (two banks, or the same bank twice): nothing is copied.
+  for (const events of [[bankEvent(1, 'fdic:12345'), bankEvent(2, 'fdic:22222')], [bankEvent(1, 'fdic:12345'), bankEvent(2, 'fdic:12345')]]) {
+    const many = await run(events);
+    assert.equal(many.d.loan.fdicCert, undefined);
+    assert.equal(many.d.loan.holderKind, undefined);
+  }
+  // A key that is not a bank certificate is not copied.
+  assert.equal((await run([bankEvent(1, 'sba:ABC')])).d.loan.fdicCert, undefined);
+  assert.equal((await run([bankEvent(1, 'fdic:0')])).d.loan.fdicCert, undefined);
+  // The one widening of the county start list is that one document.
+  assert.deepEqual(dealStartLoads(COUNTY_ID), ['deals/', 'loans/docs/example-county.json', 'loans/parcels/example-county.json', 'loans/events.json']);
 });

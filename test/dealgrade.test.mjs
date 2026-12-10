@@ -24,7 +24,7 @@ test('the rule file is valid, every number is a placeholder marked [CONFIRM], no
   assert.match(G.rules._note, /PLACEHOLDER \[CONFIRM\]/);
   assert.deepEqual(Object.fromEntries(Object.entries(G.rules.place.components).map(([k, v]) => [k, v.weight])), { occupancy: 25, marketOccupancy: 25, incomeSupport: 20, age: 10, metro: 5, size: 15 });
   assert.ok(!('comparableDepth' in G.rules.place.components));
-  assert.ok(!('board' in G.rules), 'the board section waits for the board phase');
+  assert.deepEqual(Object.keys(G.rules.board.checks), ['underwrittenNeedsRun', 'wonLostFromBidOnly', 'bidOnProvisionalRun', 'bidWithIncompleteGrade', 'underwrittenStale']); assert.match(G.rules.board._note, /\[CONFIRM\]/);
   for (const part of PARTS) assert.equal(Object.values(G.rules[part].components).reduce((a, c) => a + c.weight, 0), 100);
   for (const part of PARTS) for (const c of Object.values(G.rules[part].components)) assert.deepEqual(c.appliesTo, ['hospitality', 'multifamily', 'retail']);
   assert.match(G.rulesHash, /^[0-9a-f]{16}$/);
@@ -303,7 +303,7 @@ test('purity: the same inputs give the same grade, nothing is changed in what it
   assert.deepEqual(a, b);
   assert.throws(() => gradeDeal({ deal, result, rules, buybox, scoring, now: 'today' }), /today's date/);
   const text = readFileSync(new URL('../src/dealgrade.mjs', import.meta.url), 'utf8');
-  for (const m of text.matchAll(/^import .* from '([^']+)';/gm)) assert.ok(m[1].startsWith('node:') || m[1] === './dealfields.mjs', m[1]);
+  for (const m of text.matchAll(/^import .* from '([^']+)';/gm)) assert.ok(m[1].startsWith('node:') || ['./dealfields.mjs', './dealstages.mjs'].includes(m[1]), m[1]);
 });
 
 test('a saved run freezes the place and position parts with the rule file\'s hash and says the holder is live; the frozen grade holds no name, street or city', () => {
