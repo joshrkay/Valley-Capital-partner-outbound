@@ -117,3 +117,13 @@ test('the title uses the property\'s name when there is one; the state follows t
   assert.equal(metroOfCounty('99001'), null);
   assert.deepEqual(Object.keys(TYPES), ['hospitality', 'multifamily', 'retail']);
 });
+
+test('the loan\'s own rate refuses a decimal with how to type it, and an occupancy under 1 percent is left alone', () => {
+  const rate = FIELD_BY_PATH['loan.rate'];
+  const r = parseField(rate, '0.065');
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'Interest rate: 0.065 percent is below 1 percent, which is almost always a decimal typed by mistake. Type 6.5 for 6.5 percent.');
+  assert.equal(parseField(rate, '1').value, 0.01, '1 percent is the lowest accepted');
+  assert.equal(parseField(rate, '6.5').value, 0.065);
+  assert.equal(parseField(FIELD_BY_PATH['income.occupancy'], '0.5').value, 0.005);
+});

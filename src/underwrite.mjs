@@ -40,30 +40,32 @@ export function monthsBetween(from, to) {
   const [ya, ma, da] = from.split('-').map(Number), [yb, mb, db] = to.split('-').map(Number);
   return (yb - ya) * 12 + (mb - ma) - (db < da ? 1 : 0);
 }
-class Cannot extends Error {}
-const cannot = (what) => { throw new Cannot(what); };
-const fail = (e) => { if (!(e instanceof Cannot)) throw e; return { ok: false, reason: `cannot be worked out: ${e.message}` }; };
+class Cannot extends Error { constructor(what, short = null) { super(what); this.short = short ?? `${what[0].toUpperCase()}${what.slice(1)}`; } }
+const cannot = (what, short = null) => { throw new Cannot(what, short); };
+const fail = (e) => { if (!(e instanceof Cannot)) throw e; return { ok: false, reason: `cannot be worked out: ${e.message}`, short: e.short }; };
 
 // ---- The assumptions --------------------------------------------------------------------------------------------------------------
 const at = (rules, path) => { const v = path.split('.').reduce((x, k) => (x === undefined || x === null ? undefined : x[k]), rules); return typeof v === 'number' ? { ref: path, value: v } : null; };
-// key: [label, unit, where the rule file keeps it]. unit: percent, dollars, dollarsPerSize, months, years, ratio.
+// key: [label, unit, where the rule file keeps it, how a person may type it]. unit: percent, dollars, dollarsPerSize, months, years, ratio.
+// The fourth item is { minPct } (a percentage below it, as a decimal, is refused as a probable decimal typed by mistake: 0.15 for 15 percent) or
+// { positive } (a value that must be above zero). Cost and spread percentages, where under 1 percent is real, carry neither.
 export const ASSUMPTIONS = Object.freeze({
-  capRate: ['Cap rate', 'percent', (r, c) => at(r, `capRates.${c.type}.base`)],
+  capRate: ['Cap rate', 'percent', (r, c) => at(r, `capRates.${c.type}.base`), { minPct: 0.01 }],
   capSpread: ['Cap rate spread (low and high values)', 'percent', (r, c) => at(r, `capRates.${c.type}.spread`)],
-  perUnitLow: ['Value per key, unit or square foot: low', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.low`)],
-  perUnitBase: ['Value per key, unit or square foot: base', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.base`)],
-  perUnitHigh: ['Value per key, unit or square foot: high', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.high`)],
+  perUnitLow: ['Value per key, unit or square foot: low', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.low`), { positive: true }],
+  perUnitBase: ['Value per key, unit or square foot: base', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.base`), { positive: true }],
+  perUnitHigh: ['Value per key, unit or square foot: high', 'dollarsPerSize', (r, c) => at(r, `perUnit.${c.type}.high`), { positive: true }],
   reservePerSize: ['Yearly reserve per key, unit or square foot', 'dollarsPerSize', (r, c) => at(r, `reserves.${c.type}`)],
-  crossCheckBand: ['Cross-check value: band either side', 'percent', (r) => at(r, 'crossCheck.band')],
+  crossCheckBand: ['Cross-check value: band either side', 'percent', (r) => at(r, 'crossCheck.band'), { minPct: 0.01 }],
   crossCheckMaxAgeYears: ['Cross-check value: oldest accepted, in years', 'years', (r) => at(r, 'crossCheck.maxAgeYears')],
-  disagreeWarn: ['Warn when income and per-unit values differ by more than', 'percent', (r) => at(r, 'disagreement.warnAbove')],
+  disagreeWarn: ['Warn when income and per-unit values differ by more than', 'percent', (r) => at(r, 'disagreement.warnAbove'), { minPct: 0.01 }],
   currentAmortYears: ['Amortisation of the loan today, in years', 'years', (r) => at(r, 'currentLoan.amortYears')],
-  refiRate: ['Refinancing: market interest rate', 'percent', (r) => at(r, 'refinance.rate')],
+  refiRate: ['Refinancing: market interest rate', 'percent', (r) => at(r, 'refinance.rate'), { minPct: 0.01 }],
   refiAmortYears: ['Refinancing: amortisation, in years', 'years', (r) => at(r, 'refinance.amortYears')],
   refiMinDscr: ['Refinancing: lowest debt service coverage', 'ratio', (r, c) => at(r, `refinance.minDscr.${c.type}`)],
-  refiMaxLtv: ['Refinancing: highest loan-to-value', 'percent', (r) => at(r, 'refinance.maxLtv')],
-  targetReturn: ['Target annual return (unlevered)', 'percent', (r) => at(r, 'targetReturn.annual')],
-  dpoPayoffPct: ['Discounted payoff: payoff as a share of base value', 'percent', (r) => at(r, 'exits.dpo.payoffPctOfBase')],
+  refiMaxLtv: ['Refinancing: highest loan-to-value', 'percent', (r) => at(r, 'refinance.maxLtv'), { minPct: 0.01 }],
+  targetReturn: ['Target annual return (unlevered)', 'percent', (r) => at(r, 'targetReturn.annual'), { minPct: 0.01 }],
+  dpoPayoffPct: ['Discounted payoff: payoff as a share of base value', 'percent', (r) => at(r, 'exits.dpo.payoffPctOfBase'), { minPct: 0.01 }],
   dpoMonths: ['Discounted payoff: months until paid', 'months', (r) => at(r, 'exits.dpo.months')],
   dpoFixedCost: ['Discounted payoff: legal and admin cost at the start', 'dollars', (r) => at(r, 'exits.dpo.fixedCost')],
   dpoCostPct: ['Discounted payoff: cost as a share of the payoff', 'percent', (r) => at(r, 'exits.dpo.costPct')],
@@ -71,7 +73,7 @@ export const ASSUMPTIONS = Object.freeze({
   modRate: ['Modify and hold: modified interest rate', 'percent', (r) => at(r, 'exits.modify.rate')],
   modFixedCost: ['Modify and hold: legal cost at the start', 'dollars', (r) => at(r, 'exits.modify.fixedCost')],
   modServicingPct: ['Modify and hold: servicing cost a year, share of balance', 'percent', (r) => at(r, 'exits.modify.servicingPctPerYear')],
-  fcSalePct: ['Foreclose and sell: sale price as a share of base value', 'percent', (r) => at(r, 'exits.foreclose.salePctOfBase')],
+  fcSalePct: ['Foreclose and sell: sale price as a share of base value', 'percent', (r) => at(r, 'exits.foreclose.salePctOfBase'), { minPct: 0.01 }],
   fcMarketingMonths: ['Foreclose and sell: months to sell after taking title', 'months', (r) => at(r, 'exits.foreclose.marketingMonths')],
   fcCarryPct: ['Foreclose and sell: holding cost a year, share of base value', 'percent', (r) => at(r, 'exits.foreclose.carryPctPerYear')],
   fcSellPct: ['Foreclose and sell: selling cost, share of the price', 'percent', (r) => at(r, 'exits.foreclose.sellPct')],
@@ -79,6 +81,21 @@ export const ASSUMPTIONS = Object.freeze({
   fcStateLegal: ['Foreclose and sell: legal cost at the start (the state\'s)', 'dollars', (r, c) => (c.state ? at(r, `states.${c.state}.legalCost`) : null)],
 });
 
+// Every value the rule file holds that a principal can confirm: a number, or a list of numbers, by its path (such as "capRates.hospitality.base",
+// "states.CO.legalCost", "grid.capSteps", "comps.minCount"). Notes (keys starting with an underscore) and `confirmed` itself are not values.
+export function ruleValuePaths(rules) {
+  const out = new Set();
+  const walk = (o, prefix) => {
+    for (const [k, v] of Object.entries(o ?? {})) {
+      if (k.startsWith('_') || (!prefix && k === 'confirmed')) continue;
+      const path = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === 'number' || (Array.isArray(v) && v.length && v.every((x) => typeof x === 'number'))) out.add(path);
+      else if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, path);
+    }
+  };
+  walk(rules, '');
+  return out;
+}
 export function validateUnderwriting(rules) {
   const bad = (m) => { throw new Error(`underwriting.json is not valid: ${m}`); };
   if (!Array.isArray(rules.confirmed)) bad('"confirmed" must be a list.');
@@ -86,14 +103,26 @@ export function validateUnderwriting(rules) {
     for (const key of Object.keys(ASSUMPTIONS)) {
       if (['fcStateMonths', 'fcStateLegal'].includes(key)) continue;
       const a = ASSUMPTIONS[key][2](rules, { type, state: null });
-      if (!a || !Number.isFinite(a.value) || a.value < 0) bad(`${key} has no usable number for ${type}.`);
+      const positive = !!ASSUMPTIONS[key][3]?.positive;
+      if (!a || !Number.isFinite(a.value) || (positive ? !(a.value > 0) : a.value < 0)) bad(`${key} has no usable number for ${type}.`);
     }
   }
   for (const [state, s] of Object.entries(rules.states ?? {})) { if (state.startsWith('_')) continue; if (!Number.isInteger(s.foreclosureMonths) || s.foreclosureMonths < 0 || !(s.legalCost >= 0)) bad(`the state ${state} needs whole foreclosure months and a legal cost.`); }
   if (!Array.isArray(rules.grid?.capSteps) || !Array.isArray(rules.grid?.monthSteps)) bad('the grid needs capSteps and monthSteps.');
-  for (const c of rules.confirmed) { const hit = Object.keys(TYPES).some((type) => Object.values(ASSUMPTIONS).some((a) => a[2](rules, { type, state: Object.keys(rules.states ?? {}).find((s) => !s.startsWith('_')) })?.ref === c)); if (!hit) bad(`"${c}" in "confirmed" is not an assumption.`); }
+  const known = ruleValuePaths(rules);
+  for (const c of rules.confirmed) if (!known.has(c)) bad(`"${c}" in "confirmed" is not a value in the rule file. Write the path as it is in the file, such as "capRates.hospitality.base" or "states.CO.legalCost".`);
   return rules;
 }
+
+// The rule-file values that are not assumptions a principal can override but still shape the numbers on the page: the sensitivity grid's steps.
+export const FIXED_RULES = Object.freeze({
+  'grid.capSteps': 'Sensitivity grid: cap rate steps',
+  'grid.monthSteps': 'Sensitivity grid: months-to-exit steps',
+});
+// The comparables' filter values. They change only the comparables panel, never a number in a run, so they do not make a run provisional; the
+// panel carries its own "placeholder filter" mark until all of them are confirmed.
+export const COMPS_RULES = Object.freeze(['comps.capBand', 'comps.maxValuationAgeYears', 'comps.minCount']);
+export const compsConfirmed = (rules) => COMPS_RULES.every((p) => rules.confirmed.includes(p));
 
 // Every assumption for one deal, as the page's override table shows it: the rule file's value (null where the rules have none for this deal's
 // type or state), whether a principal has confirmed it, and the deal's own override if any.
@@ -115,12 +144,14 @@ export function underwrite({ deal, rules, now }) {
   const ctx = { type, state };
   const used = new Map();     // assumption key -> record
   const inputs = new Map();   // input path -> record
+  const fixed = new Map();    // rule-file values that are not assumptions to override but shape the numbers shown (the grid's steps)
   const warnings = [];
   const notes = [];
 
   const input = (path) => {
     const s = getPath(deal, path);
     if (s === undefined || s === null) return null;
+    if (typeof s.value === 'number' && !Number.isFinite(s.value)) return null;   // a number that is not a number is missing, not a value
     inputs.set(path, { path, label: fieldLabel(path), value: s.value, source: s.source, asOf: s.asOf, rowId: s.rowId ?? null });
     return s;
   };
@@ -163,14 +194,15 @@ export function underwrite({ deal, rules, now }) {
   };
   const incomeV = section(() => {
     const c = ncf();
-    if (!(c.ncf > 0)) cannot('net operating income after reserves is zero or negative, so a cap rate gives no value');
+    if (!(c.ncf > 0)) cannot('net operating income after reserves is zero or negative, so a cap rate gives no value', 'Income after reserves is zero or below');
     const cap = A('capRate'), spread = A('capSpread');
-    if (!(cap - spread > 0)) cannot('the cap rate is not above its spread');
+    if (!(cap - spread > 0)) cannot('the cap rate is not above its spread', 'The cap rate is not above its spread');
     return { netCashFlow: cents(c.ncf), reserves: cents(c.reserves), capRate: cap, capSpread: spread, low: cents(c.ncf / (cap + spread)), base: cents(c.ncf / cap), high: cents(c.ncf / (cap - spread)), _raw: { low: c.ncf / (cap + spread), base: c.ncf / cap, high: c.ncf / (cap - spread) } };
   });
   const perUnitV = section(() => {
     const size = need('property.size', `the size (${sizeUnit})`);
     const raw = { low: size * A('perUnitLow'), base: size * A('perUnitBase'), high: size * A('perUnitHigh') };
+    if (!(raw.low > 0 && raw.base > 0 && raw.high > 0)) cannot('a per-unit value is zero');
     return { size, sizeUnit, low: cents(raw.low), base: cents(raw.base), high: cents(raw.high), _raw: raw };
   });
   const crossV = section(() => {
@@ -187,11 +219,13 @@ export function underwrite({ deal, rules, now }) {
   const baseValue = chosen
     ? { ok: true, method: chosen.method, low: chosen.v.low, base: chosen.v.base, high: chosen.v.high, _raw: chosen.v._raw }
     : { ok: false, reason: `cannot be worked out: ${incomeV.reason.replace('cannot be worked out: ', '')}; and for the per-unit value, ${perUnitV.reason.replace('cannot be worked out: ', '')}` };
-  if (incomeV.ok && perUnitV.ok) {
+  // The fall-back is loud: a principal must not take a per-unit figure for an income value.
+  if (!incomeV.ok && perUnitV.ok) warnings.push(`${incomeV.short}, so the value is the per-unit figure, not an income value.`);
+  if (incomeV.ok && perUnitV.ok && perUnitV._raw.base > 0) {
     const d = Math.abs(incomeV._raw.base - perUnitV._raw.base) / perUnitV._raw.base;
     if (d > A('disagreeWarn')) warnings.push(`The income value and the per-unit value differ by ${(d * 100).toFixed(1)} percent, more than the ${(A('disagreeWarn') * 100).toFixed(0)} percent the rules allow before a warning.`);
   }
-  if (baseValue.ok && crossV.ok) {
+  if (baseValue.ok && crossV.ok && crossV._raw.base > 0) {
     const d = Math.abs(baseValue._raw.base - crossV._raw.base) / crossV._raw.base;
     if (d > A('disagreeWarn')) warnings.push(`The base value (${baseValue.method}) and the cross-check value differ by ${(d * 100).toFixed(1)} percent.`);
   }
@@ -218,13 +252,15 @@ export function underwrite({ deal, rules, now }) {
     return { netCashFlow: cents(c.ncf), debtService: cents(ds), interestOnly: io, dscr: r6(c.ncf / ds), rate };
   });
   const refi = section(() => {
-    const b = balanceOf();
+    const { balance: b, claim, claimIsOwed } = owedInfo();   // a refinance has to clear the whole claim: the total owed figure when the deal has one
     const c = ncf();
     if (!baseValue.ok) cannot(`there is no base value (${baseValue.reason.replace('cannot be worked out: ', '')})`);
     const K = annualConstant(A('refiRate'), A('refiAmortYears')), minD = A('refiMinDscr'), maxLtv = A('refiMaxLtv');
     const byDscr = c.ncf > 0 ? c.ncf / (minD * K) : 0, byLtv = maxLtv * BV;
     const max = Math.min(byDscr, byLtv);
-    return { maxNewLoan: cents(max), limitedBy: byDscr <= byLtv ? 'coverage' : 'loan-to-value', byCoverage: cents(byDscr), byLoanToValue: cents(byLtv), unpaidBalance: cents(b), shortfall: cents(Math.max(0, b - max)), passes: b <= max, coverageOnBalanceAtMarketRate: r6(c.ncf / (b * K)), _max: max };
+    return { maxNewLoan: cents(max), limitedBy: byDscr <= byLtv ? 'coverage' : 'loan-to-value', byCoverage: cents(byDscr), byLoanToValue: cents(byLtv),
+      testedAgainst: claimIsOwed ? 'the total owed figure' : 'the unpaid balance', testedAmount: cents(claim), unpaidBalance: cents(b),
+      shortfall: cents(Math.max(0, claim - max)), passes: claim <= max, coverageAtMarketRate: r6(c.ncf / (claim * K)), _max: max };
   });
   let maturity = null;
   { const m = input('loan.maturity'); if (m) { const months = monthsBetween(now, m.value); maturity = { date: m.value, monthsToMaturity: months }; if (months < 0) warnings.push(`The loan matured ${-months} months before this run.`); } }
@@ -236,7 +272,7 @@ export function underwrite({ deal, rules, now }) {
     const net = flows.reduce((s, f) => s + f.amount, 0);
     const bid = presentValue(R, flows);
     const rows = flows.filter((f) => f.amount !== 0).map((f) => ({ month: f.month, amount: cents(f.amount), what: f.what }));
-    return { name, netProceeds: cents(net), highestBid: cents(bid), highestBidPctOfBalance: r6(bid / balance), highestBidPctOfBaseValue: r6(bid / BV), noBidMeetsTarget: bid <= 0, months: Math.max(...flows.map((f) => f.month)), flows: rows, ...extra };
+    return { name, netProceeds: cents(net), highestBid: cents(bid), highestBidPctOfBalance: bid > 0 ? r6(bid / balance) : null, highestBidPctOfBaseValue: bid > 0 ? r6(bid / BV) : null, noBidMeetsTarget: !(bid > 0), months: Math.max(...flows.map((f) => f.month)), flows: rows, ...extra };
   };
   const needBase = () => { if (!baseValue.ok) cannot(`there is no base value (${baseValue.reason.replace('cannot be worked out: ', '')})`); };
   const dpo = section(() => {
@@ -295,6 +331,7 @@ export function underwrite({ deal, rules, now }) {
       const f = fcBid(c.ncf / cap, m, claim, foreclose._p);
       return { bid: cents(presentValue(R, f.flows)), capped: f.capped };
     }));
+    for (const [ref, label] of Object.entries(FIXED_RULES)) fixed.set(ref, { ref, label, confirmed: rules.confirmed.includes(ref) });
     return { what: 'Highest bid for foreclosing and selling', capRates: caps, months, cells };
   });
 
@@ -302,11 +339,12 @@ export function underwrite({ deal, rules, now }) {
 
   function finish(early) {
     const assumptions = [...used.values()];
-    const provisionalBecause = assumptions.filter((a) => a.provisional).map((a) => a.key);
+    const fixedRules = [...fixed.values()];
+    const provisionalBecause = [...assumptions.filter((a) => a.provisional).map((a) => a.key), ...fixedRules.filter((f) => !f.confirmed).map((f) => f.ref)];
     const base = {
       ranOn: now, deal: { id: deal.id, type, state, metro: deal.property?.metro ?? null },
       notes: ['Unlevered: returns are before any borrowing.', 'Highest bid that still meets the target return under these assumptions. This is arithmetic on stated assumptions, not a recommendation.'],
-      inputs: [...inputs.values()], assumptions, provisional: provisionalBecause.length > 0, provisionalBecause, warnings,
+      inputs: [...inputs.values()], assumptions, fixedRules, provisional: provisionalBecause.length > 0, provisionalBecause, warnings,
     };
     if (early) return { ...base, ...early, values: null, position: null, exits: null, grid: null };
     const claim = (() => { try { return owedInfo(); } catch { return null; } })();

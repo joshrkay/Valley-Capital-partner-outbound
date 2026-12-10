@@ -31,12 +31,13 @@ export const LIENS = Object.freeze({ first: 'First lien', second: 'Second lien',
 
 // ---- The sourced fields -----------------------------------------------------------------------------------------------------------
 // kind: money | percent | count | year | date | status | lien | cert. `min` and `max` are in the stored form (dollars, decimals, counts).
+// `minBelievable` (percent fields): a value below it is almost always a decimal typed by mistake (0.065 for 6.5 percent), so it is refused with how to type it.
 export const FIELDS = Object.freeze([
   { path: 'property.size', label: 'Size', kind: 'count', min: 1, max: 20000000, group: 'property' },
   { path: 'property.yearBuilt', label: 'Year built', kind: 'year', group: 'property' },
   { path: 'loan.balance', label: 'Unpaid balance', kind: 'money', min: 1, max: 1e11, group: 'loan' },
   { path: 'loan.owed', label: 'Total owed today (the bank\'s payoff figure: balance plus accrued and default interest, advances and fees)', short: 'Total owed today', kind: 'money', min: 1, max: 1e11, group: 'loan' },
-  { path: 'loan.rate', label: 'Interest rate', kind: 'percent', min: 0.0001, max: 0.25, group: 'loan' },
+  { path: 'loan.rate', label: 'Interest rate', kind: 'percent', min: 0.0001, minBelievable: 0.01, max: 0.25, group: 'loan' },
   { path: 'loan.maturity', label: 'Maturity date', kind: 'date', group: 'loan' },
   { path: 'loan.paymentStatus', label: 'Payment status', kind: 'status', group: 'loan' },
   { path: 'loan.lien', label: 'Lien position', kind: 'lien', group: 'loan' },
@@ -115,6 +116,7 @@ export function parseField(field, raw, { now = '2100-01-01' } = {}) {
     default: return no(`${label}: unknown kind of field.`);
   }
   if (!r.ok) return r;
+  if (field.minBelievable !== undefined && r.value < field.minBelievable) return tooLowPercent(label, raw, field.minBelievable);
   if (field.min !== undefined && r.value < field.min) return no(`${label}: ${field.kind === 'percent' ? `${(field.min * 100).toFixed(2).replace(/\.?0+$/, '')} percent` : field.min} is the lowest accepted.`);
   if (field.max !== undefined && r.value > field.max) return no(`${label}: ${field.kind === 'percent' ? `${field.max * 100} percent` : field.max} is the most accepted.`);
   return r;
@@ -139,12 +141,48 @@ export function textCheck(kind, raw) {
   return ok(t);
 }
 
+// What an input box shows for a stored value, in the form a person types it (6.5 for 6.5 percent, 9,000,000 for dollars). The page shows it, and
+// a save compares what came back with it: a field counts as changed only when its text differs from what the form showed for the stored value.
+export function typed(kind, v) {
+  if (v === undefined || v === null) return '';
+  switch (kind) {
+    case 'money': return Number(v).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 });
+    case 'percent': return String(Number((v * 100).toFixed(4)));
+    case 'count': return Number(v).toLocaleString('en-US');
+    case 'year': return String(v);
+    default: return String(v);
+  }
+}
+export function typedAssumption(unit, v) {
+  if (v === undefined || v === null) return '';
+  if (unit === 'percent') return String(Number((v * 100).toFixed(4)));
+  if (unit === 'dollars' || unit === 'dollarsPerSize') return typed('money', v);
+  return String(v);
+}
+// The sentence for a percentage below its believable lowest: it says how to type it.
+function tooLowPercent(label, raw, minPct) {
+  const n = Number(String(raw).replace(/%$/, '').trim());
+  const hint = n > 0 && n * 100 <= 100 ? ` Type ${Number((n * 100).toFixed(4))} for ${Number((n * 100).toFixed(4))} percent.` : ` Type it as people write it, such as ${Number((minPct * 100 * 6.5).toFixed(2))} for ${Number((minPct * 100 * 6.5).toFixed(2))} percent.`;
+  return no(`${label}: ${n} percent is below ${Number((minPct * 100).toFixed(4))} percent, which is almost always a decimal typed by mistake.${hint}`);
+}
+
 // ---- Assumption overrides ---------------------------------------------------------------------------------------------------------
-export function parseOverride(kindOfUnit, raw, label) {
+// `opts`: { minPct } the lowest believable percentage, as a decimal; { positive } for a value that must be above zero (a per-unit value).
+export function parseOverride(kindOfUnit, raw, label, opts = {}) {
   switch (kindOfUnit) {
-    case 'percent': { const r = parsePercent(raw, label); return r.ok && r.value > 1 ? no(`${label}: more than 100 percent.`) : r; }
-    case 'dollars': case 'dollarsPerSize': { const r = parseMoney(raw, label); return r.ok && r.value < 0 ? no(`${label}: cannot be negative.`) : r; }
-    case 'months': { const r = parseCount(raw === '0' ? '0' : raw, label); return r.ok && r.value > 600 ? no(`${label}: at most 600 months.`) : r; }
+    case 'percent': {
+      const r = parsePercent(raw, label);
+      if (r.ok && r.value > 1) return no(`${label}: more than 100 percent.`);
+      if (r.ok && opts.minPct !== undefined && r.value < opts.minPct) return tooLowPercent(label, raw, opts.minPct);
+      return r;
+    }
+    case 'dollars': case 'dollarsPerSize': {
+      const r = parseMoney(raw, label);
+      if (r.ok && r.value < 0) return no(`${label}: cannot be negative.`);
+      if (r.ok && opts.positive && !(r.value > 0)) return no(`${label}: must be more than zero.`);
+      return r;
+    }
+    case 'months': { const r = parseCount(raw, label); return r.ok && r.value > 600 ? no(`${label}: at most 600 months.`) : r; }
     case 'years': { const r = parseCount(raw, label); return r.ok && (r.value < 1 || r.value > 60) ? no(`${label}: between 1 and 60 years.`) : r; }
     case 'ratio': { const t = clean(raw); const m = /^(\d+)(?:\.(\d{1,3}))?$/.exec(t); return m && Number(t) > 0 && Number(t) <= 20 ? ok(Number(t)) : no(`${label}: a number such as 1.25 (more than 0, at most 20).`); }
     default: return no(`${label}: unknown unit.`);
@@ -196,6 +234,20 @@ export function validateDeal(d, { catalogue = null } = {}) {
     }
   }
   if (p.type && p.size && !Number.isInteger(p.size.value)) bad('the size is not a whole number.');
+  if (d.startedFrom !== null && d.startedFrom !== undefined) {
+    closed(d.startedFrom, ['kind', 'rowId'], 'startedFrom');
+    if (!['county', 'cmbs', 'sba504'].includes(d.startedFrom.kind)) bad('startedFrom has an unknown kind of row.');
+    if (!ROW_ID_RE.test(d.startedFrom.rowId ?? '')) bad('startedFrom has a row id that is not valid.');
+  }
+  if (d.latest !== null && d.latest !== undefined) {
+    const l = d.latest;
+    closed(l, ['n', 'ranOn', 'at', 'provisional', 'bidLow', 'bidHigh'], 'latest');
+    if (!Number.isInteger(l.n) || l.n < 1) bad('latest has no run number.');
+    if (!validYmd(l.ranOn)) bad('latest has no valid run date.');
+    if (l.at !== undefined && (typeof l.at !== 'string' || Number.isNaN(Date.parse(l.at)))) bad('latest has no valid save time.');
+    if (typeof l.provisional !== 'boolean') bad('latest does not say whether the run was provisional.');
+    for (const k of ['bidLow', 'bidHigh']) if (l[k] !== null && !(typeof l[k] === 'number' && Number.isFinite(l[k]) && l[k] > 0)) bad(`latest ${k} is not a bid above zero or empty.`);
+  }
   if (d.loan?.interestOnly !== undefined && typeof d.loan.interestOnly !== 'boolean') bad('"interest only" is not yes or no.');
   for (const [k, o] of Object.entries(d.overrides ?? {})) {
     if (catalogue && !Object.hasOwn(catalogue, k)) bad(`"${k}" is not an assumption.`);

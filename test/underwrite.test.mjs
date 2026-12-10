@@ -3,7 +3,8 @@
 // the calculator, and against figures worked once by hand in a spreadsheet's closed form. Nothing here pastes the function's own output.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { underwrite, loadUnderwriting, validateUnderwriting, cents, r6, monthlyPayment, annualConstant, presentValue, discountFactor, monthsBetween, ASSUMPTIONS } from '../src/underwrite.mjs';
+import { underwrite, loadUnderwriting, validateUnderwriting, ruleValuePaths, compsConfirmed, FIXED_RULES, cents, r6, monthlyPayment, annualConstant, presentValue, discountFactor, monthsBetween, ASSUMPTIONS } from '../src/underwrite.mjs';
+import { parseOverride } from '../src/dealfields.mjs';
 import { S, OV, TODAY, hotel, apartments, retail, LEAKS } from './deal-kit.mjs';
 
 const rules = loadUnderwriting();
@@ -40,7 +41,7 @@ function loopForeclose({ base, claim, legal, months, R = 0.15 }) {
 
 const CASES = [
   // [name, deal, ncf, cap, legal, months to exit, claim, amortYears, minDscr, pinned: debt service, coverage, max new loan, limited by, bid]
-  ['hotel', hotel, 1000000, 0.095, 40000, 12, 9600000, 25, 1.45, { low: 9523809.52, base: 10526315.79, high: 11764705.88, ds: 729223.73, dscr: 1.371, maxLoan: 6842105.26, by: 'loan-to-value', gap: 2157894.74, bid: 7624298.47, capped: false }],
+  ['hotel', hotel, 1000000, 0.095, 40000, 12, 9600000, 25, 1.45, { low: 9523809.52, base: 10526315.79, high: 11764705.88, ds: 729223.73, dscr: 1.371, maxLoan: 6842105.26, by: 'loan-to-value', gap: 2757894.74, bid: 7624298.47, capped: false }],
   ['apartments', apartments, 850000, 0.06, 60000, 12, 12000000, 30, 1.25, { low: 13076923.08, base: 14166666.67, high: 15454545.45, ds: 729626.85, dscr: 1.165, maxLoan: 8517428.85, by: 'coverage', gap: 3482571.15, bid: 10046172.71, capped: true }],
   ['retail', retail, 550000, 0.075, 50000, 14, 6000000, 30, 1.35, { low: 6666666.67, base: 7333333.33, high: 8148148.15, ds: 431676.38, dscr: 1.274, maxLoan: 4766666.67, by: 'loan-to-value', gap: 1233333.33, bid: 4851049.43, capped: true }],
 ];
@@ -72,6 +73,7 @@ for (const [name, make, ncf, cap, legal, months, claim, amort, minDscr, pin] of 
     assert.equal(r.position.refinance.maxNewLoan, pin.maxLoan);
     assert.equal(r.position.refinance.limitedBy, pin.by);
     assert.equal(r.position.refinance.shortfall, pin.gap);
+    close(r.position.refinance.shortfall, claim - Math.min(byDscr, byLtv), 0.02);   // the whole claim must be cleared: the total owed for the hotel, the balance for the others
     assert.equal(r.position.refinance.passes, false);
     // The foreclose bid: the cash flows laid out month by month.
     const fc = r.exits.foreclose;
@@ -181,13 +183,16 @@ test('an override is the principal\'s own value and is recorded beside the rule 
   assert.deepEqual([amort.value, amort.ruleValue, amort.override.by, amort.provisional], [25, 30, 'Pat Example', false]);
   // Confirming every rule value the run uses (a copy of the rules) makes the run final; overriding all of them does too.
   const refs = r.assumptions.filter((a) => !a.override).map((a) => a.ruleRef);
-  const confirmedRules = { ...rules, confirmed: refs };
+  // Every assumption confirmed is still provisional while the grid's steps, which shape the grid's numbers, are not.
+  const partly = validateUnderwriting({ ...rules, confirmed: refs });
+  assert.deepEqual(run(d, partly).provisionalBecause.sort(), ['grid.capSteps', 'grid.monthSteps']);
+  const confirmedRules = validateUnderwriting({ ...rules, confirmed: [...refs, ...r.fixedRules.map((f) => f.ref)] });   // a copy of the rules goes through the same check as the file
   const r2 = run(d, confirmedRules);
   assert.equal(r2.provisional, false);
   assert.deepEqual(r2.provisionalBecause, []);
   const o = hotel();
   for (const a of r.assumptions) o.overrides[a.key] = OV(a.value);
-  assert.equal(run(o).provisional, false);
+  assert.deepEqual(run(o).provisionalBecause, ['grid.capSteps', 'grid.monthSteps'], 'every assumption overridden: only the grid\'s own steps are left awaiting confirmation');
   assert.equal(run(o).exits.foreclose.highestBid, r.exits.foreclose.highestBid, 'overriding with the same values changes nothing');
   // An override changes the result.
   const c = hotel(); c.overrides.capRate = OV(0.1);
@@ -301,8 +306,156 @@ test('the rule file: every number present for each type, every state complete, c
   assert.deepEqual(rules.confirmed, []);
   assert.doesNotThrow(() => validateUnderwriting(rules));
   assert.throws(() => validateUnderwriting({ ...rules, capRates: { ...rules.capRates, retail: { base: 'x', spread: 0.01 } } }), /capRate has no usable number for retail/);
-  assert.throws(() => validateUnderwriting({ ...rules, confirmed: ['nonsense.path'] }), /not an assumption/);
+  assert.throws(() => validateUnderwriting({ ...rules, confirmed: ['nonsense.path'] }), /"nonsense.path" in "confirmed" is not a value in the rule file\. Write the path as it is in the file, such as "capRates\.hospitality\.base"/);
   assert.throws(() => validateUnderwriting({ ...rules, states: { TX: { foreclosureMonths: 2.5, legalCost: 1 } } }), /whole foreclosure months/);
   const text = JSON.stringify(rules);
   assert.ok((text.match(/\[CONFIRM\]/g) ?? []).length >= 8, 'every section says it awaits a principal\'s confirmation');
+});
+
+// ---- Confirming values ---------------------------------------------------------------------------------------------------------------
+test('confirming a value: any state\'s path, a comps path and a grid path are accepted; a path that is not in the file is refused in plain words', () => {
+  for (const path of ['states.TX.legalCost', 'states.CO.foreclosureMonths', 'states.CA.legalCost', 'states.AZ.foreclosureMonths', 'states.NV.legalCost',
+    'comps.minCount', 'comps.capBand', 'comps.maxValuationAgeYears', 'grid.capSteps', 'grid.monthSteps', 'refinance.minDscr.retail', 'exits.foreclose.sellPct', 'targetReturn.annual']) {
+    assert.doesNotThrow(() => validateUnderwriting({ ...rules, confirmed: [path] }), path);
+  }
+  for (const path of ['states.CO', 'states.XX.legalCost', 'capRates.hospitality', 'capRates._note', 'confirmed', 'comps.nothing', 'grid', 'perUnit.hospitality.middle', '']) {
+    assert.throws(() => validateUnderwriting({ ...rules, confirmed: [path] }), /is not a value in the rule file\. Write the path as it is in the file/, JSON.stringify(path));
+  }
+  assert.ok(ruleValuePaths(rules).has('states.NV.foreclosureMonths'));
+  assert.ok([...ruleValuePaths(rules)].every((p) => !p.includes('_note') && !p.startsWith('confirmed')));
+  // The file as loaded can carry a Colorado path: loading does not throw.
+  assert.doesNotThrow(() => validateUnderwriting(JSON.parse(JSON.stringify({ ...rules, confirmed: ['states.CO.legalCost'] }))));
+});
+
+test('a Colorado deal with every value it uses confirmed is not provisional; one value left unconfirmed makes it provisional, naming it', () => {
+  const d = apartments();
+  const first = run(d);
+  const refs = first.assumptions.filter((a) => !a.override).map((a) => a.ruleRef);
+  assert.ok(refs.includes('states.CO.foreclosureMonths') && refs.includes('states.CO.legalCost'));
+  const all = [...refs, ...Object.keys(FIXED_RULES)];
+  const confirmed = validateUnderwriting({ ...rules, confirmed: all });
+  const r = run(d, confirmed);
+  assert.equal(r.provisional, false);
+  assert.deepEqual(r.provisionalBecause, []);
+  const missing = validateUnderwriting({ ...rules, confirmed: all.filter((x) => x !== 'states.CO.legalCost') });
+  const r2 = run(d, missing);
+  assert.equal(r2.provisional, true);
+  assert.deepEqual(r2.provisionalBecause, ['fcStateLegal']);
+  // Confirming Texas values does not confirm Colorado's.
+  const tx = validateUnderwriting({ ...rules, confirmed: [...all.filter((x) => !x.startsWith('states.CO')), 'states.TX.legalCost'] });
+  assert.deepEqual(run(d, tx).provisionalBecause.sort(), ['fcStateLegal', 'fcStateMonths']);
+});
+
+test('the grid\'s steps shape the grid\'s numbers, so they count: a run with a grid is provisional until they are confirmed; a run with no grid does not depend on them', () => {
+  const r = run(hotel());
+  assert.deepEqual(r.fixedRules.map((f) => [f.ref, f.confirmed]), [['grid.capSteps', false], ['grid.monthSteps', false]]);
+  assert.ok(r.provisionalBecause.includes('grid.capSteps'));
+  const noGrid = hotel(); delete noGrid.income.noi;
+  const r2 = run(noGrid);
+  assert.equal(r2.grid.ok, false);
+  assert.deepEqual(r2.fixedRules, []);
+  assert.ok(!r2.provisionalBecause.includes('grid.capSteps'));
+});
+
+test('the comparables\' filter values change only the comparables panel: they never make a run provisional, and the panel is marked until all are confirmed', () => {
+  const refs = run(hotel()).assumptions.filter((a) => !a.override).map((a) => a.ruleRef);
+  const withComps = validateUnderwriting({ ...rules, confirmed: [...refs, ...Object.keys(FIXED_RULES)] });
+  assert.equal(run(hotel(), withComps).provisional, false, 'the comps values are not among what a run uses');
+  assert.equal(compsConfirmed(rules), false);
+  assert.equal(compsConfirmed({ ...rules, confirmed: ['comps.capBand', 'comps.maxValuationAgeYears'] }), false);
+  assert.equal(compsConfirmed({ ...rules, confirmed: ['comps.capBand', 'comps.maxValuationAgeYears', 'comps.minCount'] }), true);
+});
+
+// ---- The fall-back, the refinancing figure, and the places a number could go wrong ------------------------------------------------------------
+test('when income after reserves is zero or below, the base value is the per-unit figure and the run says so loudly', () => {
+  const d = hotel(); d.income.noi = S(100000);
+  const r = run(d);
+  assert.equal(r.values.baseValue.method, 'per-unit');
+  assert.ok(r.warnings.includes('Income after reserves is zero or below, so the value is the per-unit figure, not an income value.'));
+  const c = hotel(); c.overrides.capSpread = OV(0.095);
+  assert.ok(run(c).warnings.includes('The cap rate is not above its spread, so the value is the per-unit figure, not an income value.'));
+  const m = hotel(); delete m.income.noi;
+  assert.ok(run(m).warnings.includes('Net operating income is missing, so the value is the per-unit figure, not an income value.'));
+  assert.deepEqual(run(hotel()).warnings.filter((w) => /per-unit figure/.test(w)), [], 'no warning when income works');
+});
+
+test('the refinancing test is against the total owed when there is one, else the unpaid balance, and the run says which', () => {
+  const h = run(hotel());   // owed $9,600,000, balance $9,000,000, new loan $6,842,105.26
+  assert.deepEqual([h.position.refinance.testedAgainst, h.position.refinance.testedAmount, h.position.refinance.shortfall, h.position.refinance.unpaidBalance], ['the total owed figure', 9600000, 2757894.74, 9000000]);
+  const K = 12 * loopPayment(1, 0.07, 25);
+  close(h.position.refinance.coverageAtMarketRate, 1000000 / (9600000 * K), 1e-6);
+  const noOwed = hotel(); delete noOwed.loan.owed;
+  const n = run(noOwed);
+  assert.deepEqual([n.position.refinance.testedAgainst, n.position.refinance.testedAmount, n.position.refinance.shortfall], ['the unpaid balance', 9000000, 2157894.74]);
+  // A loan that clears the balance but not what is owed fails the test.
+  const edge = hotel(); edge.loan.balance = S(6800000); edge.loan.owed = S(6900000);
+  assert.equal(run(edge).position.refinance.passes, false);
+  edge.loan.owed = S(6800000);
+  assert.equal(run(edge).position.refinance.passes, true);
+});
+
+test('a decimal typed into a percentage is refused with how to type it; a cost percentage under 1 is real and is accepted', () => {
+  for (const [key, typed] of [['targetReturn', '0.15'], ['capRate', '0.095'], ['refiMaxLtv', '0.65'], ['dpoPayoffPct', '0.85'], ['fcSalePct', '0.9'], ['refiRate', '0.07'], ['crossCheckBand', '0.1'], ['disagreeWarn', '0.2']]) {
+    const [label, unit, , opts] = ASSUMPTIONS[key];
+    const r = parseOverride(unit, typed, label, opts);
+    assert.equal(r.ok, false, key);
+    assert.match(r.reason, /almost always a decimal typed by mistake\. Type \d+(\.\d+)? for \d+(\.\d+)? percent\.$/, key);
+  }
+  assert.match(parseOverride('percent', '0.15', 'Target annual return', ASSUMPTIONS.targetReturn[3]).reason, /^Target annual return: 0\.15 percent is below 1 percent, which is almost always a decimal typed by mistake\. Type 15 for 15 percent\.$/);
+  assert.deepEqual(parseOverride('percent', '15', 'x', ASSUMPTIONS.targetReturn[3]), { ok: true, value: 0.15 });
+  assert.equal(parseOverride('percent', '1', 'x', ASSUMPTIONS.targetReturn[3]).ok, true, '1 percent is the lowest accepted');
+  // Left alone, because under 1 percent is real there: costs, spreads, a modified rate.
+  for (const key of ['dpoCostPct', 'modServicingPct', 'fcCarryPct', 'fcSellPct', 'capSpread', 'modRate']) {
+    const [label, unit, , opts] = ASSUMPTIONS[key];
+    assert.equal(opts, undefined, key);
+    assert.deepEqual(parseOverride(unit, '0.5', label, opts), { ok: true, value: 0.005 }, key);
+  }
+});
+
+test('no override, at its lowest allowed value, gives a number that is not finite, in the result or in any sentence', () => {
+  const lowest = (key) => {
+    const [label, unit, , opts] = ASSUMPTIONS[key];
+    for (const t of ['0', '0.001', '0.01', '0.1', '1', '2']) { const r = parseOverride(unit, t, label, opts); if (r.ok) return r.value; }
+    throw new Error(`no lowest value for ${key}`);
+  };
+  const bad = (x, path = '') => {
+    if (typeof x === 'number') assert.ok(Number.isFinite(x), `${path} is ${x}`);
+    else if (typeof x === 'string') assert.ok(!/NaN|Infinity|undefined|null/.test(x), `${path}: "${x}"`);
+    else if (Array.isArray(x)) x.forEach((v, i) => bad(v, `${path}[${i}]`));
+    else if (x && typeof x === 'object') for (const [k, v] of Object.entries(x)) bad(v, `${path}.${k}`);
+  };
+  for (const make of [hotel, apartments, retail]) {
+    for (const key of Object.keys(ASSUMPTIONS)) {
+      const d = make(); d.overrides[key] = OV(lowest(key));
+      bad(run(d), `${make.name}.${key}`);
+    }
+    const all = make(); for (const key of Object.keys(ASSUMPTIONS)) all.overrides[key] = OV(lowest(key));
+    bad(run(all), `${make.name}.all`);
+  }
+  // A per-unit value of zero is refused as an override and in the rule file, and the comparison is skipped when a denominator is not above zero.
+  for (const key of ['perUnitLow', 'perUnitBase', 'perUnitHigh']) assert.equal(parseOverride('dollarsPerSize', '0', 'v', ASSUMPTIONS[key][3]).ok, false);
+  assert.throws(() => validateUnderwriting({ ...rules, perUnit: { ...rules.perUnit, retail: { low: 120, base: 0, high: 180 } } }), /perUnitBase has no usable number for retail/);
+  const zero = hotel(); zero.overrides.perUnitBase = OV(0);   // however it got there
+  const r = run(zero);
+  bad(r);
+  assert.equal(r.values.perUnit.ok, false);
+  assert.match(r.values.perUnit.reason, /a per-unit value is zero/);
+  assert.equal(r.values.baseValue.method, 'income');
+});
+
+test('a bid at or below zero is not a bid: no share of the balance, and the exit says so', () => {
+  const d = hotel(); d.overrides.fcStateLegal = OV(8500000);
+  const e = run(d).exits.foreclose;
+  assert.equal(e.noBidMeetsTarget, true);
+  assert.ok(e.highestBid < 0 && e.netProceeds > 0, 'the net proceeds are positive, the discounted worth is not');
+  assert.equal(e.highestBidPctOfBalance, null);
+  assert.equal(e.highestBidPctOfBaseValue, null);
+});
+
+test('an input that is not a number is missing, not a value: nothing in the result is NaN', () => {
+  const d = hotel(); d.income.noi = S(NaN);
+  const r = run(d);
+  assert.match(r.values.income.reason, /net operating income is missing/);
+  assert.ok(!r.inputs.some((i) => !Number.isFinite(i.value)));
+  assert.ok(!JSON.stringify(r).includes('NaN'));
 });
