@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeDir } from './kit.mjs';
+import { readRecordedQualification } from '../src/opportunities-recorded-qualification.mjs';
+test('no inferred bank or REO qualification from missing authorized recorder evidence',()=>{
+  assert.deepEqual(readRecordedQualification({dir:makeDir()}),[]);
+});
+import { mkdtempSync,rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readJson,writeJson,readJsonl } from '../src/store.mjs';
+import { loadRules } from '../src/rules.mjs';
+import { loadCollateralRubric } from '../src/opportunities-collateral.mjs';
+import { loadReoRubric,reviewRecordedOpportunity } from '../src/opportunities-recorded-qualification.mjs';
+import { reviewLoanIdentity } from '../src/origination-identity.mjs';
+import { setupIdentity,identityConfig,identityGroups,evidenceFor,identityToday } from './origination-identity-kit.mjs';
+import { RECORDED_DEBT_REL } from '../src/origination-recorded-debt.mjs';
+import { newDealId } from '../src/deals.mjs';
+const now=new Date(identityToday+'T12:00:00Z'), loanRef='recorder:04013:ROOT-1', bankKey='fdic:9001';
+const rules={...loadRules(),config:identityConfig}, base=loadCollateralRubric();
+const rubric={...base,approval:{version:base.version,by:'Synthetic Principal',on:identityToday}};
+const reo=loadReoRubric(), reoRubric={...reo,approval:{version:reo.version,by:'Synthetic Principal',on:identityToday},valueUsd:{min:1000000,max:12000000}};
+const propertyRefs=['parcel:04013:11111111'], account={id:'synthetic-bank',institutionKey:bankKey,type:'bank',name:'Invented Fixture Bank'};
+const proof=(k,i,sourceKind)=>({sourceKind,sourceId:'SYNTH-SOURCE-'+i,documentRef:'SYNTH-'+k+'-'+i,sha256:(i?'b':'a').repeat(64),
+  verifiedBy:'Synthetic Reviewer '+i,rightsApprovalRef:'SYNTH-RIGHTS-'+i,rightsApprovedBy:'Synthetic Principal',rightsApprovedOn:identityToday,
+  asOf:identityToday,instrumentRef:loanRef,propertyRefs});
+const pair=(k,value,kinds)=>kinds.map((kind,i)=>({value,...proof(k,i,kind)}));
+const input={instrumentRef:loanRef,propertyRefs,verifier:'Synthetic Reconciler',verifiedOn:identityToday,conflictFree:true,
+ facts:{holder:pair('holder',bankKey,['bank_tape','servicing_document']),balance:pair('balance',4500000,['bank_tape','servicing_document']),
+ lien:pair('lien','first',['title_report','recorded_chain']),performance:pair('performance','non-performing',['bank_tape','servicing_document'])},
+ criteria:Object.fromEntries(Object.entries({location:'public_record',property:'public_record',liquidity:'market_report',economics:'bank_tape'}).map(([k,kind])=>[k,{decision:'fit',...proof(k,0,kind)}])),
+ route:{accountId:account.id},validThrough:'2026-12-20'};
+const run=f=>{const root=mkdtempSync(join(tmpdir(),'recorded-qualification-'));try{
+ const {dir}=setupIdentity(root);const instPath=join(dir,'sources/fdic/institutions.json'),institutions=readJson(instPath);
+ institutions['9001']={...institutions['9001'],status:'active',ACTIVE:1,_source:{period:identityToday}};
+ writeJson(instPath,institutions);writeJson(join(dir,'accounts',account.id+'.json'),account);
+ reviewLoanIdentity({dir,input:{loanRef,state:'verified',groups:[identityGroups[0]],evidence:evidenceFor(loanRef,[identityGroups[0]]),validThrough:'2026-12-20'},by:'Synthetic Principal',now:identityToday,config:identityConfig});
+ return f(dir);
+}finally{rmSync(root,{recursive:true,force:true});}};
+const opts={rules,rubric,reoRubric,now}, id=newDealId(loanRef);
+const read=(dir,override={})=>readRecordedQualification({dir,id,...opts,...override});
+const save=(dir,p=input,override={})=>reviewRecordedOpportunity({dir,id,input:p,by:'Synthetic Principal',...opts,...override,expectedToken:read(dir,override).reviewToken});
+
+test('independently verified same-instrument loan evidence and existing bank account can qualify, without modifying source or outreach',()=>run(dir=>{
+ assert.equal(read(dir).decision.status,'research-lead','recorded evidence alone is insufficient');
+ const result=save(dir);
+ assert.equal(result.status,'qualified',result.reasons.join(','));
+ assert.equal(result.loanFit.balanceUsd,4500000,'actual current balance is distinct from original principal');
+ assert.equal(result.accountId,account.id);
+ assert.equal(read(dir).decision.status,'qualified');
+ assert.deepEqual(readJson(join(dir,'accounts',account.id+'.json')),account);
+ assert.equal(readJsonl(join(dir,'touches.jsonl')).length,0);
+ assert.equal(readJson(join(dir,'opportunities','reviews',id+'.json')).loanId,loanRef);
+}));
+
+test('conflicting balance, stale facts, wrong parcel, duplicated sources and wrong bank do not qualify',()=>run(dir=>{
+ for(const modify of [
+   p=>p.facts.balance[1].value=5000000,
+   p=>p.facts.holder[1].asOf='2026-10-01',
+   p=>p.facts.lien[1].propertyRefs=['parcel:04021:11111111'],
+   p=>p.facts.balance[1].sourceId=p.facts.balance[0].sourceId,
+   p=>p.route.accountId='different-bank',
+   p=>p.facts.holder.forEach(e=>e.value='fdic:9002'),
+   p=>p.validThrough='2027-01-01',
+   p=>p.verifier='Synthetic Principal',
+   p=>p.facts.balance[1].rightsApprovalRef=null,
+ ]){
+  const bad=structuredClone(input);modify(bad);
+  assert.equal(save(dir,bad).status,'research-lead');
+ }
+ assert.equal(save(dir).status,'qualified');
+ writeJson(join(dir,'suppression.json'),{entries:[{type:'institution',value:account.name}]});
+ assert.ok(read(dir).decision.reasons.includes('institutional-route-guard-blocked'));
+}));
+
+test('release invalidates bank loan review; REO is distinct, unapproved by default and has no loan balance',()=>run(dir=>{
+ assert.equal(save(dir).status,'qualified');
+ const path=join(dir,RECORDED_DEBT_REL),snap=readJson(path),chain=snap.chains.find(c=>c.id===loanRef);
+ chain.status='released';chain.recordedBeneficiary=null;writeJson(path,snap);
+ assert.equal(read(dir).decision.status,'research-lead');
+ chain.status='foreclosed-recorded';chain.documents.push({documentNumber:'TRUSTEE-1',documentType:'trustees_deed',recordedOn:identityToday,rootRef:'ROOT-1',roles:[]});
+ writeJson(path,snap);
+ const reoId=newDealId('reo:'+loanRef);
+ const p={...input,facts:{owner:pair('owner',bankKey,['title_report','current_deed']),authority:pair('authority',bankKey,['seller_authority','bank_document']),value:pair('value',5000000,['appraisal','bank_document'])}};
+ const get=r=>read(dir,{id:reoId,reoRubric:r});
+ assert.equal(get(reo).decision.status,'research-lead');
+ const put=r=>reviewRecordedOpportunity({dir,id:reoId,input:p,by:'Synthetic Principal',...opts,reoRubric:r,expectedToken:get(r).reviewToken});
+ assert.equal(put(reo).status,'research-lead');
+ const accepted=put(reoRubric);
+ assert.equal(accepted.status,'qualified',accepted.reasons.join(','));
+ assert.equal(accepted.propertyFit.valueUsd,5000000);
+ assert.equal(accepted.loanFit,undefined);
+ const history=readJson(join(dir,'opportunities','reviews',reoId+'.json'));
+ assert.equal(history.loanId,undefined);
+ assert.equal(history.assetId,loanRef);
+ assert.equal(history.reviews.at(-1).loanReportedAsOf,undefined);
+}));
