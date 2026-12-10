@@ -91,13 +91,14 @@ export function requestList(rules, metros) {
   for (const st of states) for (const n of c.naics) cbp('county', n, st);
   return out;
 }
+// The query parameters of one request, without the key (the sender adds `key` as one more parameter, so an HTTP error that names the base URL never holds it).
+export function requestParams(req) {
+  return { get: req.get.join(','), ...(req.predicates ?? {}), for: req.for, ...(req.in ? { in: req.in } : {}) };
+}
 const enc = (s) => encodeURIComponent(s).replace(/%3A/gi, ':').replace(/%2A/g, '*');
-// The URL of one request. `key` is the Census key (a URL parameter, which is how the Census takes it): the caller must never log or store the result.
+// The URL of one request, for display and tests. `key` (optional) is the Census key: the caller must never log or store a URL that holds it.
 export function requestUrl(rules, req, key) {
-  const q = [`get=${req.get.map(enc).join(',')}`];
-  for (const [k, v] of Object.entries(req.predicates ?? {})) q.push(`${enc(k)}=${enc(v)}`);
-  q.push(`for=${enc(req.for)}`);
-  if (req.in) q.push(`in=${enc(req.in)}`);
+  const q = Object.entries(requestParams(req)).map(([k, v]) => `${enc(k)}=${k === 'get' ? v.split(',').map(enc).join(',') : enc(v)}`);
   if (key !== undefined) q.push(`key=${enc(key)}`);
   return `${rules.endpoint}/${req.path}?${q.join('&')}`;
 }

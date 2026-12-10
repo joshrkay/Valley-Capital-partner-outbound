@@ -54,6 +54,11 @@ export const LOADS = Object.freeze({
   // (test/sba504-handoff.test.mjs). The raw files the command line caches live in cache/, which no unit of work loads and which
   // `platform push` leaves out (snapshotFromDir).
   sba504: ['sba504/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl'],
+  // The Census area tables (docs/area.md, src/area.mjs, src/sources/area.mjs): their own folder, written only by the area pull (after the download is in
+  // memory) and read by the deals pages through dealAreaLoads, never together with deals/. `areaState` is the probe: it reads the state and appends the run
+  // line. No model-facing action, scoring, the triage, routes or the forget request loads area/ (test/area-handoff.test.mjs); the tables hold no person.
+  areaState: ['area/state.json', 'sources/runs.jsonl'],
+  area: ['area/', 'sources/runs.jsonl'],
   // The CMBS link (docs/county-loans.md section 9, src/cmbslinks.mjs): the stored county documents and their parcel matches (the same scope
   // rule as the index), the stored EDGAR pull (the trusts, their in-market loans and the pull's state) and the link file it writes.
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
@@ -167,6 +172,16 @@ export function dealLoads(id) {
   return [`deals/${id}.json`, `deals/${id}/`];
 }
 export const dealShowLoads = (id) => [...dealLoads(id), 'sources/edgar/loans.json'];
+// The area documents a deal page needs, as exact paths and nothing else: the state document, the ZIP's two three-digit shards, and the county's two state
+// shards. A ZIP or county that is not five digits adds nothing. A separate read-only load: it is never joined to a deals/ list in one unit of work.
+export function dealAreaLoads({ zip = null, county = null } = {}) {
+  const out = ['area/state.json'];
+  if (/^\d{5}$/.test(String(zip ?? ''))) out.push(`area/acs/zcta/${String(zip).slice(0, 3)}.json`, `area/cbp/zip/${String(zip).slice(0, 3)}.json`);
+  if (/^\d{5}$/.test(String(county ?? ''))) out.push(`area/acs/county/${String(county).slice(0, 2)}.json`, `area/cbp/county/${String(county).slice(0, 2)}.json`);
+  return out;
+}
+// The same for several places at once (the board): the distinct paths, in order.
+export const areaLoadsFor = (places) => [...new Set(['area/state.json', ...(places ?? []).flatMap((p) => dealAreaLoads(p))])];
 // Starting a deal from a stored row: the deals folder and the one document that holds the row. A county notice's id is <source>:<number>
 // (loans/docs/<source>.json and its parcel matches), a CMBS loan's is cmbs:<cik>:<asset>, an SBA 504 loan's is sba504:<hash>.
 export function dealStartLoads(rowId) {

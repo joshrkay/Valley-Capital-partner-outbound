@@ -10,6 +10,8 @@ import { verifyFdic, verifyEdgar } from './src/sources/verify.mjs';
 import { runFilings, verifyFilings, loadFilingRules, discoveredFilers } from './src/sources/filings.mjs';
 import { runFdicSales, verifyFdicSales } from './src/sources/fdicsales.mjs';
 import { runSba504, runSba504Search, runSba504Base } from './src/sources/sba504.mjs';
+import { runArea, spikeArea, censusKey } from './src/sources/area.mjs';
+import { loadAreaRules } from './src/area.mjs';
 import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';
 import { loadAliases } from './src/candidates.mjs';
@@ -202,6 +204,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
 
   SBA 504 first mortgages (docs/sba-504.md): the SBA's quarterly public file of every 504 loan names the bank that made the first
   mortgage. A holdings census, not a distress list. Context for principals only: never scored, never given to a model, never in a message.
+  outbound sources run area [--force] | [--spike]   the Census area tables (docs/area.md): rental vacancy, household income and jobs for the stored ZIP areas and the six
+                                                  metros' counties, pulled once for everyone (needs CENSUS_API_KEY in the environment). Does nothing when the stored vintage is the
+                                                  current one; --force pulls anyway; --spike prints shapes only (headers, row counts, flag letters) and writes nothing.
   outbound sources run sba504 [--force]           the standing view (hotels, the six metros, $1M to $25M first mortgage, active): reads the SBA's
                                                   catalogue, does nothing more when its as-of date is the one stored, else downloads, stores each
                                                   loan, the quarter's change, one file per matched bank and the review list. --force downloads
@@ -676,6 +681,17 @@ async function main() {
       const r = await runEnforcement({ dir, enforcement: rules.config.enforcement });
       if (r.outcome === 'failed') process.exitCode = 1;
       return out(r);
+    }
+    if (sub === 'run' && pos[2] === 'area') {   // The Census area tables (docs/area.md): pulled once for everyone, never for a deal. The key is CENSUS_API_KEY in the environment only.
+      const areaRules = loadAreaRules();
+      if (flags.spike) {   // shapes only (header names, row counts, flag letters, jam counts); nothing is written
+        let key;
+        try { key = censusKey(); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.reason}. ${e.message}`); }
+        return out(JSON.stringify(await spikeArea({ rules: areaRules, metros: rules.metros, key }), null, 2));
+      }
+      const r = await runArea({ dir, rules: areaRules, metros: rules.metros, force: !!flags.force });
+      if (r.outcome === 'failed') process.exitCode = 1;
+      return out(JSON.stringify(r, null, 2));
     }
     if (sub === 'run' && pos[2] === 'sba504') {   // SBA 504 first mortgages (docs/sba-504.md): reads the catalogue, and does nothing more when its as-of date is the stored one, unless --force
       const r = await runSba504({ dir, sba504: rules.config.sba504, buybox: rules.buybox, metros: rules.metros, force: !!flags.force, cacheDir: join(dir, 'cache', 'sba504') });
