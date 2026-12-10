@@ -19,7 +19,8 @@ export const DENVER_COUNTY = '08031';
 export const NOT_DECIDED = 'A principal has not recorded a decision on Denver\'s terms, so nothing was requested.';
 export function denverDecision(config) {
   const c = config?.place?.denver;
-  const decided = typeof c?.decided === 'string' && /^A principal's decision of \d{4}-\d{2}-\d{2}\b/.test(c.decided.trim());
+  const m = typeof c?.decided === 'string' ? /^A principal's decision of (\d{4}-\d{2}-\d{2}): (\S.*)$/s.exec(c.decided.trim()) : null;
+  const decided = !!m && validYmd(m[1]);   // a real calendar date, then some text
   return c?.enabled === true && decided ? { allowed: true, reason: null } : { allowed: false, reason: NOT_DECIDED };
 }
 
@@ -39,6 +40,10 @@ export function validateDenverRules(rules) {
   if (!(Number.isInteger(rules.permitYears) && rules.permitYears >= 1 && rules.permitYears <= 40)) bad('permitYears must be a whole number from 1 to 40.');
   if (typeof rules.userAgent !== 'string' || !rules.userAgent.trim() || rules.userAgent.length > 80) bad('userAgent must be a short text.');
   if (!/^[0-9a-f]{64}$/.test(rules.licence?.sha256 ?? '') || !(rules.licence.length > 0)) bad('licence needs a SHA-256 and a length.');
+  if (!(Number.isFinite(rules.maxDropShare) && rules.maxDropShare >= 0 && rules.maxDropShare <= 100)) bad('maxDropShare must be a percentage from 0 to 100.');
+  const shortText = (x) => typeof x === 'string' && /^[A-Za-z][A-Za-z0-9 ,&/.()'-]{0,39}$/.test(x);
+  for (const k of ['structureTypes', 'permitClasses', 'cancelValues']) if (!Array.isArray(rules.lists?.[k]) || !rules.lists[k].every(shortText)) bad(`lists.${k} must be a list of short labels.`);
+  if (!rules.lists.classLabels || typeof rules.lists.classLabels !== 'object' || Array.isArray(rules.lists.classLabels) || !Object.entries(rules.lists.classLabels).every(([c, l]) => /^\d{4}$/.test(c) && shortText(l))) bad('lists.classLabels must map four-digit class codes to short labels.');
   const t = rules.tolerances;
   if (!(t && ['yearsDiffer', 'unitsPercent', 'areaPercent', 'valuePercent'].every((k) => Number.isFinite(t[k]) && t[k] >= 0))) bad('tolerances need yearsDiffer, unitsPercent, areaPercent and valuePercent.');
   for (const key of ['parcels', 'permits']) {
@@ -113,7 +118,18 @@ const text = (v, re, { upper = false } = {}) => {
   const t = (upper ? v.trim().toUpperCase() : v.trim()).replace(/\s+/g, ' ');
   return re.test(t) && !looksPersonal(t) ? t : UNREADABLE;
 };
-const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ,&/.()'-]{0,59}$/;
+// The marker for a value that is not on its closed list. Text from the service is never stored unless it equals an entry of a list in denver.json; anything else is this
+// fixed marker (shown on the page in these words and counted per field in the state).
+export const NOT_ON_LIST = 'not on the list';
+const closedFrom = (v, list) => {
+  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
+  if (typeof v !== 'string') return UNREADABLE;
+  const t = v.trim().replace(/\s+/g, ' ').toUpperCase();
+  return (list ?? []).find((x) => x.toUpperCase() === t) ?? NOT_ON_LIST;
+};
+let defaultLists = null;
+const listsOf = (lists) => lists ?? (defaultLists ??= loadDenverRules().lists);
+const PERMIT_NO = /^(?=.*\d)[A-Za-z0-9-]{1,24}$/;
 const num = (v, { min = 0, max = 1e11, int = false, zeroIsNone = false } = {}) => {
   if (v === null || v === undefined || v === '') return null;
   if (typeof v !== 'number' || !Number.isFinite(v)) return UNREADABLE;
@@ -143,31 +159,33 @@ export function readCoDate(v) {
   const s = ymd(m[1], m[2], m[3]);
   return validYmd(s) && s >= '1900-01-01' && s <= '2100-12-31' ? s : UNREADABLE;
 }
-export const PARCEL_COLS = Object.freeze(['s', 'n', 'ns', 'pre', 'name', 'type', 'post', 'utype', 'unit', 'zip', 'class', 'dclass', 'dclassCn', 'zone', 'land', 'imp', 'total', 'asLocal', 'asSch', 'landArea', 'resYear', 'resArea', 'comYear', 'comGross', 'comNet', 'struct', 'units', 'saleDate', 'salePrice']);
+export const PARCEL_COLS = Object.freeze(['s', 'n', 'ns', 'pre', 'name', 'type', 'post', 'utype', 'unit', 'zip', 'class', 'dclass', 'zone', 'land', 'imp', 'total', 'asLocal', 'asSch', 'landArea', 'resYear', 'resArea', 'comYear', 'comGross', 'comNet', 'struct', 'units', 'saleDate', 'salePrice']);
 export const PERMIT_COLS = Object.freeze(['no', 'issued', 'class', 'units', 'valuation', 'final', 'cancel', 'co']);
 const DIR = /^(N|S|E|W|NE|NW|SE|SW)$/;
 const addrNumber = (v) => { if (v === null || v === undefined || v === '') return null; const s = typeof v === 'number' ? String(v) : v; return typeof s === 'string' && /^\d{1,6}$/.test(s.trim()) ? Number(s.trim()) : UNREADABLE; };
 const zip5 = (v) => { if (v === null || v === undefined || v === '') return null; const s = typeof v === 'number' ? String(v).padStart(5, '0') : v; return typeof s === 'string' && /^\d{5}(?:-?\d{4})?$/.test(s.trim()) ? s.trim().slice(0, 5) : UNREADABLE; };
 // A parcel's attributes to one compact row (an array aligned with PARCEL_COLS), or a refusal of the row: the schedule number must be 13 digits.
-export function parseParcel(a) {
+export function parseParcel(a, lists = null) {
+  const L = listsOf(lists);
   const s = typeof a?.SCHEDNUM === 'string' ? a.SCHEDNUM.trim() : null;
   if (!s || !/^\d{13}$/.test(s)) return { ok: false, reason: 'schedule' };
   const cls = text(a.PROP_CLASS, /^\d{4}$/);
   const row = [s, addrNumber(a.SITUS_ADDR_NBR), text(a.SITUS_ADDR_NBR_SUFFIX, /^[A-Z]{1,2}$/, { upper: true }), text(a.SITUS_STR_NAME_PRE_DIR, DIR, { upper: true }), text(a.SITUS_STR_NAME, /^[A-Z0-9][A-Z0-9 &'/-]{0,39}$/, { upper: true }),
     text(a.SITUS_STR_NAME_POST_TYPE, /^[A-Z]{1,6}$/, { upper: true }), text(a.SITUS_STR_NAME_POST_DIR, DIR, { upper: true }), text(a.SITUS_UNIT_TYPE, /^[A-Z]{1,6}$/, { upper: true }), text(a.SITUS_UNIT_IDENT, /^[A-Z0-9][A-Z0-9-]{0,7}$/, { upper: true }), zip5(a.SITUS_ZIP),
-    cls, text(a.D_CLASS, LABEL), text(a.D_CLASS_CN, LABEL), text(a.ZONE_10, /^[A-Z0-9][A-Z0-9-]{0,11}$/, { upper: true }),
+    cls, text(a.D_CLASS, /^[A-Z0-9]{1,8}$/, { upper: true }), text(a.ZONE_10, /^[A-Z0-9][A-Z0-9-]{0,11}$/, { upper: true }),
     num(a.APPRAISED_LAND_VALUE), num(a.APPRAISED_IMP_VALUE), num(a.APPRAISED_TOTAL_VALUE), num(a.ASSESSED_TOTAL_VALUE_LOCAL), num(a.ASSESSED_TOTAL_VALUE_SCH),
     num(a.LAND_AREA, { max: 1e10 }), num(a.RES_ORIG_YEAR_BUILT, { min: 1800, max: 2100, int: true, zeroIsNone: true }), num(a.RES_ABOVE_GRADE_AREA, { max: 1e8 }),
-    num(a.COM_ORIG_YEAR_BUILT, { min: 1800, max: 2100, int: true, zeroIsNone: true }), num(a.COM_GROSS_AREA, { max: 1e8 }), num(a.COM_NET_AREA, { max: 1e8 }), text(a.COM_STRUCTURE_TYPE, LABEL),
+    num(a.COM_ORIG_YEAR_BUILT, { min: 1800, max: 2100, int: true, zeroIsNone: true }), num(a.COM_GROSS_AREA, { max: 1e8 }), num(a.COM_NET_AREA, { max: 1e8 }), closedFrom(a.COM_STRUCTURE_TYPE, L.structureTypes),
     num(a.TOT_UNITS, { max: 100000, int: true }), readDate(a.SALE_DATE), num(a.SALE_PRICE)];
   return { ok: true, row, class: cls };
 }
 // A permit's attributes: { schedule (13 digits or null), address parts for the match, row (aligned with PERMIT_COLS) }, or a refusal.
-export function parsePermit(a) {
-  const no = text(a?.PERMIT_NUM, /^[A-Za-z0-9][A-Za-z0-9-]{0,19}$/);
-  if (no === null || no === UNREADABLE) return { ok: false, reason: 'number' };
+export function parsePermit(a, lists = null) {
+  const L = listsOf(lists);
+  const no = typeof a?.PERMIT_NUM === 'string' && PERMIT_NO.test(a.PERMIT_NUM.trim()) ? a.PERMIT_NUM.trim() : null;   // its own strict pattern: letters, digits and dashes, one digit at least, no @
+  if (no === null) return { ok: false, reason: 'number' };
   const sch = typeof a.SCHEDNUM === 'string' && /^\d{13}$/.test(a.SCHEDNUM.trim()) ? a.SCHEDNUM.trim() : null;
-  const row = [no, readDate(a.DATE_ISSUED), text(a.CLASS, LABEL), num(a.UNITS, { max: 100000, int: true }), num(a.VALUATION), readDate(a.FINAL_DATE), text(a.CANCEL, /^[A-Za-z]{1,12}$/), readCoDate(a.DATE_CO_ISSUED)];
+  const row = [no, readDate(a.DATE_ISSUED), closedFrom(a.CLASS, L.permitClasses), num(a.UNITS, { max: 100000, int: true }), num(a.VALUATION), readDate(a.FINAL_DATE), closedFrom(a.CANCEL, L.cancelValues), readCoDate(a.DATE_CO_ISSUED)];
   const addr = { n: addrNumber(a.ADDRESS_NUMBER), dir: text(a.ADDRESS_STREETDIR, DIR, { upper: true }), name: text(a.ADDRESS_STREETNAME, /^[A-Z0-9][A-Z0-9 &'/-]{0,39}$/, { upper: true }), type: text(a.ADDRESS_STREETTYPE, /^[A-Z]{1,6}$/, { upper: true }) };
   return { ok: true, schedule: sch, address: addr, row };
 }
@@ -246,36 +264,51 @@ const editedOn = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOStri
 //   permits issued within permitYears; only permits linked to a kept parcel (by schedule number, else by an address that names exactly one kept parcel). A parcel's
 //   permits are stored INSIDE its shard. Whole replace: all shards of each family are written, empty ones too, each carrying the pull id. Over maxStoredBytes: refused.
 export function buildDocuments({ parcels, permits, rules, pullId, now, edited = {}, previous = null }) {
-  const counts = { parcelsRead: parcels.length, parcelsKept: 0, parcelsDropped: { schedule: 0, class: 0, duplicate: 0 }, permitsRead: permits.length, permitsStored: 0, permitsDropped: { number: 0, date: 0, window: 0, unlinked: 0, ambiguous: 0 } };
+  const counts = { parcelsRead: parcels.length, parcelsKept: 0, parcelsDropped: { schedule: 0, class: 0, duplicate: 0 }, permitsRead: permits.length, permitsStored: 0, permitsDropped: { number: 0, date: 0, window: 0, unlinked: 0, ambiguous: 0, duplicate: 0 },
+    notOnList: { classLabel: 0, structure: 0, permitClass: 0, cancel: 0 } };
   const bySched = new Map();
   for (const a of parcels) {
-    const p = parseParcel(a);
+    const p = parseParcel(a, rules.lists);
     if (!p.ok) { counts.parcelsDropped.schedule += 1; continue; }
     if (!keepClass(rules, p.class)) { counts.parcelsDropped.class += 1; continue; }
     if (bySched.has(p.row[0])) { counts.parcelsDropped.duplicate += 1; continue; }
     const street = rowStreet(p.row);
-    bySched.set(p.row[0], { row: p.row, permits: [], street, shard: shardName(shardOf(street.ok ? street.core : '', rules.shards)) });
+    if (!Object.hasOwn(rules.lists.classLabels, p.class)) counts.notOnList.classLabel += 1;
+    if (p.row[col('struct')] === NOT_ON_LIST) counts.notOnList.structure += 1;
+    bySched.set(p.row[0], { row: p.row, permits: [], seen: new Set(), street, shard: shardName(shardOf(street.ok ? street.core : '', rules.shards)) });
   }
   counts.parcelsKept = bySched.size;
-  // The address index of the kept parcels, for a permit with no schedule number: "number|core" to the parcels at that address.
+  // The address index of the kept parcels, for a permit with no schedule number of a kept parcel: "number|core" to the parcels at that number and street name.
   const byAddress = new Map();
   for (const e of bySched.values()) if (e.street.ok) { const k = `${e.street.number}${e.street.numberSuffix ?? ''}|${e.street.core}`; (byAddress.get(k) ?? byAddress.set(k, []).get(k)).push(e); }
-  const since = yearsBack(now, rules.permitYears);
-  for (const a of permits) {
-    const p = parsePermit(a);
+  const since = yearsBack(now, rules.permitYears), today = ymdOf(now);
+  // The first row of a permit number wins, so the permits are read in object-id order.
+  const ordered = permits.map((a, i) => [a, i]).sort((x, y) => (Number.isFinite(x[0]?.OBJECTID) && Number.isFinite(y[0]?.OBJECTID) && x[0].OBJECTID !== y[0].OBJECTID ? x[0].OBJECTID - y[0].OBJECTID : x[1] - y[1])).map((x) => x[0]);
+  for (const a of ordered) {
+    const p = parsePermit(a, rules.lists);
     if (!p.ok) { counts.permitsDropped.number += 1; continue; }
     const issued = p.row[1];
-    if (issued === null || issued === UNREADABLE) { counts.permitsDropped.date += 1; continue; }
+    if (issued === null || issued === UNREADABLE || issued > today) { counts.permitsDropped.date += 1; continue; }   // a permit dated after the pull is an unreadable date
     if (issued < since) { counts.permitsDropped.window += 1; continue; }
     let target = p.schedule ? bySched.get(p.schedule) : null;
     if (!target) {
+      // By address, only when exactly one kept parcel is an EXACT match (number, name, direction and street type all equal); several is ambiguous, none is unlinked.
       const st = permitStreet(p.address);
-      const hits = st.ok ? byAddress.get(`${st.number}${st.numberSuffix ?? ''}|${st.core}`) ?? [] : [];
+      const hits = st.ok ? (byAddress.get(`${st.number}${st.numberSuffix ?? ''}|${st.core}`) ?? []).filter((e) => compareParsed(st, e.street) === 'exact') : [];
       if (hits.length === 1) target = hits[0]; else if (hits.length > 1) { counts.permitsDropped.ambiguous += 1; continue; }
     }
     if (!target) { counts.permitsDropped.unlinked += 1; continue; }
+    if (target.seen.has(p.row[0])) { counts.permitsDropped.duplicate += 1; continue; }
+    target.seen.add(p.row[0]);
+    if (p.row[2] === NOT_ON_LIST) counts.notOnList.permitClass += 1;
+    if (p.row[6] === NOT_ON_LIST) counts.notOnList.cancel += 1;
     target.permits.push(p.row);
     counts.permitsStored += 1;
+  }
+  // A parse reason (an unreadable number or date) that takes more than maxDropShare percent of the permits read means the layer's shape is not what was expected: refused.
+  for (const reason of ['number', 'date']) {
+    const share = counts.permitsRead ? counts.permitsDropped[reason] / counts.permitsRead * 100 : 0;
+    if (share > rules.maxDropShare) return { ok: false, problems: [`${counts.permitsDropped[reason]} of ${counts.permitsRead} permits (${Math.round(share * 10) / 10} percent) were dropped for an unreadable ${reason}, over the limit of ${rules.maxDropShare} percent`], counts };
   }
   if (previous?.counts?.parcelsKept > 0 && counts.parcelsKept < previous.counts.parcelsKept * (1 - rules.maxRowDropPercent / 100)) return { ok: false, problems: [`the parcel table shrank from ${previous.counts.parcelsKept} to ${counts.parcelsKept}`], counts };
   if (!counts.parcelsKept) return { ok: false, problems: ['no parcel was kept'], counts };

@@ -77,3 +77,17 @@ test('the grade does not move: the rule hash is pinned, and a deal grades identi
   assert.deepEqual(run(withParcel).parts, run(base).parts);
   assert.equal(JSON.stringify(run(withParcel)).includes('9000000000001'), false);
 });
+
+test('a deletion that blanks neither the name nor the street leaves the parcel: a deal with a parcel and no name or street, and one with other text, keep it', () => {
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', account({ institutionKey: 'fdic:99999' }));
+  put(dir, 'suppression.json', { entries: [] });
+  const P = { 'property.parcel': { value: '9000000000001', source: 'public_record', asOf: '2026-12-01' } };
+  const mk = (property) => createDeal({ dir, by: BY, now: at, patch: { property: { type: 'multifamily', ...property }, sourced: P } }).id;
+  const bare = mk({}), other = mk({ name: 'Marigold Test Plaza', street: '300 Invented Road' }), touched = mk({ name: 'Jordan Sample Plaza' });
+  forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: 'Acme Community Bank', now: new Date('2026-12-10T12:00:00Z') });
+  assert.equal(readDeal(dir, bare).property.parcel.value, '9000000000001');
+  assert.equal(readDeal(dir, other).property.parcel.value, '9000000000001');
+  assert.equal(readDeal(dir, touched).property.parcel ?? null, null);
+  assert.equal(readDeal(dir, touched).property.name, null);
+});

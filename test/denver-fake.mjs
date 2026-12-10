@@ -45,7 +45,7 @@ export function fakeDenver(o = {}) {
     if (o.failStatus) { rec.status = o.failStatus; return res(o.failStatus, 'error'); }
     const after = Number(/OBJECTID > (\d+)/.exec(rec.params.where)[1]);
     const cap = Math.min(Number(rec.params.resultRecordCount), o.pageCap ?? 2000);
-    const rest = data.filter((a) => a.OBJECTID > after);
+    const rest = data.filter((a) => o.stuck || a.OBJECTID > after);   // stuck: a service that ignores the bound, so the same page comes back every time
     const page = rest.slice(0, cap);
     const names = rec.params.outFields.split(',');
     const features = page.map((a) => ({ attributes: { ...Object.fromEntries(names.map((n) => [n, a[n] ?? null])), ...(o.extraAttrs ?? {}) } }));

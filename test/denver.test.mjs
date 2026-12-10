@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { LICENCE } from './denver-kit.mjs';
 import { loadDenverRules, validateDenverRules, denverDecision, NOT_DECIDED, whereFor, WHERE_FORMS, pageRequest, requestList, requestUrl, requestProblems, ALLOWED_PARAM_KEYS, NEVER_PATTERN,
-  parseParcel, parsePermit, readDate, readCoDate, looksPersonal, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, UNREADABLE, PARCEL_COLS, PERMIT_COLS } from '../src/denver.mjs';
+  parseParcel, parsePermit, readDate, readCoDate, looksPersonal, NOT_ON_LIST, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, UNREADABLE, PARCEL_COLS, PERMIT_COLS } from '../src/denver.mjs';
 
 const rules = loadDenverRules();
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -112,7 +112,7 @@ test('the item guard reads the id and the licence text; the layer guard reads th
 });
 
 const attrs = (o = {}) => ({ OBJECTID: 1, SCHEDNUM: '0123456789012', SITUS_ADDR_NBR: '4417', SITUS_ADDR_NBR_SUFFIX: null, SITUS_STR_NAME_PRE_DIR: 'E', SITUS_STR_NAME: 'QUILLON', SITUS_STR_NAME_POST_TYPE: 'WAY', SITUS_STR_NAME_POST_DIR: null,
-  SITUS_UNIT_TYPE: null, SITUS_UNIT_IDENT: null, SITUS_ZIP: '80299', PROP_CLASS: '1225', D_CLASS: 'MULTI-UNIT 5+', D_CLASS_CN: 'Apartments', ZONE_10: 'G-MU-5', APPRAISED_LAND_VALUE: 1000000, APPRAISED_IMP_VALUE: 6000000,
+  SITUS_UNIT_TYPE: null, SITUS_UNIT_IDENT: null, SITUS_ZIP: '80299', PROP_CLASS: '1225', D_CLASS: 'MF5P', ZONE_10: 'G-MU-5', APPRAISED_LAND_VALUE: 1000000, APPRAISED_IMP_VALUE: 6000000,
   APPRAISED_TOTAL_VALUE: 7000000, ASSESSED_TOTAL_VALUE_LOCAL: 500000, ASSESSED_TOTAL_VALUE_SCH: 480000, LAND_AREA: 20000, RES_ORIG_YEAR_BUILT: 0, RES_ABOVE_GRADE_AREA: 0, COM_ORIG_YEAR_BUILT: 1988, COM_GROSS_AREA: 90000, COM_NET_AREA: 80000,
   COM_STRUCTURE_TYPE: 'Apartment', TOT_UNITS: 118, SALE_DATE: 1500000000000, SALE_PRICE: 5000000, ...o });
 
@@ -120,18 +120,21 @@ test('a parcel is parsed strictly: each value by its pattern, zero years as none
   const r = parseParcel(attrs());
   assert.equal(r.ok, true);
   const get = (name) => r.row[PARCEL_COLS.indexOf(name)];
-  assert.deepEqual([get('s'), get('n'), get('pre'), get('name'), get('type'), get('zip'), get('class'), get('dclassCn'), get('zone')], ['0123456789012', 4417, 'E', 'QUILLON', 'WAY', '80299', '1225', 'Apartments', 'G-MU-5']);
+  assert.deepEqual([get('s'), get('n'), get('pre'), get('name'), get('type'), get('zip'), get('class'), get('dclass'), get('zone')], ['0123456789012', 4417, 'E', 'QUILLON', 'WAY', '80299', '1225', 'MF5P', 'G-MU-5']);
   assert.deepEqual([get('resYear'), get('comYear'), get('units'), get('total'), get('saleDate'), get('salePrice')], [null, 1988, 118, 7000000, '2017-07-14', 5000000]);
   assert.equal(r.row.length, PARCEL_COLS.length);
-  const h = (o) => parseParcel(attrs(o)).row[PARCEL_COLS.indexOf(Object.keys(o)[0] === 'SITUS_STR_NAME' ? 'name' : Object.keys(o)[0] === 'D_CLASS_CN' ? 'dclassCn' : Object.keys(o)[0] === 'PROP_CLASS' ? 'class' : Object.keys(o)[0] === 'SITUS_ZIP' ? 'zip' : 'struct')];
+  const h = (o) => parseParcel(attrs(o)).row[PARCEL_COLS.indexOf(Object.keys(o)[0] === 'SITUS_STR_NAME' ? 'name' : Object.keys(o)[0] === 'D_CLASS' ? 'dclass' : Object.keys(o)[0] === 'PROP_CLASS' ? 'class' : Object.keys(o)[0] === 'SITUS_ZIP' ? 'zip' : 'struct')];
   assert.equal(h({ SITUS_STR_NAME: 'CALL 303-555-0100 NOW' }), UNREADABLE, 'a phone number');
   assert.equal(h({ SITUS_STR_NAME: 'SAMPLE@EXAMPLE.TEST' }), UNREADABLE, 'an email address');
   assert.equal(h({ SITUS_STR_NAME: 'QUILLON<script>' }), UNREADABLE, 'markup');
-  assert.equal(h({ D_CLASS_CN: '<b>Apartments</b>' }), UNREADABLE);
-  assert.equal(h({ D_CLASS_CN: 'Jordan Sample 303 555 0100' }), UNREADABLE);
+  assert.equal(h({ D_CLASS: '<b>Apartments</b>' }), UNREADABLE);
+  assert.equal(h({ D_CLASS: 'Jordan Sample 303 555 0100' }), UNREADABLE);
+  assert.equal(h({ D_CLASS: 'Owned by Pat Smith' }), UNREADABLE, 'the class code is a short code, not a sentence');
   assert.equal(h({ PROP_CLASS: 'ABCD' }), UNREADABLE);
   assert.equal(h({ SITUS_ZIP: 'x' }), UNREADABLE);
-  assert.equal(h({ COM_STRUCTURE_TYPE: 'a'.repeat(100) }), UNREADABLE);
+  assert.equal(h({ COM_STRUCTURE_TYPE: 'a'.repeat(100) }), NOT_ON_LIST);
+  assert.equal(h({ COM_STRUCTURE_TYPE: 'Owned by Pat Smith' }), NOT_ON_LIST, 'free text is never stored: it is not on the list');
+  assert.equal(h({ COM_STRUCTURE_TYPE: 'apartment' }), 'Apartment', 'an entry of the list, in the list\'s own spelling');
   assert.equal(parseParcel(attrs({ APPRAISED_TOTAL_VALUE: '7000000' })).row[PARCEL_COLS.indexOf('total')], UNREADABLE, 'a number that arrives as text');
   assert.equal(parseParcel(attrs({ TOT_UNITS: -3 })).row[PARCEL_COLS.indexOf('units')], UNREADABLE);
   assert.equal(parseParcel(attrs({ SALE_DATE: 'not a date' })).row[PARCEL_COLS.indexOf('saleDate')], UNREADABLE);
@@ -155,9 +158,19 @@ test('a permit is parsed strictly: the date text in two strict patterns or unrea
   assert.deepEqual([readDate(1790000000000), readDate('2026-03-14'), readDate(null), readDate('2026-3-14'), readDate(-9e15), readDate('x')], ['2026-09-21', '2026-03-14', null, UNREADABLE, UNREADABLE, UNREADABLE]);
   assert.equal(parsePermit({ ...a, PERMIT_NUM: null }).ok, false);
   assert.equal(parsePermit({ ...a, PERMIT_NUM: 'a b c' }).ok, false);
+  // Permit numbers: letters, digits and dashes, one digit at least, no @, up to 24 characters; long digit runs are fine (a permit number is not a phone number).
+  for (const good of ['2019-COMMCON-0001234', '2020-123456', 'BLD2020-00012345', '202012345678', 'A-1', '2026-COMMCON-0001']) assert.equal(parsePermit({ ...a, PERMIT_NUM: good }).row[0], good, good);
+  for (const bad of ['a@b1', 'ABCDEF', '-', '2019 COMMCON 1', '1'.repeat(25), '', 12345, '303.555.0100']) assert.equal(parsePermit({ ...a, PERMIT_NUM: bad }).ok, false, String(bad));
   assert.equal(parsePermit({ ...a, SCHEDNUM: null }).schedule, null);
-  assert.equal(parsePermit({ ...a, CLASS: 'Move <b>' }).row[PERMIT_COLS.indexOf('class')], UNREADABLE);
-  assert.equal(parsePermit({ ...a, CLASS: 'Call 303.555.0100' }).row[PERMIT_COLS.indexOf('class')], UNREADABLE);
+  assert.equal(parsePermit({ ...a, CLASS: 'Move <b>' }).row[PERMIT_COLS.indexOf('class')], NOT_ON_LIST);
+  assert.equal(parsePermit({ ...a, CLASS: 'Call 303.555.0100' }).row[PERMIT_COLS.indexOf('class')], NOT_ON_LIST);
+  for (const [field, col, bad] of [['CLASS', 'class', 'Owned by Pat Smith'], ['CLASS', 'class', 'Call Jane Doe now'], ['CANCEL', 'cancel', 'Smith'], ['CANCEL', 'cancel', 'Jordan Q Sample']]) {
+    assert.equal(parsePermit({ ...a, [field]: bad }).row[PERMIT_COLS.indexOf(col)], NOT_ON_LIST, bad);
+  }
+  assert.equal(parsePermit({ ...a, CLASS: 'new building' }).row[PERMIT_COLS.indexOf('class')], 'New Building');
+  assert.equal(parsePermit({ ...a, CANCEL: 'no' }).row[PERMIT_COLS.indexOf('cancel')], 'No');
+  assert.equal(parsePermit({ ...a, CLASS: null }).row[PERMIT_COLS.indexOf('class')], null);
+  assert.equal(parsePermit({ ...a, CLASS: 7 }).row[PERMIT_COLS.indexOf('class')], UNREADABLE);
   assert.deepEqual(['a@b.test', 'x 303-555-0100', '(303) 555 0100', '3035550100', 'Quillon Way', '17', 'A-1'].map(looksPersonal), [true, true, true, true, false, false, false]);
 });
 

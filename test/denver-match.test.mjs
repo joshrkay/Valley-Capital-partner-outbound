@@ -17,11 +17,11 @@ test('what is stored: only the kept classes, only permits linked to a kept parce
     parcelAttrs({ OBJECTID: 6, SCHEDNUM: '9000000000006', PROP_CLASS: '1250', SITUS_ADDR_NBR: '20', SITUS_STR_NAME: 'EXAMPLE' }), parcelAttrs({ OBJECTID: 7, SCHEDNUM: '9000000000007', PROP_CLASS: '2245', SITUS_ADDR_NBR: '30', SITUS_STR_NAME: 'ZEPHYR' }),
     parcelAttrs({ OBJECTID: 8, SCHEDNUM: '9000000000001' }), parcelAttrs({ OBJECTID: 9, SCHEDNUM: '12' })];
   const permits = [permitAttrs({ OBJECTID: 1, PERMIT_NUM: 'A-1' }), permitAttrs({ OBJECTID: 2, PERMIT_NUM: 'A-2', DATE_ISSUED: Date.UTC(2010, 0, 1) }), permitAttrs({ OBJECTID: 3, PERMIT_NUM: 'A-3', SCHEDNUM: '9000000000003' }),
-    permitAttrs({ OBJECTID: 4, PERMIT_NUM: 'A-4', SCHEDNUM: null, ADDRESS_NUMBER: '10', ADDRESS_STREETNAME: 'SAMPLE', ADDRESS_STREETDIR: null }), permitAttrs({ OBJECTID: 5, PERMIT_NUM: 'A-5', SCHEDNUM: null, ADDRESS_NUMBER: '999', ADDRESS_STREETNAME: 'CORNER' }),
+    permitAttrs({ OBJECTID: 4, PERMIT_NUM: 'A-4', SCHEDNUM: null, ADDRESS_NUMBER: '10', ADDRESS_STREETNAME: 'SAMPLE' }), permitAttrs({ OBJECTID: 5, PERMIT_NUM: 'A-5', SCHEDNUM: null, ADDRESS_NUMBER: '999', ADDRESS_STREETNAME: 'CORNER' }),
     permitAttrs({ OBJECTID: 6, PERMIT_NUM: null }), permitAttrs({ OBJECTID: 7, PERMIT_NUM: 'A-7', DATE_ISSUED: null }), permitAttrs({ OBJECTID: 8, PERMIT_NUM: 'A-8', DATE_ISSUED: Date.UTC(2026, 10, 30) })];
-  const { docs, counts } = build(parcels, permits);
+  const { docs, counts } = build(parcels, permits, { rules: { ...rules, maxDropShare: 20 } });
   assert.deepEqual([counts.parcelsKept, counts.parcelsDropped], [4, { schedule: 1, class: 3, duplicate: 1 }]);
-  assert.deepEqual(counts.permitsDropped, { number: 1, date: 1, window: 1, unlinked: 1, ambiguous: 0 });
+  assert.deepEqual(counts.permitsDropped, { number: 1, date: 1, window: 1, unlinked: 1, ambiguous: 0, duplicate: 0 });
   assert.equal(counts.permitsStored, 4, 'A-1 and A-8 by schedule number, A-4 and A-3 (its schedule number is not a kept parcel) by their address');
   // Every shard of both families is written, empty ones too, each with the pull id; the state last-named.
   const paths = Object.keys(docs);
@@ -150,7 +150,7 @@ test('cross-check lines: the plan\'s worked examples, only when both sides exist
   assert.match(denverCrossChecks(parcel, { ...facts, yearBuilt: { value: 1998, source: 'broker', asOf: '2026-11-02' } }, rules)[0], /They agree within 1 year\.$/);
   assert.match(denverCrossChecks(parcel, { type: 'hospitality' }, rules)[0], /Denver holds no room count, so only the building area is shown: 80,000 net, 90,000 gross square feet\./);
   assert.match(denverCrossChecks({ ...parcel, comNet: 40000, comGross: 45000 }, { type: 'retail', size: { value: 50000, source: 'broker', asOf: '2026-11-02' } }, rules)[0], /40,000 net square feet \(45,000 gross\); the deal says 50,000 .* They differ by 20 percent\.$/);
-  assert.equal(PARCEL_COLS.length, 29);
+  assert.equal(PARCEL_COLS.length, 28);
 });
 
 test('a single doubtful match is never the deal\'s parcel on its own: it is listed to be picked (status several), and the page words say one parcel may match', () => {
@@ -165,4 +165,61 @@ test('a single doubtful match is never the deal\'s parcel on its own: it is list
   assert.equal(at(docs, { county: '08031', street: '4417 E Quillon Way' }).status, 'one');
   // A typed or stored parcel number is its own exact look-up.
   assert.equal(at(docs, { county: '08031', parcel: '9000000000001' }).status, 'one');
+});
+
+test('a permit with no kept schedule number is linked by address only when exactly one kept parcel is an exact match, direction and street type included; several is ambiguous, none is unlinked', () => {
+  const P = (n, sched, o = {}) => parcelAttrs({ OBJECTID: n, SCHEDNUM: sched, SITUS_ADDR_NBR: '100', SITUS_STR_NAME_PRE_DIR: 'E', SITUS_STR_NAME: 'ZEPHYR', SITUS_STR_NAME_POST_TYPE: 'AVE', ...o });
+  const at100 = (n, o = {}) => permitAttrs({ OBJECTID: n, PERMIT_NUM: `A-${n}`, SCHEDNUM: null, ADDRESS_NUMBER: '100', ADDRESS_STREETDIR: 'E', ADDRESS_STREETNAME: 'ZEPHYR', ADDRESS_STREETTYPE: 'AVE', ...o });
+  const filler = Array.from({ length: 20 }, (_, i) => at100(100 + i, { PERMIT_NUM: `F-${i}`, SCHEDNUM: '9000000000001' }));
+  const r = build([P(1, '9000000000001')], [at100(1), at100(2, { ADDRESS_STREETDIR: 'W' }), at100(3, { ADDRESS_STREETTYPE: 'ST' }), at100(4, { ADDRESS_STREETDIR: null }), at100(5, { ADDRESS_NUMBER: '102' }), ...filler], { rules: { ...rules, maxDropShare: 50 } });
+  assert.deepEqual([r.counts.permitsStored, r.counts.permitsDropped.unlinked, r.counts.permitsDropped.ambiguous], [21, 4, 0], 'only the exact address links: a west one, a street one, one with no direction and another number are not on this parcel');
+  const all = Object.values(r.docs).flatMap((d) => d.parcels ?? []);
+  assert.equal(all[0][1].map((x) => x[0]).includes('A-1'), true);
+  // Two kept parcels (two units at one address) are both exact: ambiguous, dropped and counted, never the first.
+  const two = build([P(1, '9000000000001'), P(2, '9000000000002', { SITUS_UNIT_IDENT: 'B' }), P(3, '9000000000003', { SITUS_ADDR_NBR: '200' })], [at100(1), ...filler.map((f) => ({ ...f, SCHEDNUM: '9000000000003' }))], { rules: { ...rules, maxDropShare: 50 } });
+  assert.deepEqual([two.counts.permitsDropped.ambiguous, two.counts.permitsDropped.unlinked, two.counts.permitsStored], [1, 0, 20]);
+});
+
+test('the permit parse guard: a parse reason that drops more than maxDropShare percent of the permits refuses the build with counts; drops by design never do', () => {
+  const parcels = [parcelAttrs()];
+  const ok = (i, o = {}) => permitAttrs({ OBJECTID: i, PERMIT_NUM: `2020-${100000 + i}`, ...o });
+  const hundred = (bad, make) => Array.from({ length: 100 }, (_, i) => (i < bad ? make(i + 1) : ok(i + 1)));
+  const bs = (list) => buildDocuments({ parcels, permits: list, rules, pullId: 'p', now: NOW });
+  assert.equal(bs(hundred(5, (i) => ok(i, { PERMIT_NUM: null }))).ok, true, 'exactly 5 percent is allowed');
+  const r1 = bs(hundred(6, (i) => ok(i, { PERMIT_NUM: 'a@b' })));
+  assert.equal(r1.ok, false);
+  assert.match(r1.problems[0], /6 of 100 permits \(6 percent\) were dropped for an unreadable number, over the limit of 5 percent/);
+  assert.equal(r1.counts.permitsDropped.number, 6);
+  assert.equal(r1.docs, undefined);
+  assert.match(bs(hundred(6, (i) => ok(i, { DATE_ISSUED: 'garbage' }))).problems[0], /unreadable date/);
+  // By design: all older than the window, all unlinked: counted, never refused.
+  const old = Array.from({ length: 100 }, (_, i) => ok(i + 1, { DATE_ISSUED: Date.UTC(2001, 0, 1) }));
+  assert.equal(bs(old).ok, true);
+  assert.equal(bs(old).counts.permitsDropped.window, 100);
+  const unlinked = Array.from({ length: 100 }, (_, i) => ok(i + 1, { SCHEDNUM: null, ADDRESS_NUMBER: '999', ADDRESS_STREETNAME: 'CORNER' }));
+  assert.equal(bs(unlinked).ok, true);
+  assert.equal(bs(unlinked).counts.permitsDropped.unlinked, 100);
+  // The shapes the reviewer found dropped are kept.
+  const shapes = ['2019-COMMCON-0001234', '2020-123456', 'BLD2020-00012345', '202012345678'].map((n, i) => ok(i + 1, { PERMIT_NUM: n }));
+  assert.equal(bs(shapes).counts.permitsStored, 4);
+});
+
+test('a permit dated after the pull is an unreadable date; a permit number is stored once per parcel (the first by object id); the closed-list fields never store service text', () => {
+  const parcels = [parcelAttrs()];
+  const permits = [permitAttrs({ OBJECTID: 9, PERMIT_NUM: 'A-1', VALUATION: 900 }), permitAttrs({ OBJECTID: 2, PERMIT_NUM: 'A-1', VALUATION: 200 }), permitAttrs({ OBJECTID: 3, PERMIT_NUM: 'A-2', DATE_ISSUED: Date.UTC(2099, 0, 1) }),
+    permitAttrs({ OBJECTID: 4, PERMIT_NUM: 'A-3', CLASS: 'Owned by Pat Smith', CANCEL: 'Smith' })];
+  const r = buildDocuments({ parcels, permits, rules: { ...rules, maxDropShare: 50 }, pullId: 'p', now: NOW });
+  assert.equal(r.ok, true);
+  assert.deepEqual([r.counts.permitsStored, r.counts.permitsDropped.duplicate, r.counts.permitsDropped.date], [2, 1, 1]);
+  const stored = Object.values(r.docs).flatMap((d) => d.parcels ?? []).flatMap((e) => e[1]);
+  assert.equal(stored.find((x) => x[0] === 'A-1')[4], 200, 'the first by object id');
+  assert.deepEqual([r.counts.notOnList.permitClass, r.counts.notOnList.cancel], [1, 1]);
+  assert.doesNotMatch(JSON.stringify(r.docs), /Pat Smith|Smith/);
+  assert.ok(JSON.stringify(r.docs).includes('not on the list'));
+  assert.equal(r.docs[STATE_PATH].counts.notOnList.permitClass, 1, 'counted per field in the state');
+  // A parcel whose structure type or class code is not on a list: the marker, counted, and no text.
+  const hostile = buildDocuments({ parcels: [parcelAttrs({ COM_STRUCTURE_TYPE: 'Jordan Q Sample', PROP_CLASS: '2299', D_CLASS: 'Call Jane Doe' })], permits: [], rules, pullId: 'p', now: NOW });
+  assert.equal(hostile.ok, true);
+  assert.deepEqual([hostile.counts.notOnList.structure, hostile.counts.notOnList.classLabel], [1, 1]);
+  assert.doesNotMatch(JSON.stringify(hostile.docs), /Jordan|Jane|Sample/);
 });

@@ -3,12 +3,12 @@
 // request to Denver or to any real host.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDir, put } from './kit.mjs';
 import { fakeDenver, DECIDED } from './denver-fake.mjs';
 import { parcelAttrs, permitAttrs, manyParcels, manyPermits, LICENCE, NOW } from './denver-kit.mjs';
-import { loadDenverRules, STATE_PATH, NOT_DECIDED, ALLOWED_PARAM_KEYS, DOC_KEYS } from '../src/denver.mjs';
+import { loadDenverRules, denverDecision, STATE_PATH, NOT_DECIDED, ALLOWED_PARAM_KEYS, DOC_KEYS } from '../src/denver.mjs';
 import { planDenver, fetchDenver, runDenver, spikeDenver, runImport, readImportFiles, TERMS_CHANGED, MOVED } from '../src/sources/denver.mjs';
 import { readJsonl } from '../src/store.mjs';
 
@@ -224,4 +224,50 @@ test('the file import is not behind the gate: it reads only allow-listed columns
     assert.match(capped.errors[0], /over the cap of 60000/);
     assert.equal(readImportFiles({ fromDir: from, rules }).parcels.length, 4);
   } finally { globalThis.fetch = real; }
+});
+
+test('each of the pull, the plan and the fetch is refused by the gate on its own, with the sentence and no request, whatever else is passed', async () => {
+  const fake = fakeDenver();
+  const planned = { meta: { parcels: { count: 1, edited: 1 }, permits: { count: 1, edited: 1 } } };
+  for (const config of [undefined, { place: { denver: { enabled: true } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2027-99-99: yes" } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2026-12-10" } } }]) {
+    const r = await runDenver({ dir: makeDir(), rules, config, fetchImpl: fake.fetchImpl, now: NOW, sleep, force: true });
+    assert.deepEqual([r.outcome, r.requests, r.errors], ['failed', 0, [NOT_DECIDED]]);
+    await assert.rejects(planDenver({ rules, config, fetchImpl: fake.fetchImpl, sleep, force: true }), (e) => e.message === NOT_DECIDED);
+    await assert.rejects(fetchDenver({ plan: planned, rules, config, fetchImpl: fake.fetchImpl, sleep }), (e) => e.message === NOT_DECIDED);
+    await assert.rejects(spikeDenver({ rules, config, fetchImpl: fake.fetchImpl, sleep }), (e) => e.message === NOT_DECIDED);
+  }
+  assert.equal(fake.calls.length, 0, 'no request from any of them');
+  // A real calendar date and some text after it are required; a decision of that form opens the gate.
+  const good = { place: { denver: { enabled: true, decided: "A principal's decision of 2026-12-10: the terms allow a polite weekly pull." } } };
+  assert.equal(denverDecision(good).allowed, true);
+  for (const bad of ["A principal's decision of 2027-99-99: yes", "A principal's decision of 2026-02-30: yes", "A principal's decision of 2026-12-10", "A principal's decision of 2026-12-10:  ", "A principal's decision of 26-12-10: yes", "a principal's decision of 2026-12-10: yes"]) assert.equal(denverDecision({ place: { denver: { enabled: true, decided: bad } } }).allowed, false, bad);
+});
+
+test('a page that does not advance refuses the pull with nothing stored; and a failed pull counts every request that was sent', async () => {
+  const dir = makeDir();
+  const fake = fakeDenver({ stuck: true, pageCap: 40 });
+  const r = await run(dir, fake);
+  assert.equal(r.outcome, 'failed');
+  assert.match(r.errors[0], /the pages did not advance, so nothing was stored/);
+  assert.deepEqual(walk(join(dir, 'place')), []);
+  assert.ok(fake.dataCalls().length <= 3, `stopped at the second page, not at maxPages (${fake.dataCalls().length})`);
+  assert.equal(r.requests, fake.calls.length, 'every request sent is counted, the page requests included');
+  const f2 = fakeDenver({ failStatus: 400 });
+  const r2 = await run(makeDir(), f2);
+  assert.equal(r2.outcome, 'failed');
+  assert.equal(r2.requests, f2.calls.length);
+  assert.ok(r2.requests > 6);
+});
+
+test('the file import does not follow a symbolic link: it is skipped and counted', () => {
+  const from = makeDir(), outside = makeDir();
+  put(outside, 'parcels.json', { features: [{ attributes: parcelAttrs() }] });
+  put(from, 'real.json', { features: [{ attributes: parcelAttrs({ OBJECTID: 5, SCHEDNUM: '9000000000005' }) }] });
+  symlinkSync(join(outside, 'parcels.json'), join(from, 'linked.json'));
+  const read = readImportFiles({ fromDir: from, rules });
+  assert.deepEqual([read.files, read.symlinks, read.parcels.length], [1, 1, 1]);
+  assert.equal(read.parcels[0].SCHEDNUM, '9000000000005', 'only the real file was read');
+  const r = runImport({ dir: makeDir(), fromDir: from, rules, now: NOW });
+  assert.equal(r.outcome, 'ok');
+  assert.equal(r.counts.parcelsRead, 1);
 });

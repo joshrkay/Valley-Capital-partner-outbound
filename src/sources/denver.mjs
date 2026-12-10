@@ -4,7 +4,7 @@
 // function of denver.json alone (src/denver.mjs) and this module imports no deal module. Nothing textual from a response is stored, returned, printed or logged unless it matches a
 // strict pattern (src/denver.mjs); an error is reduced to one sentence. No console output.
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { getText, pacer, realSleep } from './http.mjs';
 import { startRun, finishRun } from './runlog.mjs';
@@ -39,6 +39,7 @@ export async function planDenver({ state = null, rules, config, fetchImpl = glob
   gate(config);
   const pace = newPace(rules, sleep), tally = { requests: 0 };
   const meta = {};
+  try {
   for (const req of requestList(rules)) {
     await pace();
     const json = await ask(rules, req, { fetchImpl, sleep, pace, tally });
@@ -59,6 +60,7 @@ export async function planDenver({ state = null, rules, config, fetchImpl = glob
       meta[req.layerKey].count = c.count;
     }
   }
+  } catch (e) { if (e && typeof e === 'object') e.requests = tally.requests; throw e; }   // a failed pull still counts every request that was sent
   const quiet = !force && state?.complete === true && state.layers?.parcels?.edited === new Date(meta.parcels.edited).toISOString().slice(0, 10) && state.layers?.permits?.edited === new Date(meta.permits.edited).toISOString().slice(0, 10);
   return { action: quiet ? 'quiet' : 'pull', meta, requests: tally.requests, previous: state };
 }
@@ -70,6 +72,8 @@ export async function fetchDenver({ plan, rules, config, fetchImpl = globalThis.
   gate(config);
   const pace = newPace(rules, sleep), tally = { requests: 0 };
   const rows = { parcels: [], permits: [] };
+  let moved = false;
+  try {
   for (const key of ['parcels', 'permits']) {
     const L = rules.layers[key];
     let after = 0;
@@ -87,12 +91,13 @@ export async function fetchDenver({ plan, rules, config, fetchImpl = globalThis.
     const want = plan.meta[key].count;
     if (want > 0 && Math.abs(rows[key].length - want) / want * 100 > rules.maxRowDropPercent) throw refusal('count_mismatch', `The ${key} layer gave ${rows[key].length} rows but its count said ${want}, so nothing was stored.`);
   }
-  let moved = false;
+
   for (const req of requestList(rules).filter((r) => r.kind === 'layer')) {
     await pace();
     const l = readLayerInfo(await ask(rules, req, { fetchImpl, sleep, pace, tally }), rules.layers[req.layerKey]);
     if (!l.ok || l.edited !== plan.meta[req.layerKey].edited) moved = true;
   }
+  } catch (e) { if (e && typeof e === 'object') e.requests = tally.requests; throw e; }
   return { rows, requests: tally.requests, moved };
 }
 
@@ -130,6 +135,7 @@ export async function runDenver({ dir, rules, config, fetchImpl = globalThis.fet
     logRun(dir, rules, { rowsRead: built.counts.parcelsRead + built.counts.permitsRead, rowsWritten: stored.written, outcome: stored.refused ? 'failed' : undefined, errors: stored.refused ? stored.problems : [] }, now);
     return out({ outcome: stored.refused ? 'failed' : 'ok', action: 'pulled', requests, written: stored.written, bytes: stored.bytes ?? null, counts: built.counts, errors: stored.refused ? stored.problems : [] });
   } catch (e) {
+    requests += Number.isInteger(e?.requests) ? e.requests : 0;
     const msg = e?.reason ? e.message : failure(e);
     logRun(dir, rules, { outcome: 'failed', errors: [msg] }, now);
     return out({ outcome: 'failed', action: 'refused', reason: e?.reason ?? 'failed', requests, written: 0, errors: [msg] });
@@ -206,12 +212,14 @@ const csvValue = (field, raw) => {
   return v;
 };
 export function readImportFiles({ fromDir, rules }) {
-  const result = { parcels: [], permits: [], files: 0, skipped: 0 };
+  const result = { parcels: [], permits: [], files: 0, skipped: 0, symlinks: 0 };
   const pick = (a, L) => Object.fromEntries(L.fields.map((f) => [f, Object.hasOwn(a, f) ? a[f] : null]));
   let seq = 0;
   for (const name of readdirSync(fromDir).sort()) {
     const path = join(fromDir, name);
-    if (!statSync(path).isFile() || !/\.(json|csv)$/i.test(name) || statSync(path).size > rules.maxBytes) { result.skipped += 1; continue; }
+    const st = lstatSync(path);   // a link is never followed: it is skipped and counted
+    if (st.isSymbolicLink()) { result.skipped += 1; result.symlinks += 1; continue; }
+    if (!st.isFile() || !/\.(json|csv)$/i.test(name) || st.size > rules.maxBytes) { result.skipped += 1; continue; }
     const text = readFileSync(path, 'utf8');
     let records;
     if (/\.json$/i.test(name)) {
