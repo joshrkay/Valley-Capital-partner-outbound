@@ -29,7 +29,7 @@ test('review loads only the matching deal and separately scoped ZIP/county evide
  const docs={ [dealPath]:evidence, 'area/state.json':{schema:1,acs5:{vintage:2024,period:'2020-2024'},cbp:{vintage:2023}},
    'area/acs/zcta/802.json':{vintage:2024,geos:{'80202':{B25064_001:[1850,124]}}} };
  const review=await collateralReview({row:row(),load:async(paths)=>{requests.push(paths);return {docs:Object.fromEntries(paths.filter(p=>Object.hasOwn(docs,p)).map(p=>[p,docs[p]]))};}});
- assert.deepEqual(requests,[[dealPath],dealAreaLoads({zip:'80202',county:'08031'})]);
+ assert.deepEqual(requests,[[dealPath],dealAreaLoads({zip:'80202',county:'08031'}),['market-evidence/benchmarks.json']]);
  assert.equal(review.linkedDealId,id);
  assert.equal(review.economics.find(x=>x.field==='income.noi').value,1000000);
  assert.equal(review.area.facts.zip.find(x=>x.id==='B25064_001').value,1850);

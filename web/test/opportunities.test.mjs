@@ -65,10 +65,41 @@ test('selected collateral review reads the exact linked deal only, then its area
  assert.equal(review.area.facts.zip.find(f=>f.id==='B25064_001').value,1850);
  assert.doesNotMatch(JSON.stringify(review),/late_90_plus|"grade":99/);
  const reads=fake.calls.filter(c=>c.path==='documents').map(c=>c.query.or);
- assert.equal(reads.length,3);
+ assert.equal(reads.length,4);
  assert.ok(reads[1].includes(`deals/${id}.json`)&&!reads[1].includes('area/'));
  assert.ok(reads[2].includes('area/')&&!reads[2].includes('deals/'));
+ assert.ok(reads[3].includes('market-evidence/benchmarks.json'));
  fake.calls.length=0;
  const denied=await opportunitiesData({denied:true,client},id);
  assert.equal(denied.kind,'denied');assert.equal(fake.calls.length,0);
+});
+
+test('selected collateral dashboard shows permitted market benchmarks and never uses them as property financials',async()=>{
+ const {importMarketEvidence,MARKET_EVIDENCE_REL}=await import('../../src/opportunities-market.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {readJson}=await import('../../src/store.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'market-dashboard-test-'));
+ try {
+  importMarketEvidence({dir,by:'Example Principal',now:'2025-02-10',records:[{
+    sector:'hospitality',metro:'38060',scope:{kind:'metro',code:'38060'},metric:'adr',unit:'usd-per-occupied-room-night',definition:'Aggregate room revenue per occupied room night.',value:150,
+    period:{start:'2024-10-01',end:'2024-12-31'},source:{publisher:'Invented Publisher',title:'Invented quarterly report',url:'https://example.test/report',retrievedOn:'2025-02-01',approval:{by:'Example Principal',on:'2025-02-02',internalUse:true,method:'manual'}}
+  }]});
+  const fake=fakePostgrest({principals:['pat@example.test']});
+  const client=platformClient({url:'https://example-project.supabase.test',key:'anon-key',accessToken:'user:pat@example.test',fetchImpl:fake.fetchImpl});
+  const put=(path,body)=>fake.docs.set(path,{path,kind:'json',body,text:null,version:1});
+  const key='cmbs:2222222:1';
+  put('sources/edgar/loans.json',{[key]:{key,cik:'2222222',assetNumber:'1',assetLevel:true,period:'2024-12-31',properties:[{name:'Invented Hotel',metro:{cbsa:'38060'},sector:'hospitality'}]}});
+  put(MARKET_EVIDENCE_REL,readJson(join(dir,MARKET_EVIDENCE_REL)));
+  const d=(await opportunitiesData({denied:false,client})).d;
+  assert.ok(!d.review);
+  const detail=(await opportunitiesData({denied:false,client},d.rows[0].reviewId)).d.review;
+  assert.equal(detail.benchmarks.properties[0].benchmarks[0].value,150);
+  assert.equal(detail.benchmarks.properties[0].benchmarks[0].source.publisher,'Invented Publisher');
+  assert.equal(detail.economics.find(f=>f.field==='income.revpar').value,null);
+  assert.equal(detail.fit.rubric.approved,false);
+  const panel=readFileSync(new URL('../app/opportunities/market-benchmarks.jsx',import.meta.url),'utf8');
+  for(const name of ['b.definition','b.period.end','b.source.publisher','b.status','unmatchedScopeCount'])assert.ok(panel.includes(name),name);
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });

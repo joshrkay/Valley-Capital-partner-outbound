@@ -250,10 +250,10 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/opportunities.mjs', 'src/opportunities-collateral.mjs', 'src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/austin.mjs', 'src/place.mjs', 'src/streets.mjs'];   // src/place.mjs: the pure helpers Denver and Austin share (never src/sources/place.mjs). src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
+const DEAL_SRC = ['src/opportunities-market.mjs','src/opportunities.mjs', 'src/opportunities-collateral.mjs', 'src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/austin.mjs', 'src/place.mjs', 'src/streets.mjs'];   // src/place.mjs: the pure helpers Denver and Austin share (never src/sources/place.mjs). src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/rules.mjs', 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
-  'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', 'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs', 'web/lib/deals-austin.mjs',   // the web side
+  'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', 'web/app/opportunities/market-benchmarks.jsx', 'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs', 'web/lib/deals-austin.mjs',   // the web side
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
   'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx', 'web/app/deals/[id]/denver-panel.jsx', 'web/app/deals/[id]/austin-panel.jsx',
 ]);
@@ -323,7 +323,7 @@ export function importProblems(rel, text) {
 }
 
 test('the deal-side modules and the deals pages import only the allow-list; a model-facing or sending import fails, and the checker is itself checked', () => {
-  const files = [...DEAL_SRC, 'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
+  const files = [...DEAL_SRC, 'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', 'web/app/opportunities/market-benchmarks.jsx', ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
   assert.ok(files.length >= 16, `checked ${files.length} files`);
   for (const f of files) assert.deepEqual(importProblems(f, readFileSync(join(ROOT, f), 'utf8')), [], f);
   // Every file the allow-list names exists, so the list cannot go stale and silently allow a path.
@@ -442,7 +442,7 @@ export function closureOf(seeds, read = (f) => (existsSync(join(ROOT, f)) ? read
 }
 
 test('followed in turn, what the deal-side modules and pages import reaches no module that calls a model, sends, or runs a model-facing action', () => {
-  const seeds = [...DEAL_SRC, 'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
+  const seeds = [...DEAL_SRC, 'web/lib/opportunities-pages.mjs', 'web/app/opportunities/page.jsx', 'web/app/opportunities/collateral-review.jsx', 'web/app/opportunities/market-benchmarks.jsx', ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
   const closure = closureOf(seeds);
   assert.ok(closure.size > 25, `the closure has ${closure.size} files`);
   for (const bad of DENY) assert.ok(!closure.has(bad), `${bad} is pulled in by ${closure.get(bad)}`);

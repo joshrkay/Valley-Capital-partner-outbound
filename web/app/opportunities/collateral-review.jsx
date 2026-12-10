@@ -1,3 +1,5 @@
+import MarketBenchmarkPanel from './market-benchmarks.jsx';
+
 const show=(v)=>v===null||v===undefined?'Unknown':String(v);
 const factValue=(f)=>f.value===null?'Unknown':f.field==='income.occupancy'?`${(f.value*100).toFixed(1)}%`:f.field.startsWith('income.')?`$${f.value.toLocaleString('en-US')}`:String(f.value);
 
@@ -28,5 +30,6 @@ export default function CollateralReviewPanel({review:r}) {
         {!r.area.facts[scope]?<p>Unknown</p>:<ul>{r.area.facts[scope].map(f=><li key={f.id}>{f.label}: {f.ok?show(f.value):'Unknown'} {f.ok?(`(${f.unit}; margin ${show(f.margin)})`):''}</li>)}</ul>}
       </div>)}
     </>:<p className="muted">No area facts could be read for this single collateral property.</p>}
+    <MarketBenchmarkPanel evidence={r.benchmarks} unavailable={r.marketEvidenceUnavailable}/>
   </section>;
 }

@@ -9,6 +9,7 @@ import { getPath, validYmd, SOURCES } from './dealfields.mjs';
 import { dealLoads, dealAreaLoads } from './uow.mjs';
 import { areaFor, loadAreaRules, CAVEAT, NOTICE } from './area.mjs';
 import { loadRules } from './rules.mjs';
+import { MARKET_EVIDENCE_REL, marketEvidenceFor } from './opportunities-market.mjs';
 
 export const loadCollateralRubric = (root = REPO) => JSON.parse(readFileSync(join(root, 'origination-rubric.json'), 'utf8'));
 const CRITERIA = ['location','property','liquidity','economics'];
@@ -63,12 +64,24 @@ export async function collateralReview({row,load,rules=loadRules(),now=new Date(
         refreshing:a.refreshing, zip:a.zip.zip, county:a.county.fips, notice:NOTICE,caveat:CAVEAT};
     } catch {areaUnavailable=true;}
   }
+  let benchmarks=null,marketEvidenceUnavailable=false;
+  try {
+    const {docs}=await load([MARKET_EVIDENCE_REL]);
+    const resolvedRow=single?{...row,properties:[{
+      ...p,
+      zip:p.zip&&zip&&p.zip!==zip?null:zip,
+      countyFips:p.countyFips&&county&&p.countyFips!==county?null:county,
+    }]}:row;
+    benchmarks=marketEvidenceFor({row:resolvedRow,stored:docs?.[MARKET_EVIDENCE_REL]??null,rules,now});
+  } catch {marketEvidenceUnavailable=true;}
+  const hasSales=benchmarks?.properties.some(p=>p.benchmarks.some(b=>b.metric==='closed_sales'&&b.status==='current'));
   return {
     id:row.id,fit:row.collateralFit??collateralFitGate(),linkedDealId:deal?.id??null,
     dealUnavailable,areaUnavailable,properties:row.properties, portfolio:!single,
     location:{zip,county}, propertyFacts:facts.filter(x=>x.field.startsWith('property.')),
     economics:facts.filter(x=>x.field.startsWith('income.')),
-    marketLiquidity:{status:'unknown',reason:'No dated local commercial transaction evidence is supplied by this review; Census area facts are context only.'},
-    area,
+    marketLiquidity:hasSales?{status:'needs-principal-review',reason:'Published aggregate sales counts are available; liquidity remains a principal decision.'}:
+      {status:'unknown',reason:'No current dated local commercial transaction evidence is supplied by this review; Census area facts are context only.'},
+    area,benchmarks,marketEvidenceUnavailable,
   };
 }
