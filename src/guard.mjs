@@ -14,19 +14,86 @@ const addDays = (d, n) => new Date((dayNum(d) + n) * DAY).toISOString().slice(0,
 const emailParts = (e) => { const m = String(e ?? '').toLowerCase().match(/^([^@\s]+)@([^@\s]+)$/); return m ? { local: m[1], domain: m[2] } : null; };
 const phrase = (haystackNorm, needle) => { const n = norm(needle); return n.length > 1 && ` ${haystackNorm} `.includes(` ${n} `); };
 
-// A person's name for matching: lower case, punctuation, initials, honorifics and suffixes dropped ("Dr. Jordan A. Sample, Jr." and
-// "jordan sample" are the same name).
+// A person's name for matching, in four sentences. (1) The words of the name: format characters (zero-width, soft hyphen) removed, then folded
+// (NFKD, the Latin accents and the letters of LETTER_FOLD to plain letters, lower case, "&" as "and"), in any script, split at anything that is
+// not a letter or a digit; an initial (one Latin letter or digit) and the honorifics and suffixes of HONORIFICS are dropped, and a comma is only
+// a separator. (2) A name is STORED as those words in the order written, and, only for a name in two scripts, also as its Latin words alone when
+// there are two or more ("Jordan Sample (李明)" also stores "jordan sample"; a Latin part shared by two mixed-script names makes them match each
+// other, as the default branch already did with its lossy form). (3) A name is CHECKED in every order of each stored form (all orders up to four
+// words; above four, as written, reversed and each rotation), so "Garcia Lopez, Maria" is "Maria Garcia Lopez"; against a HASH entry also in the
+// old lossy form (below), so an entry stored before this change still matches. A plain entry (the name in clear) is matched exactly as if it were
+// a hash entry of its own stored forms, without the lossy form (which is what made "Léa Sample" equal "Léo Sample"): one rule for both kinds, so
+// they cannot disagree. (4) The first stored form of an ASCII name is byte for byte what the default branch stores.
+// Known limits, each pinned by a test (test/guard-names.test.mjs): a credential or a title after the name is part of the name ("Jordan Sample
+// MBA", "Jordan Sample, Chief Credit Officer"); a middle name added or dropped is a different name; a name written only in another script matches
+// only itself; and until this branch is merged the default branch's worker does not recognise an entry written by this code for an accented
+// name typed with its accents, or for a dotted "Ph.D.". Institutions keep `norm`.
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'phd', 'cpa', 'cfa']);
-export const nameTokens = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t));
+// Letters that fold to Latin letters without decomposing under NFD. Exported so that the redaction of a name in a text is built from the SAME
+// table the name's tokens are (src/forget.mjs), and the two cannot drift.
+export const LETTER_FOLD = Object.freeze({ ø: 'o', ł: 'l', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i' });
+const FOLD_RE = new RegExp(`[${Object.keys(LETTER_FOLD).join('')}]`, 'g');
+const foldName = (s) => String(s ?? '').replace(/\p{Cf}/gu, '').normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC').toLowerCase().replace(FOLD_RE, (c) => LETTER_FOLD[c]).replace(/\bph\.\s?d\b/g, 'phd').replace(/&/g, ' and ');
+export const foldText = foldName;
+const tokensOf = (s) => foldName(s).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
+const initialOrHonorific = (t) => /^[a-z0-9]$/.test(t) || HONORIFICS.has(t);   // a single non-Latin character can be a whole name, so it stays
+export const nameTokens = (name) => tokensOf(name).filter((t) => !initialOrHonorific(t));
 export const normName = (name) => nameTokens(name).join(' ');
+// The words of a text, folded the same way (honorifics kept, no reordering, initials dropped): to look for a suppressed name in a page.
+export const nameWords = (text) => tokensOf(text).filter((t) => !/^[a-z0-9]$/.test(t));
+// The old, lossy form: every run outside a-z0-9 is a space. It is only ever CHECKED against hash entries, never stored.
+const legacyTokens = (name) => norm(name).split(' ').filter((t) => t.length > 1 && !HONORIFICS.has(t));
+const isLatin = (t) => /^[\p{Script=Latin}\p{N}\p{M}]+$/u.test(t);
+// The token lists a name is stored as: [0] the words in the order written; then, for a name in two scripts, its Latin words alone (two or more).
+export function storedForms(name) {
+  const toks = nameTokens(name);
+  if (!toks.length) return [];
+  const latin = toks.filter(isLatin);
+  return latin.length >= 2 && latin.length < toks.length ? [toks, latin] : [toks];
+}
+// Every order of a token list: all orders up to four tokens; above four, as written, reversed and each rotation.
+const orders = (t) => {
+  if (t.length <= 1) return [t];
+  if (t.length > 4) return [t, [...t].reverse(), ...t.slice(1).map((_, i) => [...t.slice(i + 1), ...t.slice(0, i + 1)])];
+  return t.flatMap((x, i) => orders([...t.slice(0, i), ...t.slice(i + 1)]).map((r) => [x, ...r]));
+};
+const joined = (lists) => lists.flatMap((l) => orders(l).map((o) => o.join(' ')));
 
 // Suppression without plain text (PRD E7-S3): a forgotten person stays suppressed as hashes, so the list never holds their name or
 // address, and the guard still matches them. An address is hashed alone; a person with each name the institution goes by (its name,
 // aliases and key), so the same name at another bank is someone else. A plain person entry, hashed, matches the name anywhere, as before.
 const H = (s) => `sha256:${createHash('sha256').update(`valley-outbound|${s}`).digest('hex')}`;
 export const emailHashes = (email) => { const e = String(email ?? '').trim().toLowerCase(); return e ? [H(`email|${e}`)] : []; };
-export const nameHashes = (name) => { const n = normName(name); return n ? [H(`person|${n}`)] : []; };
-export const personHashes = (name, institutions = []) => { const n = normName(name); return n ? [...new Set(institutions.map(norm).filter(Boolean))].map((i) => H(`person-at|${n}|${i}`)) : []; };
+const instsOf = (institutions) => [...new Set(institutions.map(norm).filter(Boolean))];
+// To MATCH: every order of each stored form, and of the old form. To STORE a new entry: the stored forms, the written order first.
+const checkForms = (name) => [...new Set([...joined(storedForms(name)), ...(legacyTokens(name).length ? joined([legacyTokens(name)]) : [])])];
+export const nameHashes = (name) => checkForms(name).map((n) => H(`person|${n}`));
+export const personHashes = (name, institutions = []) => checkForms(name).flatMap((n) => instsOf(institutions).map((i) => H(`person-at|${n}|${i}`)));
+export const nameHashesStored = (name) => storedForms(name).map((l) => H(`person|${l.join(' ')}`));
+export const personHashesStored = (name, institutions = []) => storedForms(name).flatMap((l) => instsOf(institutions).map((i) => H(`person-at|${l.join(' ')}|${i}`)));
+// A plain entry's stored forms, kept on the entry object (the list can be long and is read often).
+const PLAIN_FORMS = new WeakMap();
+const plainForms = (e) => { let c = PLAIN_FORMS.get(e); if (!c || c.v !== e.value) { c = { v: e.value, f: storedForms(e.value).map((l) => l.join(' ')) }; PLAIN_FORMS.set(e, c); } return c.f; };
+// Two names are the same person when the stored forms of either meet the check forms of the other (new tokeniser, no lossy form).
+export function sameName(a, b) {
+  const fa = storedForms(a).map((l) => l.join(' '));
+  const fb = storedForms(b).map((l) => l.join(' '));
+  if (!fa.length || !fb.length) return false;
+  const ca = new Set(joined(storedForms(a)));
+  const cb = new Set(joined(storedForms(b)));
+  return fa.some((f) => cb.has(f)) || fb.some((f) => ca.has(f));
+}
+// A matcher for one typed name: its check forms are worked out once, and each entry is then one lookup. Returns (entry) => boolean.
+export function nameMatcher(name, institutions = []) {
+  const forms = storedForms(name);
+  if (!forms.length) return () => false;
+  const fresh = new Set(joined(forms));
+  const lossy = legacyTokens(name).length ? joined([legacyTokens(name)]) : [];
+  const insts = instsOf(institutions);
+  let hs = null;
+  const hashSet = () => (hs ??= new Set([...fresh, ...lossy].flatMap((f) => [H(`person|${f}`), ...insts.map((i) => H(`person-at|${f}|${i}`))])));
+  return (e) => !!e && e.type === 'person' && ((!!e.value && plainForms(e).some((f) => fresh.has(f))) || (Array.isArray(e.hashes) && e.hashes.length > 0 && e.hashes.some((h) => hashSet().has(h))));
+}
 const hit = (e, hashes) => Array.isArray(e.hashes) && hashes.some((h) => e.hashes.includes(h));
 
 // Which suppression entry, if any, covers this address or this person at this institution. Shared by the guard and by the functions
@@ -37,9 +104,8 @@ export function suppressedEmail(entries, email) {
   return entries.find((x) => x?.type === 'email' && ((x.value && String(x.value).toLowerCase() === e) || hit(x, emailHashes(e)))) ?? null;
 }
 export function suppressedPerson(entries, name, institutions = []) {
-  if (!normName(name)) return null;
-  const hs = [...nameHashes(name), ...personHashes(name, institutions)];
-  return entries.find((x) => x?.type === 'person' && ((x.value && norm(x.value) === norm(name)) || hit(x, hs))) ?? null;
+  const match = nameMatcher(name, institutions);
+  return entries.find((x) => x?.type === 'person' && match(x)) ?? null;
 }
 
 // The kill switch outside config.json: a KILL file (on the platform, a KILL document) or OUTBOUND_KILL=1. checkTouch adds config.killSwitch.
@@ -88,12 +154,13 @@ export function checkTouch(touch, ctx) {
   // 4. Suppression.
   const instNorm = norm(touch.institution);
   const textNorm = norm(touch.text ?? '');
+  const personMatch = nameMatcher(person.name, [touch.institution, ...(touch.aliases ?? []), touch.institutionKey]);   // worked out once, not per entry
   for (const e of ctx.suppression) {
     const names = [e.value, ...(e.aliases ?? [])];
     const why = `${e.reason ?? 'suppressed'}${e.added ? `, added ${e.added}` : ''}`;
     if (e.type === 'email' && em && suppressedEmail([e], `${em.local}@${em.domain}`)) err('SUPPRESSED_EMAIL', `This address is suppressed (${why}).`);
     if (e.type === 'domain' && em && (em.domain === String(e.value).toLowerCase() || em.domain.endsWith(`.${String(e.value).toLowerCase()}`))) err('SUPPRESSED_DOMAIN', `This domain is suppressed (${why}).`);
-    if (e.type === 'person' && suppressedPerson([e], person.name, [touch.institution, ...(touch.aliases ?? []), touch.institutionKey])) err('SUPPRESSED_PERSON', `This person is suppressed (${why}).`);
+    if (e.type === 'person' && personMatch(e)) err('SUPPRESSED_PERSON', `This person is suppressed (${why}).`);
     if (e.type === 'institution' && names.some((n) => norm(n) === instNorm || norm(n) === norm(touch.accountId) || (norm(n).length > 3 && phrase(instNorm, n)))) err('SUPPRESSED_INSTITUTION', `This institution is suppressed (${why}).`);
     if (e.type === 'asset' && names.some((n) => phrase(textNorm, n))) err('SUPPRESSED_ASSET_NAMED', `The text names an asset or party under NDA, bid or hold (${why}). Remove it.`);
   }
@@ -289,4 +356,38 @@ export function dueList(accounts, ctx, { date, sender }) {
     const probe = checkTouch(touchFromAccount(a, { channel: expected.channel, step: expected.step, date, sender }), ctx);
     return { accountId: a.id, step: expected.step, channel: expected.channel, state: probe.allowed ? 'due' : 'blocked', due: probe.next?.due ?? null, blockedBy: probe.errors.map((e) => e.code) };
   });
+}
+
+// A regular-expression pattern for one name token (already folded: lower case, plain letters) that also matches the token as it is written
+// with accents or with the letters of LETTER_FOLD ("oyvind" matches "Øyvind", "gross" matches "Groß"). Built from the same table the tokens
+// are folded with. mode: 'lower' (the letters as they are), 'cap' (first letter capital), 'upper' (all capitals).
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const VARIANTS = (() => {
+  const m = {};
+  const add = (base, ch) => { (m[base] ??= new Set()).add(ch); };
+  for (let c = 0xc0; c <= 0x24f; c++) { const ch = String.fromCodePoint(c); const base = ch.normalize('NFD').replace(/\p{M}/gu, ''); if (/^[A-Za-z]$/.test(base)) add(base.toLowerCase(), ch); }
+  for (const [ch, v] of Object.entries(LETTER_FOLD)) if (v.length === 1) { add(v, ch); add(v, ch.toUpperCase()); }
+  return m;
+})();
+const MULTI = Object.entries(LETTER_FOLD).filter(([, v]) => v.length > 1).map(([ch, v]) => [v, ch]);
+export function namePattern(token, mode = 'lower') {
+  const chars = [...String(token)];
+  let out = '';
+  for (let i = 0; i < chars.length;) {
+    const upper = mode === 'upper' || (mode === 'cap' && i === 0);
+    const rest = chars.slice(i).join('');
+    const multi = MULTI.find(([v]) => rest.startsWith(v));
+    if (multi) {
+      const [v, ch] = multi;
+      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)})`;
+      i += v.length;
+      continue;
+    }
+    const c = chars[i];
+    const lc = c.toLowerCase();
+    const alts = [...(VARIANTS[lc] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
+    out += alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+    i++;
+  }
+  return out;
 }

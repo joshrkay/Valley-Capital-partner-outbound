@@ -1,0 +1,169 @@
+{
+  "_note": "The hotel brand families (PRD E22, the brand route; docs/sba-504.md; src/brands.mjs): for each family, the parent company a principal approaches and the exact franchise names the SBA's 504 file gives for it. src/routes.mjs builds one brand route per CONFIRMED family (rolling its franchise names up, naming the parent) and one per franchise name for any name no confirmed family covers. A rule file: COMPANIES only, NO person and NO prospect data; an unknown field is refused on load, so a contact cannot be pasted in. FIELDS: id (lowercase, hyphens); name (the family); parent (the parent company to approach); franchiseNames (each exactly as the SBA's file gives it); sourceUrl (the public page where a principal confirmed the parent: never a login, a portal, a members-only page or a tracking link; refused on load); checkedOn (the day a principal checked it, YYYY-MM-DD); note. MATCHING is equality on the WHOLE string after the engine's normal form (letters and digits, case ignored): nothing is split and nothing is fuzzy. The SBA's file often gives one field that lists several variants of a brand separated by '/', '-' or ',', and the same brand under several such strings: so a family lists every whole string it covers, and the franchise names below, written from general knowledge, will mostly NOT match the real strings. That is expected: run outbound sba504 brands (or open the SBA 504 page) to see every string the stored loans carry, with the ones no confirmed family covers marked, and copy each into its family. An entry is CONFIRMED only when ALL hold: no confirm marker in its text (a [CONFIRM] in brackets, a TODO, 'to be confirmed'), a sourceUrl that passes the check, a checkedOn that is a real date and not in the future, and at least one franchise name. Any other entry is a PLACEHOLDER: checked on load, never used, and not an error. EVERY ENTRY BELOW IS A PLACEHOLDER; nothing was fetched or read from any data file to write it. A franchise name may be listed under one family only.",
+  "families": [
+    {
+      "id": "marriott-family",
+      "name": "Marriott brands",
+      "parent": "Marriott International",
+      "franchiseNames": [
+        "Courtyard",
+        "Fairfield Inn",
+        "Fairfield Inn & Suites",
+        "Residence Inn",
+        "SpringHill Suites",
+        "TownePlace Suites",
+        "Four Points",
+        "Moxy"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "hilton-family",
+      "name": "Hilton brands",
+      "parent": "Hilton Worldwide Holdings",
+      "franchiseNames": [
+        "Hampton Inn",
+        "Hampton Inn & Suites",
+        "Hilton Garden Inn",
+        "Homewood Suites",
+        "Home2 Suites",
+        "Embassy Suites",
+        "Tru by Hilton",
+        "DoubleTree"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "ihg-family",
+      "name": "IHG brands",
+      "parent": "IHG Hotels & Resorts",
+      "franchiseNames": [
+        "Holiday Inn Express",
+        "Holiday Inn Express & Suites",
+        "Holiday Inn",
+        "Candlewood Suites",
+        "Staybridge Suites",
+        "Crowne Plaza",
+        "Hotel Indigo",
+        "avid hotels"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "wyndham-family",
+      "name": "Wyndham brands",
+      "parent": "Wyndham Hotels & Resorts",
+      "franchiseNames": [
+        "Days Inn",
+        "Super 8",
+        "La Quinta",
+        "Ramada",
+        "Microtel",
+        "Baymont",
+        "Wingate",
+        "Travelodge",
+        "Howard Johnson",
+        "Hawthorn Suites"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "choice-family",
+      "name": "Choice brands",
+      "parent": "Choice Hotels International",
+      "franchiseNames": [
+        "Comfort Inn",
+        "Comfort Suites",
+        "Quality Inn",
+        "Sleep Inn",
+        "Econo Lodge",
+        "Clarion",
+        "MainStay Suites",
+        "Cambria Hotels",
+        "Rodeway Inn",
+        "Suburban Extended Stay",
+        "WoodSpring Suites"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "best-western-family",
+      "name": "Best Western brands",
+      "parent": "Best Western Hotels & Resorts",
+      "franchiseNames": [
+        "Best Western",
+        "Best Western Plus",
+        "Best Western Premier",
+        "SureStay",
+        "SureStay Plus",
+        "SureStay Studio"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "hyatt-family",
+      "name": "Hyatt brands",
+      "parent": "Hyatt Hotels Corporation",
+      "franchiseNames": [
+        "Hyatt Place",
+        "Hyatt House",
+        "Hyatt Regency",
+        "Hyatt Centric"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "g6-family",
+      "name": "G6 brands",
+      "parent": "G6 Hospitality",
+      "franchiseNames": [
+        "Motel 6",
+        "Studio 6"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "radisson-family",
+      "name": "Radisson brands",
+      "parent": "Radisson Hotel Group",
+      "franchiseNames": [
+        "Radisson",
+        "Radisson Inn",
+        "Country Inn & Suites",
+        "Park Inn"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    },
+    {
+      "id": "red-roof-family",
+      "name": "Red Roof brands",
+      "parent": "Red Roof Inns",
+      "franchiseNames": [
+        "Red Roof Inn",
+        "Red Roof PLUS+",
+        "Red Roof Inn & Suites"
+      ],
+      "sourceUrl": null,
+      "checkedOn": null,
+      "note": "PLACEHOLDER [CONFIRM]. The parent and the franchise names are written from general knowledge, not from any file. A principal confirms the parent on its public corporate page, fills in sourceUrl and checkedOn, adds the franchise names exactly as the SBA's 504 file gives them (outbound sba504 brands lists them), and removes [CONFIRM]."
+    }
+  ]
+}

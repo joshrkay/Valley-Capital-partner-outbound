@@ -9,5 +9,11 @@ data/
 /intermediaries/
 /market/
 /loans/
+/contactbook/
+/people/
 KILL
 .DS_Store
+
+# Agent worktrees and a linked node_modules (a symlink is not matched by "node_modules/").
+.claude/worktrees/
+node_modules

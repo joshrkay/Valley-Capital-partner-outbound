@@ -56,6 +56,16 @@ test('Status leads with the health line and sending, keeps the raw tables under 
   assert.doesNotMatch(view, /Kill switch ON|Kill switch off/);
 });
 
+test('Status can queue the SBA 504 pull (with a force box), names it in plain words, and says it is for principals only; there is no screen for its data', () => {
+  const src = readFileSync(join(WEB, 'app/status/status-view.jsx'), 'utf8');
+  assert.match(src.slice(src.indexOf('export default function StatusView')), /action=\{queueSba504Action\}/);
+  assert.match(src, /name="force"/);
+  assert.equal(jobLabel('sources.sba504'), 'SBA 504 first mortgages');
+  assert.equal(sourceLabel('sba504'), 'SBA 504 first mortgages');
+  assert.match(QUEUE_HELP.sba504, /For principals only; never scored\.$/);
+  assert.match(readFileSync(join(WEB, 'app/status/actions.js'), 'utf8'), /queueSba504Action[\s\S]*ops\.queueSba504\(ctx\.client, \{ force: fd\.get\('force'\) === 'on' \}\)/);
+});
+
 test('Senders: ready to send first, with the one thing to fix; jargon only in the help line', () => {
   const page = readFileSync(join(WEB, 'app/senders/page.jsx'), 'utf8');
   assert.ok(page.indexOf('Ready to send') < page.indexOf('h-senders'), 'readiness before the senders');

@@ -12,6 +12,7 @@ import { LOADS } from '../src/uow.mjs';
 import { platformClient } from '../src/platform/client.mjs';
 import { fakePostgrest } from './postgrest-fake.mjs';
 
+const TIE = { cert: '101', names: ['Zephyr Test Bank'], ciks: ['1'] };   // the SEC filer in these fixtures (CIK 1) is confirmed for the bank
 const NOW = new Date('2026-12-09T12:00:00Z');
 const buybox = loadJson('buybox.json');
 const M = () => models();
@@ -23,8 +24,8 @@ const NEWS = 'https://news.example.test/story';
 const SNIP = 'In the second quarter, the hotel loan of $6.0 million was placed on non-accrual status. Pat Sample was named chief credit officer.';
 const fact = (over = {}) => ({ topic: 'problem_loan', scope: 'loan', statement: 'A hotel loan was placed on non-accrual.', sourceUrl: SEC, sourceDate: '2026-08-01', quote: 'the hotel loan of $6.0 million was placed on non-accrual status', amountUsd: 6000000, propertyType: 'hospitality', ...over });
 const person = (over = {}) => fact({ topic: 'person', scope: 'category', statement: 'Pat Sample is the chief credit officer.', sourceUrl: SITE, quote: 'Pat Sample, Chief Credit Officer', personName: 'Pat Sample', personTitle: 'Chief Credit Officer', amountUsd: null, propertyType: null, ...over });
-const results = [{ url: SEC, snippet: SNIP }, { url: SITE, snippet: 'Pat Sample, Chief Credit Officer' }, { url: NEWS, snippet: SNIP }];
-const check = (facts, extra = {}) => checkFacts({ facts, results, cfg, now: NOW, bankSite: 'zephyr101.test', ...extra });
+const results = [{ url: SEC, snippet: SNIP }, { url: SITE, snippet: 'Pat Sample, Chief Credit Officer' }, { url: NEWS, snippet: `Zephyr Test Bank reported: ${SNIP}` }];
+const check = (facts, extra = {}) => checkFacts({ tie: TIE, facts, results, cfg, now: NOW, bankSite: 'zephyr101.test', ...extra });
 const verdicts = (facts) => computeVerdicts({ facts, buybox, cfg }).verdicts;
 const kept = (facts) => check(facts).kept;
 
@@ -42,6 +43,7 @@ function world({ items = [bank(101), bank(102), bank(103)], decisions = {}, supp
   put(dir, 'candidates/decisions.json', decisions);
   put(dir, 'suppression.json', { entries: suppression });
   put(dir, 'sources/fdic/institutions.json', { 101: { NAME: 'x', WEBADDR: 'www.zephyr101.test' } });
+  put(dir, 'sources/edgar/filers.json', Object.fromEntries([101, 102, 103, 104, 105].map((c) => [`fdic:${c}`, { bank: `fdic:${c}`, ciks: { '0000000001': { status: 'confirmed', filer: 'Zephyr Holdings' } } }])));
   return dir;
 }
 const run = (dir, params, f, over = {}) => runSweep({ dir, models: M(), buybox, params, env: KEY, fetchImpl: f.fetchImpl, now: NOW, sleep: async () => {}, ...over });
@@ -130,7 +132,7 @@ function platformWorld(items = [bank(101), bank(102), bank(103)]) {
   const seed = (path, body) => fakePg.docs.set(path, { path, kind: 'json', body, text: null, version: 1 });
   seed('candidates/latest.json', { latestRepdte: '20260930', provisional: false, items });
   seed('suppression.json', { entries: [] });
-  seed('sources/fdic/institutions.json', {});
+  seed('sources/fdic/institutions.json', {}); seed('sources/edgar/filers.json', { 'fdic:101': { ciks: { '0000000001': { status: 'confirmed', filer: 'Zephyr Holdings' } } } });
   const base = platformClient({ url: 'https://example-project.supabase.test', key: 'service', fetchImpl: fakePg.fetchImpl });
   return { fakePg, seed, base };
 }
@@ -215,7 +217,7 @@ test('a person fact from a press site is dropped and counted; an event may cite 
   const r = check([person({ sourceUrl: NEWS }), fact({ topic: 'event', scope: 'category', statement: 'The bank named a new chief credit officer.', sourceUrl: NEWS, personName: 'Pat Sample', personTitle: 'Chief Credit Officer' })]);
   assert.deepEqual([r.dropped.personNotPrimary, r.kept.map((f) => f.topic)], [1, ['event']]);
   assert.equal(computeVerdicts({ facts: r.kept, buybox, cfg }).verdicts.decisionMaker, false);
-  const sec = check([person({ sourceUrl: SEC }), person({ sourceUrl: 'https://efr.fdic.gov/x' })], { results: [...results, { url: 'https://efr.fdic.gov/x', snippet: '' }] });
+  const sec = check([person({ sourceUrl: SEC }), person({ sourceUrl: 'https://efr.fdic.gov/x' })], { results: [...results, { url: 'https://efr.fdic.gov/x', snippet: 'Zephyr Test Bank' }] });
   assert.deepEqual(sec.kept.map((f) => f.primary), [true, true]);
 });
 
@@ -229,7 +231,7 @@ test('phone numbers are caught by form and context; dollar amounts, file numbers
 
 test('a mailto: or tel: source link is dropped as unparseable', () => {
   const urls = ['mailto:pat@zephyr101.test', 'tel:+13035550100'];
-  const r = checkFacts({ facts: urls.map((sourceUrl) => fact({ sourceUrl })), results: urls.map((url) => ({ url, snippet: '' })), cfg, now: NOW });
+  const r = checkFacts({ tie: TIE, facts: urls.map((sourceUrl) => fact({ sourceUrl })), results: urls.map((url) => ({ url, snippet: '' })), cfg, now: NOW });
   assert.deepEqual([r.kept.length, r.dropped.unparseable], [0, 2]);
 });
 
@@ -258,7 +260,7 @@ test('only identity "identified" yields facts; "unsure", an unknown value and a 
 test('filing hosts: sec.gov and the FDIC securities filings site; efr.fdic.gov is primary but not a filing host', () => {
   assert.deepEqual(cfg.filingHosts, ['sec.gov', 'securitiesfilings.fdicconnect.fdic.gov']);
   const u = 'https://securitiesfilings.fdicconnect.fdic.gov/doc/1', e = 'https://efr.fdic.gov/doc/2';
-  const r = (url) => checkFacts({ facts: [fact({ sourceUrl: url })], results: [{ url, snippet: '' }], cfg, now: NOW }).kept;
+  const r = (url) => checkFacts({ tie: TIE, facts: [fact({ sourceUrl: url })], results: [{ url, snippet: 'Zephyr Test Bank' }], cfg, now: NOW }).kept;
   assert.equal(verdicts(r(u)).publishesFilings, true);
   assert.equal(verdicts(r(e)).publishesFilings, false);
   assert.equal(r(e)[0].primary, true);

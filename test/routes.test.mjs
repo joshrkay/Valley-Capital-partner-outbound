@@ -220,7 +220,7 @@ test('the order comes from routes.json, and the same inputs give the same routes
   assert.equal(strip(a), strip(b));
   assert.deepEqual(a.routes.map((r) => r.rank), [1, 2, 3, 4, 5]);
   assert.ok(a.routes.every((r) => /^r-(direct|[0-9a-f]{10})$/.test(r.id)), 'route ids carry no name');
-  const flipped = R(); flipped.routes.order.types = ['direct', 'forum', 'advisor', 'counsel', 'board'];
+  const flipped = R(); flipped.routes.order.types = ['direct', 'forum', 'advisor', 'counsel', 'board', 'brand'];
   assert.deepEqual(build(dir, { rules: flipped }).routes.map((r) => r.type), ['direct', 'forum', 'advisor', 'counsel', 'board']);
   assert.deepEqual(build(dir, { rules: flipped }).routes.map((r) => r.id), [...a.routes.map((r) => r.id)].reverse(), 'ids do not depend on the order');
   // Within a type: the stronger tier first, then current before not.
@@ -515,8 +515,8 @@ test('parity: building, choosing and removing store the same thing on a data fol
   const scrub = (v) => JSON.parse(JSON.stringify(v).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<ts>'));
   const a = world(), b = world();
   const steps = [
-    [routesLoads(ID), (dir) => buildRoutes({ dir, id: ID, rules, now: NOW, env: {} })],
-    [routesLoads(ID), (dir) => chooseRoute({ dir, id: ID, routeId: readJson(join(dir, 'routes', `${ID}.json`)).routes[0].id, by: BY, rules, now: NOW, env: {} })],
+    [routesLoads(ID, KEY), (dir) => buildRoutes({ dir, id: ID, rules, now: NOW, env: {} })],
+    [routesLoads(ID, KEY), (dir) => chooseRoute({ dir, id: ID, routeId: readJson(join(dir, 'routes', `${ID}.json`)).routes[0].id, by: BY, rules, now: NOW, env: {} })],
     [LOADS.network, (dir) => removeNetworkEntry({ dir, id: 'np-2', by: BY, now: NOW })],
   ];
   for (const [prefixes, fn] of steps) {

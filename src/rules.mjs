@@ -4,8 +4,9 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO, SITE } from './paths.mjs';
+import { loadBrandsSafe } from './brands.mjs';
 
-const json = (p) => JSON.parse(readFileSync(p, 'utf8'));
+const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch (e) { if (e instanceof SyntaxError) throw new Error(`${p} is not valid JSON (${e.message}). Every command reads it: fix or restore the file.`); throw e; } };
 
 // Turns a list of website source files (relative paths) into the site's page addresses: src/pages/banks/index.astro -> /banks/
 export function pagePaths(relFiles) {
@@ -44,6 +45,7 @@ export function loadRules(root = REPO) {
     scoring: o('scoring.json'),
     triage: o('triage.json'),
     routes: o('routes.json'),
+    brands: loadBrandsSafe(root),   // the hotel brand families (brands.json): companies only; used by the brand route (src/routes.mjs), never by a model. A mistake in the file is held as brands.error and stops only the commands that use brands (needBrands)
     desk: json(join(site, 'desk/lint.json')),
     bankAvoid: siteRules.rules.find((r) => r.scope === '/banks/')?.avoid ?? [],
     pages: sitePages(site),

@@ -88,13 +88,34 @@ async function listCandidateRows(client, { tier, metro } = {}) {
 export async function candidateDetail(client, key) {
   const item = await client.candidate(need(key, 'A candidate key'));
   if (!item) return null;
-  const [{ candidates, paper }, loansMod, counties, rules] = await Promise.all([mods(), engine('src/loans.mjs'), engine('src/counties.mjs'), loadRules()]);
-  let rel = null, loanRel = null;
-  try { rel = paper.paperRel(key); loanRel = loansMod.loanBankRel(key); } catch { rel = null; loanRel = null; }   // not a bank key: no record
-  const snap = await client.load(['suppression.json', 'candidates/decisions.json', 'candidates/aliases.json', ...(rel ? [rel, loanRel, loansMod.LOAN_STATE_REL] : [])]);
+  const [{ candidates, paper }, loansMod, counties, rules, sbaMod] = await Promise.all([mods(), engine('src/loans.mjs'), engine('src/counties.mjs'), loadRules(), engine('src/sba504.mjs')]);
+  let rel = null, loanRel = null, sbaRel = null;
+  try { rel = paper.paperRel(key); loanRel = loansMod.loanBankRel(key); sbaRel = sbaMod.sba504BankRel(key); } catch { rel = null; loanRel = null; sbaRel = null; }   // not a bank key: no record
+  const snap = await client.load(['suppression.json', 'candidates/decisions.json', 'candidates/aliases.json', ...(rel ? [rel, loanRel, loansMod.LOAN_STATE_REL, sbaRel] : [])]);
   const suppressed = !!candidates.suppressedBy(item, snap.docs['suppression.json']?.entries ?? [], snap.docs['candidates/aliases.json'] ?? {});
   const watched = counties.watchedCounties({ config: rules.config.counties, state: snap.docs[loansMod.LOAN_STATE_REL] ?? {} });
-  return { item, decision: (snap.docs['candidates/decisions.json'] ?? {})[key] ?? null, suppressed, paper: rel ? snap.docs[rel] ?? null : null, loans: loanRel ? snap.docs[loanRel] ?? null : null, watched };
+  const people = await peopleDetail(client, key);
+  return { item, decision: (snap.docs['candidates/decisions.json'] ?? {})[key] ?? null, suppressed, paper: rel ? snap.docs[rel] ?? null : null, loans: loanRel ? snap.docs[loanRel] ?? null : null, sba504: sbaRel ? snap.docs[sbaRel] ?? null : null, watched, people };
+}
+
+// The people directory's seat table for a bank's page (docs/people-directory.md): the bank's one document (people/fdic-<CERT>.json), read with the
+// principal's own token like every other document, and turned into the table by the engine's own function (src/people.mjs seatTableFrom). Its own
+// load, so a failure (or a key that is not a bank) hides only the card, never the page. Nothing is written, and nothing is requested from anyone.
+export async function peopleDetail(client, key) {
+  try {
+    const [pe, rules] = await Promise.all([engine('src/people.mjs'), loadRules()]);
+    const loads = pe.peopleLoads('show', key);
+    const snap = await client.load(loads);
+    // The suppression list is read with the directory: a person suppressed after a build is hidden here, and counted, never named.
+    // Fail closed. A missing suppression list is no suppressions; one whose entries are not a list is unreadable, and then nobody is shown. A directory
+    // document that is not a directory (or whose rejected list is not a list of strings) is damaged, and is said to be.
+    const sup = snap.docs['suppression.json'];
+    const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+    const supOk = sup === undefined || sup === null || (isObj(sup) && Array.isArray(sup.entries));
+    const doc = snap.docs[loads[0]];
+    const damaged = doc !== undefined && doc !== null && !(isObj(doc) && Array.isArray(doc.people) && (doc.rejected === undefined || (Array.isArray(doc.rejected) && doc.rejected.every((h) => typeof h === 'string'))));
+    return pe.seatTableFrom({ doc: damaged ? null : doc ?? null, rules: { ...rules, people: pe.loadPeopleRules() }, institutionKey: key, today: new Date().toISOString().slice(0, 10), suppression: supOk ? sup?.entries ?? [] : [], suppressionOk: supOk, damaged });
+  } catch { return null; }
 }
 
 // The county rows for System status (docs/county-loans.md): each watched county's last run, documents read, new this week and matched to
@@ -451,6 +472,104 @@ export async function outcomesOverview(client, { now = new Date() } = {}) {
 
 export const queueSources = (client) => client.enqueue('sources.fdic', {});
 export const queueEdgar = (client) => client.enqueue('sources.edgar', {});
+// SBA 504 first mortgages (docs/sba-504.md). No filters: the standing view is refreshed (the worker does nothing more when the SBA's
+// catalogue shows the as-of date already stored, unless `force`). With filters and a name: an ad hoc search, stored as
+// sba504/searches/<name>.json. The parameters are checked here with the engine's own rules, so a bad filter is refused before it is queued,
+// and again by the worker.
+export async function queueSba504(client, { force = false, filters, name } = {}) {
+  const [S, rules] = await Promise.all([engine('src/sba504.mjs'), loadRules()]);
+  const searching = !!(filters && Object.keys(filters).length);
+  // The institutions and aliases decide whether a name that reads like a person's is a bank's (lenderPolicy), so a refusal here is the worker's.
+  const snap = searching ? await client.load(['sources/fdic/institutions.json', 'candidates/aliases.json']) : { docs: {} };
+  const lenders = S.lenderMatcher({ institutions: snap.docs['sources/fdic/institutions.json'] ?? {}, aliases: snap.docs['candidates/aliases.json'] ?? {} }).policy;
+  const params = S.jobParams({ ...(force ? { force: true } : {}), ...(searching ? { filters, name } : {}) }, S.sba504Rules({ config: rules.config.sba504, buybox: rules.buybox, metros: rules.metros }), { lenders });
+  // A name already in use is refused here (and again by the worker, which would fail the job): a saved search is never replaced by a queued one.
+  if (params.name) {
+    const rel = S.searchRel(params.name);
+    if ((await client.load([rel])).docs[rel]) throw new Error(`A saved search named "${params.name}" already exists. Choose another name.`);
+  }
+  return client.enqueue('sources.sba504', params);
+}
+
+// ---- SBA 504 first mortgages: the search page (docs/sba-504.md; src/sba504.mjs) -----------------------------------------------------
+// Every read is the engine's own function over stored documents, read as the principal: the standing view from sba504/loans.json, an ad
+// hoc search over the base (sba504/base/<cbsa>.json, only the metros the search names), or a saved search. Nothing here downloads or
+// waits for the worker. A search the stored data cannot answer (a place outside the stored metros, a status it does not keep) comes back as
+// kind 'outside' with the reasons, never as a partial list. Context for principals only.
+const SBA_SAVED = 'path,name:body->>name,asOf:body->>asOf,builtAt:body->>builtAt,filters:body->filters,counts:body->counts';
+async function sbaContext() {
+  const [S, rules] = await Promise.all([engine('src/sba504.mjs'), loadRules()]);
+  const R = S.sba504Rules({ config: rules.config.sba504, buybox: rules.buybox, metros: rules.metros });
+  return { S, rules, R, metros: rules.metros.metros.map((m) => ({ cbsa: m.cbsa, label: m.label })), sectors: R.allSectors.map((s) => s.sector) };
+}
+// The banks the app has a page for (the latest scoring run's), by key. A failure gives an empty set: names then show without links.
+async function knownBankKeys(rest) {
+  if (!rest) return new Set();
+  try { return new Set((await rest.get('candidates', { select: 'key', limit: 2000 })).map((r) => r.key)); } catch { return new Set(); }
+}
+// The saved searches, without their loans: name, as-of date, filters and counts, read by JSON path.
+export async function sba504SavedList(rest) {
+  if (!rest) return [];
+  try { return await rest.get('documents', { select: SBA_SAVED, or: '(path.like."sba504/searches/*")', order: 'path', limit: 200 }); } catch { return []; }
+}
+
+// The page's data. `filters` are the engine's filters as the form gave them (web/lib/sba504-view.mjs readQuery); `saved` names a saved search.
+// kind: 'none' (no SBA file read yet) | 'standing' | 'results' | 'outside' | 'refused' | 'saved' | 'savedMissing'.
+export async function sba504Page(client, { filters = {}, saved = null } = {}, { rest = null } = {}) {
+  const { S, R, rules, metros, sectors } = await sbaContext();
+  const out = { kind: 'none', metros, sectors, statusGroups: [...R.statusGroups.keys()].filter((g) => g !== 'active'), notes: [...S.LABEL_LIST], area: S.AREA_NOTE, context: S.CONTEXT_NOTE, baseNote: S.BASE_NOTE, maxSearchLoans: R.maxSearchLoans };
+  const [snap, known, savedList] = await Promise.all([client.load(['sba504/state.json', 'sources/fdic/institutions.json', 'candidates/aliases.json']), knownBankKeys(rest), sba504SavedList(rest)]);
+  const state = snap.docs['sba504/state.json'] ?? {};
+  const institutions = snap.docs['sources/fdic/institutions.json'] ?? {}, aliases = snap.docs['candidates/aliases.json'] ?? {};
+  const policy = S.lenderMatcher({ institutions, aliases }).policy;
+  Object.assign(out, { known, savedList: savedList.map((r) => ({ ...r, filters: S.withheldFilters(r.filters, policy) })), asOf: state.asOf ?? null, newAsOf: state.baselineAsOf && state.baselineAsOf === state.asOf ? null : state.asOf ?? null, baseAsOf: state.base?.asOf ?? null, baseError: state.base?.error ?? null });
+  const shape = (r) => ({ loans: S.withBanks(r.loans, { institutions, aliases }), perBank: [...r.perBank.values()], review: r.review, setAside: r.setAside, totals: r.totals, counts: r.counts, coverage: r.coverage, filters: S.describeFilters(r.filters), standing: !!r.standing });
+  if (saved) {
+    let name;
+    try { name = S.searchName(saved); } catch (e) { return { ...out, kind: 'savedMissing', message: e.message }; }
+    const stored = (await client.load([S.searchRel(name)])).docs[S.searchRel(name)];
+    if (!stored) return { ...out, kind: 'savedMissing', message: `There is no saved search called "${name}".` };
+    const doc = S.withheldSearch(stored, policy);   // one with a person's name from before the rule is withheld on the way out
+    return { ...out, kind: 'saved', saved: doc, asOf: doc.asOf,
+      result: { loans: doc.loans ?? [], perBank: doc.perBank ?? [], review: doc.review ?? [], setAside: doc.setAside ?? [], totals: doc.counts ?? {}, counts: doc.counts ?? {}, coverage: { complete: true, limits: [], since: null }, filters: doc.filters, standing: false } };
+  }
+  if (!state.asOf) return out;
+  if (!Object.keys(filters).length) {
+    const more = await client.load(['sba504/loans.json', 'sba504/changes.jsonl']);
+    const r = S.standingView({ loans: more.docs['sba504/loans.json'] ?? {}, state, rules: R, institutions, aliases });
+    const shaped = shape(r);
+    // The hotel brands on the standing list: from the same stored loans, grouped by franchise name (counts and dollars only). Placeholders cover nothing.
+    // A mistake in brands.json leaves the brand table out, with the reason, and breaks nothing else on the page (src/brands.mjs loadBrandsSafe).
+    const brands = rules.brands?.error ? null : (await engine('src/brands.mjs')).brandRollup(shaped.loans, rules.brands);
+    return { ...out, kind: 'standing', result: shaped, brands, ...(rules.brands?.error ? { brandsError: rules.brands.error } : {}), changeLines: (more.logs['sba504/changes.jsonl'] ?? []).filter((l) => l.asOf === state.asOf) };
+  }
+  let resolved;
+  try { resolved = S.resolveFilters(filters, R, { lenders: policy }); } catch (e) { return { ...out, kind: 'refused', message: e.message }; }
+  const needs = S.baseNeeds(resolved, R);
+  const rels = needs.outside.length ? [] : needs.cbsas.map(S.sba504BaseRel);
+  const docs = {};
+  if (rels.length) { const b = await client.load(rels); for (const c of needs.cbsas) if (b.docs[S.sba504BaseRel(c)]) docs[c] = b.docs[S.sba504BaseRel(c)]; }
+  const r = S.searchBase({ docs, input: filters, rules: R, institutions, aliases });
+  if (r.status === 'outside') return { ...out, kind: 'outside', reasons: r.reasons, message: r.message, resultFilters: r.filters };
+  return { ...out, kind: 'results', asOf: r.asOf ?? out.asOf, result: shape(r) };
+}
+
+// Saves a search the stored data can answer, as a quick action: the engine's own save (src/sba504.mjs saveBaseSearch) in a unit of work over
+// exactly the documents it reads. Not stored, with the reason, when the search is outside the stored data, only partly answerable, over the
+// cap, or the name is taken. A refused filter or a bad name is a plain error. (A search the base cannot answer is queued instead: queueSba504.)
+export async function saveSba504Search(client, { name, filters }) {
+  const { S, R } = await sbaContext();
+  const n = need(name, 'A name');
+  S.searchName(n);
+  const snap = await client.load(['sources/fdic/institutions.json', 'candidates/aliases.json']);
+  const lenders = S.lenderMatcher({ institutions: snap.docs['sources/fdic/institutions.json'] ?? {}, aliases: snap.docs['candidates/aliases.json'] ?? {} }).policy;
+  const resolved = S.resolveFilters(filters ?? {}, R, { lenders });
+  const needs = S.baseNeeds(resolved, R);
+  if (needs.outside.length) return { stored: false, kind: 'outside', reason: `This search needs the SBA's full file (${needs.outside.map((o) => o.text).join('; ')}). Queue it instead.` };
+  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+  const { result } = await client.unitOfWork(S.searchLoads(needs.cbsas, n), (dir) => S.saveBaseSearch({ dir, name: n, input: filters, rules: R, runId: `web-${stamp}` }));
+  return result;
+}
 
 // ---- CMBS servicers (PRD E4-S3) ----------------------------------------------------------------------------------------------------
 // The list needs only the per-servicer summary; loans.json is loaded only for one servicer's page.

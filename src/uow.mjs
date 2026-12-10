@@ -47,6 +47,13 @@ export const LOADS = Object.freeze({
   // call desk) loads loans/, and neither does scoring, so no county document or parcel match can change a score, a weight or a tier
   // (test/loans-handoff.test.mjs, test/parcels.test.mjs).
   loans: ['loans/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl'],
+  // SBA 504 first mortgages (docs/sba-504.md, src/sba504.mjs, src/sources/sba504.mjs): the source's own folder (the loans, each bank's
+  // counts, the review list, the change log and the saved searches), the bank list and the aliases it matches lenders against, and the run
+  // log. A holdings census, context for principals only: no model-facing action (research, draft, approve, call prep, call notes, the call
+  // desk) loads sba504/, and neither does scoring or the triage, so nothing in it can change a score, a weight or a tier or reach a message
+  // (test/sba504-handoff.test.mjs). The raw files the command line caches live in cache/, which no unit of work loads and which
+  // `platform push` leaves out (snapshotFromDir).
+  sba504: ['sba504/', 'sources/fdic/institutions.json', 'candidates/aliases.json', 'sources/runs.jsonl'],
   // The CMBS link (docs/county-loans.md section 9, src/cmbslinks.mjs): the stored county documents and their parcel matches (the same scope
   // rule as the index), the stored EDGAR pull (the trusts, their in-market loans and the pull's state) and the link file it writes.
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
@@ -56,8 +63,8 @@ export const LOADS = Object.freeze({
   // bank's own website host) and its own folder. Internal, for principals only: no model-facing action (research, draft, approve, call prep,
   // call notes, the call desk) loads sweeps/, and neither does scoring (test/sweep-handoff.test.mjs).
   // sweepSelect is the read-only choice of banks (no sweeps/); a bank's document is written in a unit of work over its own path alone.
-  sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sweeps/'],
-  sweepSelect: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json'],
+  sweep: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'sweeps/'],
+  sweepSelect: ['candidates/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json'],
   sales: ['sources/', 'sales/', 'intermediaries/'],   // next-five E19-S1: the intermediary registry is rebuilt with the ledger
   // Intermediaries (next-five E19): the registry, a principal's records and registrations; the ledger and CMBS loans it is built from;
   // the suppression list (an NDA under an advisor's agreement goes there). No model-facing action loads intermediaries/.
@@ -78,6 +85,10 @@ export const LOADS = Object.freeze({
   // Routes to the decision-maker (PRD E22, src/routes.mjs): the guard's files (for its view: an opt-out or a suppression stops a route),
   // the account, its research, the sale ledger, the firm's network and the account's own routes file. accounts/, research/ and routes/
   // are narrowed to one account by routesLoads(). No model-facing action (research, draft, call prep) loads network/ or routes/.
+  // THE ONE WIDENING toward SBA 504 data (the brand route): routesLoads(id, institutionKey) adds exactly one more document, that bank's own
+  // sba504/banks/fdic-<cert>.json (its brand counts: counts and dollars by franchise name, no address, no borrower, no loan id). It is never
+  // a folder here: the list below names no sba504/ path, so a routes action cannot load the SBA 504 loans, the base, a saved search or the
+  // review list (test/sba504-handoff.test.mjs, test/routes-handoff.test.mjs).
   routes: [...GUARD, 'accounts/', 'research/', 'sales/ledger.json', 'network/', 'routes/'],
   // The firm's network (src/network.mjs). routes/ is here because removing an entry rewrites every routes file that stored it, and the
   // network page shows how many chosen routes use each entry.
@@ -93,7 +104,7 @@ export const LOADS = Object.freeze({
   // that loads calls/, drafts/ and pilot/ whole. The audit log is never loaded or rewritten: it holds ids, codes and counts. routes/ and
   // network/ are here because the routes hold lender-side names and the network can hold the person; a routes file that names them is
   // rebuilt (src/routes.mjs buildRoutes), which also reads the guard's files and the sale ledger.
-  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', ...GUARD, 'outcomes.jsonl'],
+  forget: ['accounts/', 'research/', 'facts/', 'briefs/', 'drafts/', 'calls/', 'pilot/', 'contacts/', 'routes/', 'network/', 'sweeps/', 'candidates/aliases.json', 'sales/ledger.json', 'sba504/banks/', ...GUARD, 'outcomes.jsonl', 'contactbook/', 'people/'],   // sba504/banks/: the rebuilt routes read the bank's brand counts (src/routes.mjs). It cannot be narrowed to the bank files of the accounts whose routes are rebuilt: a unit of work loads its list once, before the action reads any account, so the keys are not known yet (a routes action knows its one account, which is why routesLoads can). It loads the bank files only: never the SBA 504 loans, the base, a saved search or the review list, and it never writes any sba504/ document (test/brands2.test.mjs)
   // The vendor test harness (PRD E7-S2, src/vendors.mjs): the known list, the test reports and the recorded passes. No drafting or
   // research action loads contacts/, so none of it reaches a brief or a message.
   vendors: ['contacts/'],
@@ -118,6 +129,24 @@ export const LOADS = Object.freeze({
   // The call desk (web app): what a principal reads aloud on a call. The guard's files, the one account and its drafts, read only. It
   // never holds research/, facts/, paper/, routes/ or regulatory/, so the screen shows only what a person approved, as the drafter does.
   callDesk: [...GUARD, 'accounts/', 'drafts/'],
+  // The contact book (docs/contact-book.md, src/contactbook.mjs): confirmed, sourced, expiring knowledge about a bank seat, recorded by a
+  // principal. contactbook (a change) is narrowed to one account by contactbookLoads(): the account (its person must exist), the suppression
+  // list (a forgotten or opted-out person's book cannot be started) and the account's own book. contactbookShow reads every account and every
+  // book, because the bank roster lists the seats of all the accounts at one bank. No model-facing action (research, draft, approve, call
+  // prep, call notes, the call desk, the sweep) loads contactbook/ (test/contactbook-handoff.test.mjs); a deletion request does.
+  contactbook: ['accounts/', 'suppression.json', 'contactbook/'],
+  contactbookShow: ['accounts/', 'suppression.json', 'contactbook/'],   // suppression.json: a suppressed person's items are not shown as in use
+  // The people directory (docs/people-directory.md, src/people.mjs): who the tool has already seen in each seat at a bank, built from the person
+  // findings in the briefs and the person facts in the sweep. peopleBuild is what no other store's own hand-off test reserves: the accounts,
+  // the suppression list, the bank list and the confirmed filers (hosts: the bank's own site, a filing under a confirmed filer), the aliases
+  // and the directory. It names neither research/ nor sweeps/: peopleLoads() in src/people.mjs adds the one bank's sweep and the briefs of the
+  // accounts at that bank (one document each once accountsAt has found them; research/ whole without that). It narrows to one bank
+  // everywhere except the three single bank-list documents (sources/fdic/institutions.json, sources/edgar/filers.json, candidates/aliases.json)
+  // and accounts/ (which accounts are at a bank is known only from the accounts). peopleShow is people/ and the suppression list: peopleLoads('show') is the one
+  // bank's document. No model-facing action (research, draft, approve, call prep, call notes, the call desk, the sweep, the triage, scoring)
+  // loads people/ (test/people-handoff.test.mjs); a deletion request does.
+  peopleBuild: ['accounts/', 'suppression.json', 'sources/fdic/institutions.json', 'sources/edgar/filers.json', 'candidates/aliases.json', 'people/'],
+  peopleShow: ['people/', 'suppression.json'],   // the directory, and the suppression list: a person suppressed after a build is hidden on read
 });
 
 // The recording actions' load list, narrowed to the one account they record against.
@@ -147,7 +176,7 @@ export function contactLoads(kind, id) {
   return LOADS[kind].map((p) => narrow[p] ?? p);
 }
 
-const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix)) || rel.startsWith(`${prefix}/`);
+export const covers = (prefix, rel) => prefix === '' || rel === prefix || (prefix.endsWith('/') && rel.startsWith(prefix)) || rel.startsWith(`${prefix}/`);
 const kindOf = (rel) => (rel.endsWith('.jsonl') ? 'log' : rel.endsWith('.json') ? 'json' : 'text');
 
 // docs: { path: JSON text }, texts: { path: string }, logs: { path: [line objects] }, versions: { path: number } (0 or absent = new).
@@ -213,6 +242,10 @@ export function memoryBackend({ docs = {}, texts = {}, logs = {}, versions = {},
   };
 }
 
+// Folders of the data folder that are never documents: raw downloads kept on one machine to save a second download (cache/sba504/). A
+// snapshot, and so `platform push`, leaves them out.
+export const LOCAL_ONLY = 'cache';
+
 // Reads a data folder into a snapshot: for tests, for copying a folder into the platform (E12-S6), and for running an action on a folder
 // as a unit of work (the command line's call confirmation). `prefixes` (as in LOADS) limits it to what the action loads; the default is
 // everything. Every file starts at version 0.
@@ -223,11 +256,12 @@ export function snapshotFromDir(dir, prefixes = ['']) {
   const walk = (abs, rel) => {
     for (const name of readdirSync(abs).sort()) {
       const a = join(abs, name), r = rel ? `${rel}/${name}` : name;
-      if (statSync(a).isDirectory()) { if (into(r)) walk(a, r); continue; }
+      if (statSync(a).isDirectory()) { if (r !== LOCAL_ONLY && into(r)) walk(a, r); continue; }
       if (/\.tmp-\d+$/.test(name) || !prefixes.some((p) => covers(p, r))) continue;   // a write in progress, or not loaded
       const raw = readFileSync(a, 'utf8');
       const k = kindOf(r);
-      if (k === 'json') snap.docs[r] = JSON.parse(raw);
+      // A contact book that is not valid JSON must not stop a deletion request (src/forget.mjs): it is loaded as a marker the request can see.
+      if (k === 'json') { try { snap.docs[r] = JSON.parse(raw); } catch (e) { if (!r.startsWith('contactbook/')) throw e; snap.docs[r] = { __unreadable: true }; } }
       else if (k === 'log') snap.logs[r] = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l));
       else snap.texts[r] = raw;
     }

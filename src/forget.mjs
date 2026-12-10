@@ -20,6 +20,15 @@
 //                   or a bank the account's names match), a person fact naming them, and any fact whose statement, quote or source link
 //                   mentions them, are removed; other facts are redacted; the verdicts and counts are recomputed from what is left. In another
 //                   institution's sweep only their address and phone are looked for.
+//   contactbook/    the seat and every item stamped with their key (a hash of the name at the institution) are dropped from EVERY book at
+//                   their bank, whether or not they are still the account's person; a book whose account holds them also loses what has
+//                   no stamp; what remains is redacted as in the calls. A book keeps its id counter and the dates of removals (src/contactbook.mjs).
+//   people/         the people directory (src/people.mjs). At their own bank (the account's, and a bank the account's institution matches) the record
+//                   with their key, its sources and their key on the rejected list go; a source whose name, title or address mentions
+//                   them goes whole (nothing is half redacted: a record whose name is theirs in any form goes, and so does one left with no
+//                   source). At every other bank only contact details are looked for, no record is removed and no rejected list is touched; a
+//                   record there with the same name key is reported for a principal to look at (peopleReview), because it may be them. A
+//                   directory file that cannot be read is replaced by an empty one marked damaged (peopleDamaged). It never waits on people.json.
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -31,14 +40,17 @@
 // records, where it can only mean them. A name in another institution's records may be someone else, and is left alone.
 import { join } from 'node:path';
 import { readJson, writeJson, readText, writeText, listFiles, audit, safeId, redactJsonl, REDACTED } from './store.mjs';
-import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, suppressedEmail, suppressedPerson } from './guard.mjs';
+import { norm, normName, nameTokens, emailHashes, nameHashes, personHashes, nameHashesStored, personHashesStored, namePattern, storedForms, sameName, suppressedEmail, suppressedPerson } from './guard.mjs';
 import { renderBrief } from './research.mjs';
 import { instKey } from './vendors.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from './uow.mjs';
 import { buildRoutes, dropNetworkEntries, renderRoutes, writeRoutes, validateRoutesRules } from './routes.mjs';
 import { networkPath } from './network.mjs';
+import { forgetFromBook } from './contactbook.mjs';
+import { roleWordsOf } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
+import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -53,6 +65,8 @@ const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', 
 // 'weak' (those and a first or last name alone, capitalized, unless the word is part of the institution's own name).
 export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [] } = {}) {
   const toks = nameTokens(name);
+  const fancy = /[^\x00-\x7f]/.test(String(name));   // only a name with accents or another script gets the accent-tolerant patterns; an ASCII name is matched exactly as before
+  const P = (t, mode = 'lower') => (fancy ? namePattern(t, mode) : esc(mode === 'lower' ? t : mode === 'cap' ? t[0].toUpperCase() + t.slice(1) : t.toUpperCase()));
   const instToks = new Set(institutionNames.flatMap((n) => norm(n).split(' ')).filter(Boolean));
   const contact = [];
   if (lower(email)) contact.push(`(?<![A-Za-z0-9._%+-])${esc(lower(email))}(?![A-Za-z0-9-])`);
@@ -62,11 +76,19 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
   if (addr.length >= 8) contact.push(addr.split(' ').map(esc).join('\\s+'));
   const names = [];
   const gap = '(?:[\\W_]{1,3}[a-z]\\.?)?[\\W_]{0,3}';   // a space, a hyphen, an underscore, nothing ("jordansample"), or a middle initial
-  if (toks.length >= 2) {
-    names.push(`(?<![a-z0-9])${toks.map(esc).join(gap)}(?![a-z0-9])`);
-    names.push(`(?<![a-z0-9])${esc(toks.at(-1))},?\\s+${toks.slice(0, -1).map(esc).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
-  } else if (toks.length === 1) names.push(`(?<![a-z0-9])${esc(toks[0])}(?![a-z0-9])`);
-  const single = toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${esc(t[0].toUpperCase() + t.slice(1))}|${esc(t.toUpperCase())})(?![A-Za-z0-9])`);
+  // The name as it is stored, and, for a name in two scripts ("Jordan Sample (李明)"), its Latin words alone: both are searched for.
+  for (const l of storedForms(name)) {
+    if (l.length >= 2) {
+      names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
+      names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
+      // A page address names the person when its path holds the surname with the first name or the first initial, in either order, joined by
+      // nothing or by - _ . /  ("jordan-sample", "jsample", "j-sample", "j.sample", "sample_jordan", "samplej"). The surname alone does not count.
+      const F = l[0], L = l.at(-1), f0 = P([...F][0]);
+      names.push(`(?<![a-z0-9])(?:${P(F)}|${f0})[-_./]?${P(L)}(?![a-z0-9])`);
+      names.push(`(?<![a-z0-9])${P(L)}[-_./]?(?:${P(F)}|${f0})(?![a-z0-9])`);
+    } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
+  }
+  const single = toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`);
   const mk = (srcs, flags) => srcs.map((s) => new RegExp(s, flags));
   const sets = {
     contact: mk(contact, 'gi'),
@@ -81,7 +103,7 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
     // A person record (a people list entry, a known-list row) is about them: their address, or their name (by level).
     isName(s, level) {
       if (level === 'contact' || !full) return false;
-      if (normName(s) === full) return true;
+      if (sameName(s, name)) return true;
       if (level !== 'weak') return false;
       const ts = nameTokens(s);
       return ts.length > 0 && ts.every((t) => toks.includes(t) && !instToks.has(t));
@@ -123,7 +145,7 @@ const redactLine = (line, m, level) => (line && typeof line === 'object' && !Arr
 // `confirm` is the account's name, typed by the principal. `name` and `email` name a person who is no longer on the account; by default
 // it is the account's own person.
 // `rules` (loadRules()) rebuilds the routes; it is loaded here when not given.
-export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules, now = new Date() }) {
+export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules, peopleRoot, now = new Date() }) {
   const who = need(by, 'A name for who made the request (--by)');
   const why = need(reason, 'A reason');
   safeId(id);
@@ -140,7 +162,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   }
   const cur = acct.person ?? {};
   const explicit = !!(str(name) || str(email));
-  const isCurrent = !explicit || (!!str(name) && normName(name) === normName(cur.name)) || (!!lower(email) && lower(email) === lower(cur.email));
+  const isCurrent = !explicit || (!!str(name) && sameName(name, cur.name)) || (!!lower(email) && lower(email) === lower(cur.email));
   const target = {
     name: explicit ? str(name) || (isCurrent ? str(cur.name) : '') : str(cur.name),
     email: explicit ? lower(email) || (isCurrent ? lower(cur.email) : '') : lower(cur.email),
@@ -156,7 +178,10 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const accounts = listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((a) => a && typeof a.id === 'string');
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const sameInst = (a) => a.id === id || (!!acct.institutionKey && a.institutionKey === acct.institutionKey) || [a.name, ...(a.aliases ?? [])].some((n) => instSet.has(norm(n)));
-  const isPersonOf = (a) => { const p = a.person ?? {}; return (!!target.email && lower(p.email) === target.email) || (!!target.name && normName(p.name) === normName(target.name) && sameInst(a)); };
+  const isPersonOf = (a) => { const p = a.person ?? {}; return (!!target.email && lower(p.email) === target.email) || (!!target.name && sameName(p.name, target.name) && sameInst(a)); };
+  // Someone who is not the person on this account now is found in the contact books by their NAME (the stamps are hashes of it), so an
+  // address alone cannot do it, whether or not a book exists: stop before anything is changed.
+  if (!target.name && explicit && !isCurrent) throw new Error('To forget someone who is not the person on this account now, give their name as well (--name). The contact books are found by name, and an address alone would leave them. Nothing was changed.');
   // How hard to look in a store of one account: its own file, drafts and calls (weak); its institution (strong); elsewhere (contact).
   const level = (aid, own = false) => (aid === id && own ? 'weak' : !byId.has(aid) ? 'strong' : sameInst(byId.get(aid)) ? 'strong' : 'contact');
   const counts = { accounts: 0, research: 0, facts: 0, briefs: 0, drafts: 0, calls: 0, pilot: 0, touches: 0, outcomes: 0, suppression: 0, contacts: 0, routes: 0, network: 0 };
@@ -269,7 +294,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const known = readJson(knownPath, null);
   if (known && typeof known === 'object') {
     const ours = new Set(instNames.map(instKey).filter(Boolean));
-    const keep = (k) => !(k && typeof k === 'object' && ((!!target.email && lower(k.email) === target.email) || (!!target.name && normName(k.name) === normName(target.name) && ours.has(instKey(k.institution)))));
+    const keep = (k) => !(k && typeof k === 'object' && ((!!target.email && lower(k.email) === target.email) || (!!target.name && sameName(k.name, target.name) && ours.has(instKey(k.institution)))));
     const list = Array.isArray(known) ? known : known.people;
     if (Array.isArray(list)) {
       const kept = scrub(list.filter(keep), m, 'contact');
@@ -309,15 +334,116 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
       || m.mentions(text(x), lv)
       || (strong && mentionsSuppressed(nameEntry, [x.statement, x.quote, x.personName, x.personTitle].filter(Boolean), instNames, [x.sourceUrl]));
     const gone = new Set(doc.facts.filter(names).map((x) => x.id));
-    if (!gone.size && !mentionsDeep(doc.facts, m, lv)) continue;
+    // The titles the sweep kept for an SEC filer it did not confirm are other companies' page titles: scrubbed the same way.
+    // They are another company's titles in EVERY bank's record, so they are scrubbed at the strong level wherever the sweep is.
+    const titleGone = (t) => m.mentions(String(t), 'strong') || mentionsSuppressed(nameEntry, [String(t)], instNames);
+    const filersNow = Array.isArray(doc.unconfirmedFilers) ? doc.unconfirmedFilers.map((u) => ({ ...u, titles: (u.titles ?? []).filter((t) => !titleGone(t)) })) : doc.unconfirmedFilers;
+    const titlesChanged = Array.isArray(doc.unconfirmedFilers) && doc.unconfirmedFilers.some((u, i) => (u.titles ?? []).length !== filersNow[i].titles.length);
+    if (!gone.size && !titlesChanged && !mentionsDeep(doc.facts, m, lv)) continue;
     const rules2 = routeRules();
     const cfg = sweepConfig(rules2.models);
     const facts = doc.facts.filter((x) => !gone.has(x.id)).map((x) => ({ ...x, statement: m.redact(x.statement ?? '', lv), quote: m.redact(x.quote ?? '', lv) }));
     const { verdicts, basis } = computeVerdicts({ facts, buybox: rules2.buybox, cfg, now });
-    const next = { ...doc, facts, verdicts, basis, checks: { ...doc.checks, ...factCounts(facts) } };
+    const next = { ...doc, facts, verdicts, basis, ...(filersNow !== undefined ? { unconfirmedFilers: filersNow } : {}), checks: { ...doc.checks, ...factCounts(facts) } };
     if (!same(doc, next)) { writeJson(p, next); sweepsChanged++; }
   }
   if (sweepsChanged) counts.sweeps = sweepsChanged;
+
+  // The contact book (src/contactbook.mjs): the seat and every item carries keys for the person it came from (their name tokens and the book's
+  // account id). Every book is walked, and whole items are deleted, never rewritten (an item about a person with the name cut out is still about
+  // them). forgetFromBook says exactly what goes; in short:
+  //   - the run account's own book is EMPTIED when the person is its current person;
+  //   - at their bank an item goes if it carries their stamp (in any form) or names them (a name token written as a name, dotted initials); an
+  //     item of a different current person with the same first and last name is kept and the account returned for a look; when the person was a
+  //     FORMER person of the run account, every item of that account's book that is not the current person's goes;
+  //   - at ANOTHER institution nothing is deleted; a book with a matching stamp is returned in `contactbookReview`.
+  // A book that cannot be read or is not a book is replaced by an empty one at an account of their bank (`contactbookDamaged`) and skipped
+  // elsewhere (`contactbookSkipped`); one bad file never stops the request. The result holds account ids and counts, never text.
+  let booksChanged = 0;
+  const review = [];
+  const damaged = [];
+  const skipped = [];
+  const bookRemoved = {};
+  const roles = (() => { try { const c = routeRules().contacts; return roleWordsOf(c?.knowledge, c?.seats); } catch { return new Set(); } })();
+  for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
+    const aid = f.replace(/\.json$/, '');
+    const p = join(dir, 'contactbook', f);
+    const owner = byId.get(aid);
+    const them = !!owner && isPersonOf(owner);
+    const atBank = aid === id || !owner || sameInst(owner) || them;
+    try {
+      let doc = null;
+      let bad = false;
+      try { doc = readJson(p, null); } catch { bad = true; }
+      if (!bad && (!doc || doc.__unreadable || typeof doc !== 'object' || Array.isArray(doc) || (doc.items !== undefined && !Array.isArray(doc.items)) || (doc.seat != null && typeof doc.seat !== 'object'))) bad = true;
+      if (bad) {
+        if (owner && atBank) { writeJson(p, { accountId: aid, seat: null, items: [], nextId: 1, forgotten: [ymd(at)] }); booksChanged++; damaged.push(aid); } else skipped.push(aid);
+        continue;
+      }
+      const mode = aid === id && isCurrent ? 'empty' : atBank ? 'bank' : 'other';
+      const r = forgetFromBook(doc, { accountId: aid, owner, name: target.name, roles, mode, them, runAccount: aid === id, runFormer: aid === id && !isCurrent, today: ymd(at) });
+      if (r.look) review.push(aid);
+      if (r.byStamp || r.named) { writeJson(p, r.doc); booksChanged++; bookRemoved[aid] = { byStamp: r.byStamp, named: r.named }; }
+    } catch { skipped.push(aid); }
+  }
+  if (booksChanged) counts.contactbook = booksChanged;
+
+  // The people directory (src/people.mjs), one document per bank. At their own bank (the same test as the sweep's: the institution key, a name match,
+  // or an old certificate in candidates/aliases.json) their record, its sources and their keys on the rejected list go, in every form of the name
+  // the guard knows (forgetting "Jordan Sample II" also removes "Jordan Sample Jr." there, on purpose); at any other bank nothing is removed (a name
+  // there may be someone else) and only a record with the same name key is reported. A source that mentions them in any field goes whole. This
+  // store can never block the request. A document that cannot be read is never rewritten when it is another bank's (it is reported); at their own
+  // bank it is replaced by an empty one that carries over a readable rejected list, and no copy of the bad file is kept (it may hold them). The
+  // rules are read only if a directory exists and fall back to built-in ones, and a record that cannot be derived again goes.
+  let peopleChanged = 0;
+  const peopleReview = [];
+  const peopleDamaged = [];
+  if (target.name) {
+    let peopleRules = null, seats = null;
+    const rederive = (x) => {
+      if (!peopleRules) { try { peopleRules = loadPeopleRules(peopleRoot); } catch { peopleRules = defaultPeopleRules(); } try { seats = routeRules().contacts.seats; } catch { seats = null; } }
+      return refreshPerson(x, { rules: { people: peopleRules, contacts: { seats } }, seats });
+    };
+    for (const f of listFiles(join(dir, 'people'), '.json')) {
+      const p = join(dir, 'people', f);
+      let doc = null, unreadable = false;
+      try { doc = readJson(p, null); } catch { unreadable = true; }
+      if (!unreadable && doc === null) continue;
+      const cert = (f.match(/^fdic-(\d{1,10})\.json$/) ?? [])[1];
+      const readable = !unreadable && doc && typeof doc === 'object' && Array.isArray(doc.people) && (doc.rejected === undefined || (Array.isArray(doc.rejected) && doc.rejected.every((h) => typeof h === 'string')));
+      const ik = readable && typeof doc.institutionKey === 'string' ? doc.institutionKey : cert ? `fdic:${cert}` : null;
+      const own = !!ik && (sameBank({ key: ik, name: readable && typeof doc.bankName === 'string' ? doc.bankName : '' }) || accounts.some((a) => a.institutionKey === ik && sameInst(a)));
+      const mine = ik ? personKeys(target.name, ik) : [];   // every form of their key: a rejected hash in any form goes
+      if (!readable) {
+        if (!own) { peopleDamaged.push(`people/${f}`); continue; }
+        const carried = doc && typeof doc === 'object' && Array.isArray(doc.rejected) ? doc.rejected.filter((h) => typeof h === 'string' && /^sha256:[0-9a-f]{64}$/.test(h) && !mine.includes(h) && h !== (ik ? personKey(target.name, ik) : null)) : [];
+        writeJson(p, { institutionKey: ik, bankName: '', builtAt: null, people: [], rejected: carried, damaged: ymd(at) });
+        peopleDamaged.push(`people/${f}`); peopleChanged++;
+        continue;
+      }
+      if (doc.damaged && !doc.people.length) continue;
+      const lv = own ? 'strong' : 'contact';
+      const isThem = (x) => (typeof x.name === 'string' && x.name ? sameKeys(personKeys(x.name, ik), mine) : mine.includes(String(x.key)));   // the guard's generous keys, compared as sets
+      if (!own && doc.people.some((x) => x && isThem(x))) peopleReview.push(ik);
+      const hit = (v) => m.mentions(String(v ?? ''), lv);
+      const people = [];
+      const removedKeys = new Set();   // the keys of the records removed here: they leave the rejected list too
+      for (const x of doc.people) {
+        if (!x || typeof x !== 'object') continue;
+        if ((own && isThem(x)) || hit(x.name)) { if (typeof x.key === 'string') removedKeys.add(x.key); continue; }
+        const all = Array.isArray(x.sources) ? x.sources : [];
+        const srcs = all.filter((s) => !['name', 'title', 'url', 'host', 'ref'].some((k) => hit(s?.[k]))).map(({ quote, ...rest }) => rest);   // an old document's quote goes
+        if (!srcs.length) continue;
+        if (srcs.length === all.length && all.every((s) => !('quote' in (s ?? {})))) { people.push(x); continue; }
+        try { people.push(rederive({ ...x, sources: srcs })); } catch { /* it cannot be derived again: it goes, and a build brings back what is still allowed */ }
+      }
+      const rejected = Array.isArray(doc.rejected) ? doc.rejected : [];
+      const { refusedHosts, ...kept } = doc;   // no host that was refused is kept
+      const next = { ...kept, people, rejected: own ? rejected.filter((h) => !mine.includes(h) && !removedKeys.has(h) && h !== (ik ? personKey(target.name, ik) : null)) : rejected };
+      if (!same(doc, next)) { writeJson(p, next); peopleChanged++; }
+    }
+  }
+  if (peopleChanged) counts.people = peopleChanged;
 
   // The logs. A line of their own account: weak; their institution: strong; elsewhere: contact details only.
   const lineLevel = (l) => (l?.accountId === id ? 'weak' : byId.has(l?.accountId) ? level(l.accountId) : l && instSet.has(norm(l.institution)) ? 'strong' : 'contact');
@@ -329,14 +455,18 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const sup = readJson(supPath, { entries: [] });
   const entries = (sup.entries ?? []).map((e) => {
     if (e?.type === 'email' && e.value && target.email && lower(e.value) === target.email) { const { value, ...rest } = e; return { ...rest, reason: m.redact(rest.reason ?? '', 'strong'), hashes: emailHashes(target.email), hashedAt: at }; }
-    if (e?.type === 'person' && e.value && target.name && normName(e.value) === normName(target.name)) { const { value, ...rest } = e; return { ...rest, reason: m.redact(rest.reason ?? '', 'strong'), hashes: nameHashes(target.name), hashedAt: at }; }
+    // Every plain entry for this person becomes hashes: the forms of the target AND of the entry's own value (they may differ in spelling or order).
+    if (e?.type === 'person' && e.value && target.name && sameName(e.value, target.name)) { const { value, ...rest } = e; return { ...rest, reason: m.redact(rest.reason ?? '', 'strong'), hashes: [...new Set([...nameHashesStored(target.name), ...nameHashesStored(e.value)])], hashedAt: at }; }
     return e;
   });
   if (target.email && !suppressedEmail(entries, target.email)) entries.push({ type: 'email', hashes: emailHashes(target.email), reason: 'deletion_request', added: ymd(at) });
   // The institution names the entry is hashed at: the account's, each with its legal suffixes stripped (canonBank), and the key and names
   // the sweeps of this bank use (with theirs stripped), so "Zephyr Test Bank, N.A." and "Zephyr Test Bank" meet in both directions.
   const supNames = [...new Set([...instNames, ...bankNames].flatMap((n) => [n, canonBank(n)]).filter(Boolean))];
-  if (target.name && !suppressedPerson(entries, target.name, supNames)) entries.push({ type: 'person', hashes: personHashes(target.name, supNames), reason: 'deletion_request', added: ymd(at) });
+  // The target's own entry is ALWAYS written (whatever else is on file: another person's plain opt-out must not stand in for it), unless an entry
+  // with exactly these hashes is already there.
+  const own = target.name ? personHashesStored(target.name, supNames) : [];   // at the bank only: the same name at another bank is someone else
+  if (own.length && !entries.some((e) => e?.type === 'person' && Array.isArray(e.hashes) && own.every((h) => e.hashes.includes(h)))) entries.push({ type: 'person', hashes: own, reason: 'deletion_request', added: ymd(at) });
   write('suppression', supPath, sup, { ...sup, entries });
 
   for (const a of accounts) write('accounts', join(dir, 'accounts', `${a.id}.json`), a, nextAccounts.get(a.id));
@@ -374,7 +504,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const rebuildable = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(aid) && byId.has(aid) && readJson(join(dir, 'accounts', `${aid}.json`), null)?.id === aid;
     if (!rebuildable) { const next = scrub(rec, m, lv); writeJson(p, next); writeText(mdPath, renderRoutes(next)); continue; }
     const named = new Set([...(rec.routes ?? []), ...(rec.held ?? [])].filter((r) => r?.type !== 'direct' && mentionsDeep(r, m, lv)).map((r) => r.id));
-    const built = buildRoutes({ dir, id: aid, rules: routeRules(), now, auditLine: false });
+    const built = buildRoutes({ dir, id: aid, rules: routeRules(), now, auditLine: false, brandsStrict: false });
     const live = new Set([...built.routes, ...built.held].map((r) => r.id));
     if (built.chosen && !live.has(built.chosen.routeId) && named.has(built.chosen.routeId)) {
       built.chosen = null;
@@ -387,7 +517,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   counts.routes = [...new Set([...Object.keys(routesBefore), ...Object.keys(routesAfter)])].filter((k) => routesBefore[k] !== routesAfter[k]).length;
 
   audit(dir, { type: 'person_forgotten', accountId: id, by: who, at, counts });
-  return { accountId: id, counts };
+  return { accountId: id, counts, ...(review.length ? { contactbookReview: review } : {}), ...(damaged.length ? { contactbookDamaged: damaged } : {}), ...(skipped.length ? { contactbookSkipped: skipped } : {}), ...(Object.keys(bookRemoved).length ? { contactbookRemoved: bookRemoved } : {}), ...(peopleReview.length ? { peopleReview: [...new Set(peopleReview)].sort() } : {}), ...(peopleDamaged.length ? { peopleDamaged } : {}) };
 }
 
 const CHOICE_REMOVED = 'A deletion request removed a person it used, so the choice was removed with it.';

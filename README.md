@@ -34,6 +34,7 @@ Start with `docs/prd-signal-pipeline.md` for the pipeline, and `docs/research-ag
     - the first real county, Caldwell County, TX (its posted notices of trustee's sale, read weekly on a principal's decision of 2026-11-18, each notice's OCR text read with `pdftotext` from poppler-utils), and the weekly worker job `loans.watch`, whose migration is written but not applied.
 
     No other county adapter exists yet;
+  - SBA 504 first mortgages (`docs/sba-504.md`, `outbound sources run sba504`, `outbound sba504 ...`): built. The SBA's quarterly file of every 504 loan, kept for hotels in the six metros as a holdings census: one file per bank, the quarter's change, saved ad hoc searches. Context for principals only; its worker job `sources.sba504` has a migration that is written but not applied;
   - servicers as scored candidates (E4-S3);
   - a contact-data vendor's API (E7-S2 tests a vendor's exported results; no vendor is wired in);
   - deploying the platform (E12-S7);
@@ -553,6 +554,7 @@ It stores no message text, and writes an audit line for every decision.
 | `triage.json` | The weekly triage: the window, what counts as act now and watch, the calendar settings and staleness limits; every value a placeholder |
 | `routes.json` | Routes to the decision-maker: which playbook topics feed which route, the route order, tiers, matching, consent and currency; every value a placeholder |
 | `events.json` | The forum event list (PRD E22-S2): public conference and association event pages the briefer reads for `bank.memberships`, chosen by the bank's metros and states; never attendee lists, member pages or logins. Every entry is a `[CONFIRM]` placeholder until a principal checks the page and its terms (docs/data-sources.md 2.4) |
+| `brands.json` | The hotel brand families (PRD E22-S8, docs/sba-504.md section 11): for each, the parent company to approach and the exact franchise names the SBA 504 file gives for it; companies only, never people, and public source pages only. Used by the brand route (`src/routes.mjs`) and `outbound sba504 brands`, never by a model. Every entry is a `[CONFIRM]` placeholder until a principal confirms it |
 | `supabase/migrations/` | The platform's tables, access rules and functions. Structure only, no data |
 | `web/` | The principals' web app (Next.js) |
 | `.github/workflows/` | The platform worker's schedule (off until enabled) |

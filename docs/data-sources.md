@@ -327,6 +327,17 @@ PRD next-five E21-S1 and S3. Measurements only: no adapter was built, and the sp
   - Both show that a fund exists and how big it is, never its book **[verify the ADV fields]**.
   - Funds stay a relationship target (E19), not a data one.
 
+### 2.8 SBA 504 first mortgages (December 9, 2026)
+
+Built: `docs/sba-504.md` has the facts, the rules and the commands. **Checked** live on December 9, 2026 (the catalogue, robots.txt, both files, the data dictionary).
+
+- **What it is.** The SBA's quarterly public file of every 504 loan. In a 504 project a bank makes a conventional first mortgage and a Certified Development Company funds a second, backed by an SBA debenture. The file names the bank and the size of its first mortgage. For hotels in the six metros it lists bank-held first mortgages in the firm's size range. A **holdings census, not a distress document**: it feeds no event, triage line, Watch item or CMBS link, and nothing scores it.
+- **Where.** `https://data.sba.gov/data.json` (Project Open Data catalogue, dataset `SBA-OHA-2016-08-001`, public-domain licence label, updated every three months), then two CSV files of 54 MB and 60 MB. The file names change each quarter, so the catalogue is read each time. Free, no key. robots.txt disallows only `/profiles/`, `/sites/README.txt` and `/dataset/search?`. data.sba.gov has no terms page of its own; the pages its footer links are on www.sba.gov, which this environment cannot reach (a principal reads them: `sources.json`, `toConfirm`).
+- **Where it belongs.** It is recorded in `sources.json` as `us-sba-504-foia` (dated robots.txt and terms checks, the verdict, the principal's decision of December 9, 2026: "go ahead and pull the SBA and HUD files" and "go ahead and build the 504 pull into the engine"), and its host is in section 7. It is the one entry that is not a county watcher (the registry's `_note` says so); it has no county adapter.
+- **What is kept.** Hotels (NAICS 7211) in the six metros by the project's county and state, a first mortgage in the buy box's range, status EXEMPT or COMMIT. **Multifamily and retail are not mapped**: the 504 program requires the borrower to occupy the property, so a NAICS code cannot tell an investor-owned apartment building or shopping centre from an owner's own premises. 106 projects and $535.6 million in the file of September 30, 2026; 81 of them match 46 banks in the engine's institution list.
+- **What it cannot tell.** Amounts are as approved, not current balances; the lender is the one named at approval; `TermInMonths` is the debenture's term; the bank loan's rate and maturity are not in the file.
+- **Not read.** The 7(a) files in the same dataset, and HUD (separate decisions).
+
 ## 3. What we listen for
 
 | Signal | Source | Pulled | Attaches to | Lead time |
@@ -465,6 +476,7 @@ Each step is a story with acceptance criteria in the PRD's format, and each ship
 | FDIC | api.fdic.gov, www.fdic.gov, orders.fdic.gov. orders.fdic.gov omits its intermediate certificate (DigiCert EV RSA CA G2), so Node and curl fail TLS on it; the FDIC orders adapter (PRD next-five E18-S2) reads it in a headless browser on a principal's machine, which fetches the intermediate itself |
 | Backtest (PRD E17) | api.fdic.gov, through the FDIC client; it reads the SEC and www.fdic.gov records only as their own adapters stored them |
 | SEC | www.sec.gov, efts.sec.gov, data.sec.gov |
+| SBA open data (SBA 504 first mortgages, `docs/sba-504.md`) | data.sba.gov (`/data.json`, `/robots.txt` and the two files under `/sites/default/files/uploaded_resources/`; reachable from the development environment on 2026-12-09). The SBA's disclaimer and privacy pages are on www.sba.gov, which the environment's proxy refuses and the pull does not read |
 | FFIEC | cdr.ffiec.gov, www.ffiec.gov |
 | FRED | api.stlouisfed.org |
 | Federal Reserve | www.federalreserve.gov (merger applications, PRD next-five E18-S3: `/releases/h2/` and each week's district, delegated-actions and Board-actions pages; enforcement orders, PRD next-five E18-S2: `/robots.txt`, `/supervisionreg/files/ea-cms-recent.json` and `ea-old.json`, press releases and order PDFs under `/newsevents/pressreleases/`; reachable from the development environment on 2026-11-16) |

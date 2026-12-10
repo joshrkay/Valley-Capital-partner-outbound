@@ -193,3 +193,15 @@ test('formatting: periods, thousands of dollars, ratios and source lines', () =>
   assert.equal(source({ field: 'LNREMULT', repdte: '20260630' }), 'LNREMULT, June 30, 2026');
   assert.equal(source({ fields: ['LNRECONS', 'LNREMULT'], repdte: '20260630' }), 'LNRECONS + LNREMULT, June 30, 2026');
 });
+
+test('the SBA 504 pull is queued from the web app: no parameters refreshes the standing view; force and a named, validated search are passed through; a bad filter is refused before it is queued', async () => {
+  const { fake, client } = setup();
+  await ops.queueSba504(client);
+  await ops.queueSba504(client, { force: true });
+  await ops.queueSba504(client, { filters: { state: 'ut', status: 'paid-in-full' }, name: 'utah-paid' });
+  assert.deepEqual(fake.jobs.map((j) => [j.kind, j.params]), [['sources.sba504', {}], ['sources.sba504', { force: true }], ['sources.sba504', { filters: { state: ['UT'], status: ['paid-in-full'] }, name: 'utah-paid' }]]);
+  await assert.rejects(ops.queueSba504(client, { filters: { colour: 'red' }, name: 'x' }), /Unknown filter/);
+  await assert.rejects(ops.queueSba504(client, { filters: { state: 'UT' } }), /needs a name/);
+  await assert.rejects(ops.queueSba504(client, { filters: { sector: 'casinos' }, name: 'x' }), /not a sector in the rule file/);
+  assert.equal(fake.jobs.length, 3, 'a refused request queues nothing');
+});

@@ -6,6 +6,9 @@ export class HttpError extends Error {
   constructor(message, { status, url, attempts }) { super(message); this.name = 'HttpError'; this.status = status; this.url = url; this.attempts = attempts; }
 }
 
+// A redirect to a host the caller did not allow (opts.allowedHosts). Never retried.
+export class RedirectRefused extends HttpError {}
+
 export const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RETRYABLE = (status) => status === 429 || status >= 500;
 
@@ -50,7 +53,30 @@ const validators = (res) => ({ etag: res?.headers?.get?.('etag') ?? null, lastMo
 
 // `conditional: { etag, lastModified }` (text, bytes and file only) sends a conditional GET: a server with nothing newer answers 304,
 // and this returns { notModified: true } with no body, so an unchanged page or file costs no download.
-async function request(url, params, { as, maxBytes, accept, fetchImpl = globalThis.fetch, timeoutMs = 60000, retries = 3, backoffMs = 1000, maxBackoffMs = 30000, userAgent, sleep = realSleep, conditional = null } = {}) {
+// `allowedHosts` (optional; a list of hosts, port included when not the default): redirects are then followed by hand, at most MAX_HOPS, and a hop to
+// a host not on the list (or to a URL that is not https) is refused with a RedirectRefused. Without it, fetch follows redirects as it always did.
+// `pace` (optional; an async function): awaited before every request after the first one of a call (a retry, or a redirect hop), so a caller that
+// spaces its requests spaces these too. Without it, only the backoff spaces a retry.
+const MAX_HOPS = 5;
+async function fetchChecked(full, init, { fetchImpl, allowedHosts, pace }) {
+  if (!allowedHosts?.length) return fetchImpl(full, init);
+  const hosts = new Set(allowedHosts);
+  let url = full;
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    if (hop > 0 && pace) await pace();
+    const res = await fetchImpl(url, { ...init, redirect: 'manual' });
+    if (res.status < 300 || res.status > 399 || res.status === 304) return res;
+    const loc = res.headers?.get?.('location');
+    if (!loc) return res;
+    let next;
+    try { next = new URL(loc, url); } catch { throw new RedirectRefused(`A redirect from ${new URL(url).host} gave an unreadable address.`, { status: res.status, url, attempts: 1 }); }
+    if (next.protocol !== 'https:' || !hosts.has(next.host)) throw new RedirectRefused(`${new URL(url).host} redirected to ${next.host}, which is not a host this source may read; nothing was read from it.`, { status: res.status, url, attempts: 1 });
+    url = next.toString();
+  }
+  throw new RedirectRefused(`${new URL(full).host} redirected more than ${MAX_HOPS} times.`, { status: 0, url: full, attempts: 1 });
+}
+
+async function request(url, params, { as, maxBytes, accept, fetchImpl = globalThis.fetch, timeoutMs = 60000, retries = 3, backoffMs = 1000, maxBackoffMs = 30000, userAgent, sleep = realSleep, conditional = null, allowedHosts = null, pace = null } = {}) {
   const full = buildUrl(url, params);
   const headers = { accept };
   if (userAgent) headers['user-agent'] = userAgent;
@@ -60,9 +86,11 @@ async function request(url, params, { as, maxBytes, accept, fetchImpl = globalTh
   let lastErr;
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
     let res;
+    if (attempt > 1 && pace) await pace();
     try {
-      res = await fetchImpl(full, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      res = await fetchChecked(full, { headers, signal: AbortSignal.timeout(timeoutMs) }, { fetchImpl, allowedHosts, pace });
     } catch (e) {
+      if (e instanceof RedirectRefused) throw e;
       // Network failure or timeout: retryable.
       lastErr = new HttpError(`Network error calling ${url}: ${e.message}`, { status: 0, url, attempts: attempt });
       if (attempt > retries) throw lastErr;

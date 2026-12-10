@@ -3,13 +3,17 @@
 // run log, the jobs table and the kill switch; it adds no fact.
 
 export const JOB_LABELS = Object.freeze({
-  'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages',
+  'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages', 'sources.sba504': 'SBA 504 first mortgages',
   'sources.enforcement': 'Enforcement orders', 'sources.mergerapps': 'Merger applications', 'loans.watch': 'County records', 'score.run': 'Scoring', 'triage.run': 'Weekly triage',
   'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes',
 });
 export const SOURCE_LABELS = Object.freeze({
-  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
+  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', sba504: 'SBA 504 first mortgages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
+  'sba504-search': 'SBA 504 searches', 'sba504-base': 'SBA 504 stored data rebuild',
 });
+// Runs a principal asks for (an ad hoc SBA 504 search, a rebuild of the stored base from the cache) are logged under their own source names. They
+// say nothing about whether the standing data is current: no staleness limit applies to them, and a failed one is not "the last pull failed".
+export const ON_REQUEST_SOURCES = Object.freeze(['sba504-search', 'sba504-base']);
 export const jobLabel = (kind) => JOB_LABELS[kind] ?? String(kind ?? 'job');
 // A county watcher's runs are logged as county:<source id> (docs/county-loans.md).
 export const sourceLabel = (s) => SOURCE_LABELS[s] ?? (/^county:/.test(String(s ?? '')) ? `county records (${String(s).slice(7)})` : String(s ?? 'a source'));
@@ -21,6 +25,7 @@ const days = (ms) => Math.floor(ms / 86400000);
 export const QUEUE_HELP = Object.freeze({
   fdic: 'Pulls the latest Call Reports, branches and deposits for every bank in our metros. The longest job: it reads every bank.',
   edgar: 'Reads the CMBS trusts\' loan filings on SEC EDGAR since the last pull, for special servicers and loans in our metros.',
+  sba504: 'Reads the SBA\'s quarterly list of 504 loans and keeps the first mortgages banks hold on hotels in our metros. Does nothing when the SBA\'s date has not changed. For principals only; never scored.',
   score: 'Scores every bank again from the stored data and rewrites the bank list and the paper estimates. Quick: it reads nothing new.',
 });
 
@@ -34,11 +39,12 @@ export function healthSummary(overview, { now = new Date(), staleDays = {} } = {
   const latest = new Map();
   for (const r of runs) { const s = sourceOf(r); if (s && !latest.has(s)) latest.set(s, r); }
   for (const [s, r] of latest) {
+    if (ON_REQUEST_SOURCES.includes(s)) continue;
     if (r.outcome === 'failed') problems.push(`The last ${sourceLabel(s)} run failed${r.errors?.length ? `: ${String(r.errors[0]?.message ?? r.errors[0]).slice(0, 140)}` : '.'}`);
     else if (r.outcome === 'suspect') problems.push(`The last ${sourceLabel(s)} run looked wrong (it read nothing where the one before read data). Check its notes.`);
   }
   for (const [s, limit] of Object.entries(staleDays)) {
-    if (s === 'scoring' || !latest.has(s) || latest.get(s).outcome !== 'ok') continue;   // a failed or suspect last run is reported above
+    if (s === 'scoring' || ON_REQUEST_SOURCES.includes(s) || !latest.has(s) || latest.get(s).outcome !== 'ok') continue;   // a failed or suspect last run is reported above
     const ok = runs.find((r) => sourceOf(r) === s && r.outcome === 'ok');
     const at = Date.parse(ok?.finishedAt ?? '');
     if (!ok) problems.push(`${sourceLabel(s)} has no successful run on record.`);
@@ -47,11 +53,14 @@ export function healthSummary(overview, { now = new Date(), staleDays = {} } = {
   if (overview?.edgar?.failure && !problems.some((p) => p.includes(sourceLabel('edgar')))) problems.push(`The last CMBS pull failed: ${overview.edgar.failure.text}`);
   const seen = new Set();
   for (const j of jobs) {
-    if (seen.has(j.kind)) continue;
-    seen.add(j.kind);
-    const src = String(j.kind ?? '').startsWith('sources.') ? j.kind.slice(8) : null;
+    // An SBA 504 job with filters is a search, not the standing pull: it is judged on its own, and never stands for the standing pull's failure.
+    const search = j.kind === 'sources.sba504' && !!j.params?.filters && Object.keys(j.params.filters).length > 0;
+    const key = search ? 'sources.sba504:search' : j.kind;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const src = !search && String(j.kind ?? '').startsWith('sources.') ? j.kind.slice(8) : null;
     if (src && latest.has(src) && latest.get(src).outcome !== 'ok') continue;   // its run's failure is already said
-    if (j.status === 'failed') problems.push(`${jobLabel(j.kind)} failed in its last run.`);
+    if (j.status === 'failed') problems.push(search ? 'The last queued SBA 504 search failed.' : `${jobLabel(j.kind)} failed in its last run.`);
   }
   return {
     ok: problems.length === 0,

@@ -36,5 +36,5 @@ export default async function Bank({ params, searchParams }) {
   // How this bank sells (next-five E19-S4): unknown unless a source or a principal shows it. Its own load; a failure hides only this line.
   let route = null;
   try { route = await routeOf(ctx.client, d.item.key); } catch { route = null; }
-  return <BankRecord item={d.item} paper={d.paper} loans={d.loans} watched={d.watched} decision={d.decision} suppressed={d.suppressed} route={route} tab={tab} scoring={rules.scoring} isNew={flags.isNew} inConversation={flags.inConversation} />;
+  return <BankRecord item={d.item} paper={d.paper} loans={d.loans} watched={d.watched} sba504={d.sba504} people={d.people} decision={d.decision} suppressed={d.suppressed} route={route} tab={tab} scoring={rules.scoring} isNew={flags.isNew} inConversation={flags.inConversation} />;
 }

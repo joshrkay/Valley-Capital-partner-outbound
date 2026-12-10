@@ -11,7 +11,7 @@
 import { join } from 'node:path';
 import { promises as dnsPromises } from 'node:dns';
 import { readJson, writeJson, listFiles, audit, safeId } from './store.mjs';
-import { normName, nameTokens, suppressedEmail, suppressedPerson, emailCheck } from './guard.mjs';
+import { normName, nameTokens, sameName, suppressedEmail, suppressedPerson, emailCheck } from './guard.mjs';
 import { vendorPassed, vendorSlug } from './vendors.mjs';
 import { ordersInForce } from './regulatory.mjs';
 
@@ -127,7 +127,7 @@ export function setPerson({ dir, id, name, title = '', by, source, now = new Dat
   if (sup) throw new Error(`That person is suppressed at ${a.name} (${sup.reason ?? 'suppressed'}). They cannot be named on an account.`);
   const src = resolveSource({ dir, account: a, source, what: 'the name', now, mustName: nm });
   const at = now.toISOString();
-  const same = !!normName(a.person?.name) && normName(a.person?.name) === normName(nm);
+  const same = !!normName(a.person?.name) && sameName(a.person?.name, nm);
   a.person = same ? { ...a.person, name: nm, title: ttl } : { name: nm, title: ttl, email: '', phone: '', phoneType: '', timezone: '', mailingAddress: '' };
   // A new person: nothing of the last one carries over. Either way, the role is unconfirmed until a principal confirms it.
   if (!same) a.contact = { ...(a.contact ?? {}), emailStatus: 'unverified', verification: null, provenance: [] };

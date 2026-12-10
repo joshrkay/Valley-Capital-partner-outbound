@@ -3,6 +3,7 @@
 // Building routes is code with no model, so it runs in a unit of work as the signed-in principal, never as a job. Nothing here drafts,
 // queues or sends anything: a chosen route gives a principal a checklist. Every load is narrowed to what the engine's load lists name
 // (src/uow.mjs LOADS.routes via routesLoads, and LOADS.network).
+import { join } from 'node:path';
 import { engine, loadRules } from './engine.mjs';
 
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
@@ -22,10 +23,27 @@ export async function accountRoutes(client, id) {
 }
 
 export async function buildAccountRoutes(client, { id }) {
-  const { routes } = await mods();
+  const { routes, store } = await mods();
+  store.safeId(need(id, 'An account id'));
   const rules = await loadRules();
-  const { result } = await client.unitOfWork(routes.routesLoads(need(id, 'An account id')), (dir) => routes.routesSummary(routes.buildRoutes({ dir, id, rules })));
-  return result;
+  // The one extra document: that bank's own SBA 504 file (its brand counts), named by the account's FDIC certificate. Nothing else of the SBA 504 data.
+  // The certificate is read before the unit of work, so it can change in between (a principal sets the account's bank): the unit of work then finds a
+  // different key on the account it loaded and says so before building, and the build is tried once more with the fresh key. A second change is an error.
+  const STALE = 'the account\'s bank changed while the routes were being built';
+  for (let attempt = 1; ; attempt++) {
+    const key = ((await client.load([`accounts/${id}.json`])).docs[`accounts/${id}.json`] ?? {}).institutionKey ?? null;
+    try {
+      const { result } = await client.unitOfWork(routes.routesLoads(need(id, 'An account id'), key), (dir) => {
+        const now = store.readJson(join(dir, 'accounts', `${id}.json`), {}).institutionKey ?? null;
+        if (now !== key) throw Object.assign(new Error(STALE), { stale: true });
+        return routes.routesSummary(routes.buildRoutes({ dir, id, rules }));
+      });
+      return result;
+    } catch (e) {
+      if (!e?.stale) throw e;
+      if (attempt >= 2) throw new Error(`${STALE}, twice. Try again.`);
+    }
+  }
 }
 
 export async function chooseRoute(client, { id, route, by }) {

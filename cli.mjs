@@ -9,6 +9,10 @@ import { runEdgar } from './src/sources/edgar.mjs';
 import { verifyFdic, verifyEdgar } from './src/sources/verify.mjs';
 import { runFilings, verifyFilings, loadFilingRules, discoveredFilers } from './src/sources/filings.mjs';
 import { runFdicSales, verifyFdicSales } from './src/sources/fdicsales.mjs';
+import { runSba504, runSba504Search, runSba504Base } from './src/sources/sba504.mjs';
+import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
+import { fdicPaths } from './src/sources/fdic.mjs';
+import { loadAliases } from './src/candidates.mjs';
 import { runFdicOrders, verifyFdicOrders } from './src/sources/fdicorders.mjs';
 import { runOccOrders, verifyOccOrders } from './src/sources/occorders.mjs';
 import { runMergerApps, verifyMergerApps, mergerPaths, KINDS as MERGER_KINDS } from './src/sources/mergerapps.mjs';
@@ -41,6 +45,9 @@ import { runCallPrep, saveNotes, runCallExtract, buildExtractPrompt, confirmInFo
 import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
 import { buildRoutes, readRoutes, chooseRoute, removeNetworkEntry } from './src/routes.mjs';
+import { brandRollup, CENSUS_LABELS, needBrands } from './src/brands.mjs';
+import { setSeat, clearSeat, addItem, confirmItem, rejectItem, withdrawItem, closeItem, renderContactBook } from './src/contactbook.mjs';
+import { buildPeople, seatTable, renderPeople, rejectPerson, loadPeopleRules, bankKeysWithAccounts, reasonWords } from './src/people.mjs';
 import { runPanel, verifyPanel } from './src/backtest/panel.mjs';
 import { buildLabels } from './src/backtest/labels.mjs';
 import { runBacktest, readReport, summarize } from './src/backtest/run.mjs';
@@ -193,6 +200,37 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
                                                   bank, or more than one, with suggestions. Nothing is guessed
   outbound enforcement alias --key fdic:CERT --name "ORG NAME" --by NAME   a principal resolves one: the order's name becomes the bank's alias
 
+  SBA 504 first mortgages (docs/sba-504.md): the SBA's quarterly public file of every 504 loan names the bank that made the first
+  mortgage. A holdings census, not a distress list. Context for principals only: never scored, never given to a model, never in a message.
+  outbound sources run sba504 [--force]           the standing view (hotels, the six metros, $1M to $25M first mortgage, active): reads the SBA's
+                                                  catalogue, does nothing more when its as-of date is the one stored, else downloads, stores each
+                                                  loan, the quarter's change, one file per matched bank and the review list. --force downloads
+                                                  and rebuilds anyway. The output says which happened. (platform: outbound enqueue sources.sba504 [--force])
+  outbound sba504 summary [--key fdic:CERT]       the per-bank summary of the standing view (counts and dollars, by metro and approval year), from
+                                                  the stored files: no network
+  outbound sba504 loans --key fdic:CERT | --metro NAME   PRINCIPALS ONLY: that bank's or that metro's loans with their site fields
+  outbound sba504 brands [--json]                 the hotel brands on the standing list: each franchise name as the SBA's file gives it (the whole string, once), with its
+                                                  hotels, first mortgages as approved, matched banks and the confirmed family in brands.json that covers it, or NOT
+                                                  COVERED; from the stored loans, no network. Copy a name into a family to cover it.
+  outbound sba504 review                          lender names that matched no bank or several, with their candidates
+  outbound sba504 match                           match every stored lender again (after an alias), without the network
+  outbound sba504 status | changes                the last pull; the last quarter's change log (new loans; status changes by old and new value)
+  outbound sba504 base                            rebuild the stored base (every 504 loan in the six metros, which the web app searches) from the
+                                                  cached raw files: no download, nothing else is touched. Prints the loans and size per metro.
+  outbound sba504 search [filters] [--save NAME [--overwrite]] [--principals] [--force] [--offline] [--json]
+                                                  the same search with your filters (the standing view is it with none). Filters, all optional:
+                                                    --sector hospitality | --naics 7211,7225        a rule-file sector, or NAICS prefixes
+                                                    --metro denver,"las vegas" | --state CO,AZ | --state CO --county "Clear Creek"
+                                                    --min 2000000 --max 8000000                      the bank's first mortgage, dollars
+                                                    --status active|paid-in-full|charged-off|cancelled|closed|all   (several with commas)
+                                                    --approved-from 2015 --approved-to 2019-06-30   --charged-off-from 2020 --charged-off-to 2022
+                                                    --lender fdic:12345 | --lender "Exact Name"     --brand "Exact Brand"
+                                                  Prints the per-bank summary; --principals adds the loan list (site fields). --save NAME stores
+                                                  it as sba504/searches/NAME.json unless it is over config.sba504.maxSearchLoans. The files are
+                                                  cached in the data folder (cache/sba504/), so a search does not download them again; --force
+                                                  refreshes them, --offline uses the cache and makes no request.
+  outbound sba504 searches [--name NAME] [--principals]   the saved searches, or one; no network
+
   County loan documents (docs/county-loans.md): public-records documents about loans, matched to banks. Context for principals only:
   never in a message, never given to a model, never scored.
   outbound loans run --source ID                  one county source's weekly read: new documents written, changed ones updated, unchanged
@@ -330,11 +368,36 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound routes choose --account ID --route RID --by NAME     record the choice and print its checklist: who to ask, what to
                                                   cite. A route relaxes no guard rule; it is refused after an opt-out or a suppression
 
+  The contact book (docs/contact-book.md): what the firm has learned about a bank's seat, recorded by a principal. The seat and the firm's
+  own dealings with the bank, never a person's life. Code only, no model reads it. Nothing is drafted or sent.
+  outbound contactbook seat --account ID --set SEAT --by NAME     place the account's person in a seat (the list is in contacts.json)
+  outbound contactbook seat --account ID --clear --by NAME
+  outbound contactbook show --account ID         the seat, the items by kind with source, date and state, what is still unknown, the bank's seats
+  outbound contactbook know --account ID --kind KIND --text "..." --on YYYY-MM-DD --channel call|meeting|email --by NAME
+                         [--by-date D] [--who us|them] [--seat-ref SEAT | --title "job title"]
+                                                  record an item, confirmed by you. A commitment needs --who and --by-date, a next step --by-date,
+                                                  another seat in the decision --seat-ref or --title. For a role from a public page:
+                                                  --kind role --url https://... --quote "..." (instead of --on and --channel)
+  outbound contactbook confirm|reject|withdraw --account ID --item I --by NAME   a proposed item is confirmed or rejected; a confirmed one withdrawn
+                         confirm may carry your edits (every check runs again): [--text "..."] [--kind KIND] [--by-date D] [--who us|them] [--seat-ref SEAT | --title "job title"]
+                         [--not-personal]  for know and confirm: say that wording the check flagged as possibly about a person is about the bank's business; it is recorded on the item with your name and the day
+  outbound contactbook done --account ID --item I --by NAME      a commitment or next step that has been done is no longer open
+
+  The people directory (docs/people-directory.md): who the tool has already seen in each seat at a bank, with the page that says so. Built only
+  from the person findings in the briefs and the person facts in the disclosure sweep. Code only: no model, no search, no page is requested.
+  A name, a title, a seat and its sources; never a profile, an address or a number. Nothing is drafted or sent.
+  outbound people build --bank KEY | --all        build the directory of one bank (fdic:<CERT>), or of every bank that has an account;
+                                                  a person once seen stays and goes stale, a suppressed or rejected person is never written
+  outbound people show --bank KEY                 the seats of the bank, each with its people, state, and the host and date of each source
+                                                  (no quote is stored; people on the suppression list are hidden)
+  outbound people reject --bank KEY --person KEY --by NAME     a person is wrong: the record goes and the bank's later builds never
+                                                  propose them again (the key is the one "people show" prints)
+
   Platform (PRD E12): needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the worker's key; never put it in the web app).
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
-  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate]
+  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
   outbound platform pull --to DIR                 write everything back to a new or empty folder outside this repository
   outbound platform verify [fdic|edgar|filings|fdicsales|enforcement|occorders|mergerapps|sales] [--sample N]   the same checks on the platform's data (read-only); no spot-check list unless asked
@@ -381,6 +444,12 @@ async function runVerify(dir, which, rules, flags) {
   return reports.every((r) => r.checks.every((c) => c.ok));
 }
 
+// The SBA 504 job's parameters from the command line (outbound enqueue sources.sba504 [--force] [filters --save NAME]).
+function sba504Params(flags) {
+  if (flags.save !== undefined && opt(flags, 'save') === undefined) throw new Error('--save needs a name: --save NAME (lowercase letters, numbers, hyphens and underscores).');
+  const filters = filtersFromFlags(Object.fromEntries(Object.entries(flags).filter(([k]) => k in FLAG_FILTERS)));
+  return jobParams({ ...(flags.force ? { force: true } : {}), ...(Object.keys(filters).length ? { filters, name: flags.save && flags.save !== true ? String(flags.save) : undefined } : {}) });
+}
 const need = (flags, k) => { if (!flags[k] || flags[k] === true) throw new Error(`--${k} is required.`); return flags[k]; };
 const opt = (flags, k) => (flags[k] && flags[k] !== true ? String(flags[k]) : undefined);
 // Where a contact detail came from (PRD E7-S3), from --finding, --url, --source, --vendor and --seen.
@@ -412,7 +481,8 @@ async function main() {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
       const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}),
         ...(flags.candidate && flags.candidate !== true ? { candidate: String(flags.candidate) } : {}), ...(flags.tier && flags.tier !== true ? { tier: String(flags.tier) } : {}), ...(flags.limit && flags.limit !== true ? { limit: Number(flags.limit) } : {}),
-        ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}) };
+        ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}),
+        ...(sub === 'sources.sba504' ? sba504Params(flags) : {}) };
       if (sub === 'call.extract' && (!params.account || !params.date || !params.by)) throw new Error('call.extract needs --account, --date and --by. The notes must already be saved in the platform.');
       return out(`Queued job ${await client.enqueue(sub, params)} (${sub}).`);
     }
@@ -518,7 +588,7 @@ async function main() {
   }
   if (cmd === 'account' && sub === 'forget-person') {   // a deletion request (PRD E7-S3); the output names no one
     const r = await forgetInFolder({ dir, id: need(flags, 'account'), by: need(flags, 'by'), reason: need(flags, 'reason'), confirm: opt(flags, 'confirm'), name: opt(flags, 'name'), email: opt(flags, 'email'), rules });
-    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.`);
+    return out(`Removed from account ${r.accountId} and every record that held them. A hashed suppression entry keeps them from being contacted or named again.\nFiles or lines changed, by store: ${Object.entries(r.counts).map(([k, n]) => `${k} ${n}`).join(', ')}.${r.peopleReview?.length ? `\nLook at the people directory of ${r.peopleReview.join(', ')}: a record there has the same name and may be the same person. Nothing was removed there (\`outbound people reject\` removes one).` : ''}${r.peopleDamaged?.length ? `\nA directory file could not be read and was replaced by an empty one: ${r.peopleDamaged.join(', ')}. Build it again.` : ''}\nCopies outside the data folder (a vendor export you saved, your mailbox, notes on paper) are yours to remove.${r.contactbookRemoved ? `\nContact books, items removed by account: ${Object.entries(r.contactbookRemoved).map(([id, n]) => `${id} ${n.byStamp} by their stamp and ${n.named} because they named them`).join('; ')}.` : ""}${r.contactbookDamaged?.length ? `\nA contact book that could not be read was replaced by an empty one (account ${r.contactbookDamaged.join(", ")}). Whatever it held is gone.` : ""}${r.contactbookSkipped?.length ? `\nA contact book could not be read or changed and was left as it is (account ${r.contactbookSkipped.join(", ")}). Open it and remove the person by hand.` : ""}${r.contactbookReview?.length ? `\nLook at the contact book of ${r.contactbookReview.join(", ")}: it is at another institution and holds entries with a matching name, which may be the same person. Nothing in it was changed. If it is them, run this deletion again from that account (outbound contactbook show --account ID).` : ""}`);
   }
 
   if (cmd === 'account' && sub === 'confirm-order') {   // next-five D-E3: once per order in force, before any touch is approved
@@ -604,6 +674,16 @@ async function main() {
       const r = await runEnforcement({ dir, enforcement: rules.config.enforcement });
       if (r.outcome === 'failed') process.exitCode = 1;
       return out(r);
+    }
+    if (sub === 'run' && pos[2] === 'sba504') {   // SBA 504 first mortgages (docs/sba-504.md): reads the catalogue, and does nothing more when its as-of date is the stored one, unless --force
+      const r = await runSba504({ dir, sba504: rules.config.sba504, buybox: rules.buybox, metros: rules.metros, force: !!flags.force, cacheDir: join(dir, 'cache', 'sba504') });
+      if (r.outcome === 'failed') process.exitCode = 1;
+      const what = r.action === 'unchanged' ? `Nothing to do: the SBA's catalogue shows the file as of ${r.asOf}, the one already stored. Nothing was downloaded. (--force downloads and rebuilds anyway.)`
+        : r.action === 'pulled' ? `${r.forced ? 'Pulled (forced)' : 'Pulled a new file'}: the file as of ${r.asOf}, ${r.rows} row(s) read, ${r.stages.size} active project(s) in the buy box (${r.stages.status} of any size). ${r.baseline ? `First read: ${r.added} loan(s) stored as the starting list.` : `${r.added} new, ${r.changed} changed (${r.statusChanged} by status), ${r.unlisted} no longer listed.`}${r.index ? ` Lenders: ${r.index.matched} project(s) matched to ${r.index.banks} bank(s), ${r.index.ambiguous} ambiguous, ${r.index.unmatched} unmatched; ${r.index.lendersMatched} lender name(s) matched, ${r.index.lendersAmbiguous} ambiguous, ${r.index.lendersUnmatched} unmatched.` : ''}`
+        : `Failed: ${(r.errors ?? []).join(' ')}`;
+      return out(`${what}
+
+${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     }
     if (sub === 'run') {
       if (!['fdic', 'edgar', 'fdicsales'].includes(pos[2])) throw new Error('Usage: outbound sources run fdic [--include-hq] | outbound sources run edgar | outbound sources run fdicsales | outbound sources run enforcement | outbound sources run fdicorders | outbound sources run mergerapps | outbound sources run occorders | outbound sources run filings [--since YYYY-MM-DD]');
@@ -741,6 +821,89 @@ async function main() {
       const r = aliasParty({ dir, key: need(flags, 'key'), name: need(flags, 'name'), by: need(flags, 'by') });
       return out(`${r.key} (${r.bank ?? ''}) now also matches: ${r.aliases.join('; ')}. The next score run shows its orders: outbound score run`);
     }
+  }
+
+  if (cmd === 'sba504') {   // SBA 504 first mortgages (docs/sba-504.md): context for the principals only; never in a message, never scored
+    const cfg = rules.config.sba504;
+    const sbaRules = sba504Rules({ config: cfg, buybox: rules.buybox, metros: rules.metros });
+    const cacheDir = join(dir, 'cache', 'sba504');   // raw files kept on this machine only (never pushed to the platform)
+    const dollars = (n) => `$${Math.round(Number(n ?? 0)).toLocaleString('en-US')}`;
+    const tally = (o, f = (v) => `${v.projects}`) => Object.entries(o ?? {}).map(([k, v]) => `${k} ${typeof v === 'number' ? v : f(v)}`).join(', ') || 'none';
+    const bankLine = (b0) => { const b = { ...b0, counts: b0.counts ?? b0 }; return `${b.key}${b.bank?.name ? `  ${b.bank.name}, ${b.bank.city}, ${b.bank.state}` : ''}\n    ${b.counts.projects} project(s), ${dollars(b.counts.firstMortgageDollars)} of first mortgages as approved (largest ${dollars(b.counts.largestFirstMortgage)}); status ${tally(b.counts.byStatus)}\n    by metro: ${tally(b.counts.byMetro)}; by approval year: ${tally(b.counts.byApprovalYear)}`; };
+    const labels = (notes) => `\n${CONTEXT_NOTE_504}\n${(notes ?? LABEL_LIST).map((n) => `  - ${n}`).join('\n')}`;
+    const loanLine = (l) => `${l.id}  ${l.metro?.label ?? l.projectState}${l.projectCounty ? ` (${l.projectCounty} County)` : ''}  ${dollars(l.firstMortgageDollars)} first mortgage, ${dollars(l.debentureDollars)} SBA debenture, approved ${l.approvalDate ?? '?'}, ${l.status}${l.paidInFullDate ? `, paid ${l.paidInFullDate}` : ''}${l.chargeOffDate ? `, charged off ${l.chargeOffDate} (${dollars(l.chargeOffDollars)})` : ''}\n    ${l.naics?.code ?? ''} ${l.naics?.description ?? ''}${l.franchise?.name ? `; brand ${l.franchise.name}` : ''}; ${l.businessType ?? ''}, ${l.businessAge ?? ''}; CDC ${l.cdc ?? '?'}; ${l.jobsSupported ?? '?'} jobs\n    site: ${[l.site?.street, l.site?.city, l.site?.state, l.site?.zip].filter(Boolean).join(', ')} (the borrower's address: usually the property, possibly the owner's mailing address)\n    lender at approval: ${lenderShown(l.lender?.name)}, ${l.lender?.city}, ${l.lender?.state}${l.bank ? `  [${l.bank}]` : ''}; debenture term ${l.termInMonths ?? '?'} months (not the bank loan's)`;
+    const stageLine = (s) => `rows read ${s.rows}; in place ${s.place}; in sector ${s.sector}; with the status ${s.status}; in the size range ${s.size}${s.approved !== s.size ? `; approved in range ${s.approved}` : ''}${s.chargedOff !== s.approved ? `; charged off in range ${s.chargedOff}` : ''}${s.brand !== s.chargedOff ? `; brand ${s.brand}` : ''}${s.lender !== s.brand ? `; lender ${s.lender}` : ''}`;
+    if (sub === 'summary') {   // the per-bank summary, from the stored files: no network
+      const key = opt(flags, 'key');
+      const all = key ? bankSummaries(dir).filter((b) => b.key === key) : bankSummaries(dir);
+      if (!all.length) return out(key ? `${key}: no SBA 504 first mortgage on a hotel in the buy box is stored for this bank. (outbound sba504 review lists lender names that matched no bank.)` : 'No SBA 504 summary is stored yet. Pull it: outbound sources run sba504');
+      const st = readSba504State(dir);
+      return out(`SBA 504 first mortgages, file as of ${st.asOf}: ${all.length} bank(s).\n\n${all.map(bankLine).join('\n')}\n${labels(all[0].notes)}${key && all[0].lastQuarter ? `\n\nLast quarter (${all[0].lastQuarter.asOf}): ${all[0].lastQuarter.baseline ? 'the first read, so no change is recorded' : `${all[0].lastQuarter.new} new; status changes ${tally(all[0].lastQuarter.statusChanges)}`}. No longer active: ${tally(all[0].closed)}.` : ''}`);
+    }
+    if (sub === 'loans') {   // PRINCIPALS ONLY: one bank's loans, or one metro's, with the site fields
+      if (!flags.key && !flags.metro) throw new Error('Usage: outbound sba504 loans --key fdic:CERT | --metro NAME   (principals only: the list holds each hotel\'s address)');
+      const list = loansFor({ dir, rules: sbaRules, key: opt(flags, 'key') ?? null, metro: opt(flags, 'metro') ?? null });
+      const match = lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
+      const rows = list.map((l) => { const m = match(l.lender, l.projectState); return { ...l, bank: m.status === 'matched' ? m.key : null }; });
+      return out(`${CONTEXT_NOTE_504} Principals only: the borrower's address is the hotel's, or the owner's mailing address.\n${rows.length} active project(s), file as of ${readSba504State(dir).asOf}${flags.key ? ` for ${flags.key}` : ''}${flags.metro ? ` in ${flags.metro}` : ''}:\n\n${rows.map(loanLine).join('\n\n')}\n${labels()}`);
+    }
+    if (sub === 'brands') {   // the hotel brands on the standing list, from the stored loans: no network (docs/sba-504.md)
+      needBrands(rules.brands);   // a mistake in brands.json stops this command with a sentence, and no other
+      const match = lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) });
+      const asOf = readSba504State(dir).asOf;
+      if (!asOf) return out('No SBA 504 file has been read yet. Pull it: outbound sources run sba504');
+      const loans = loansFor({ dir, rules: sbaRules }).map((l) => { const m = match(l.lender, l.projectState); return { ...l, bank: m.status === 'matched' ? m.key : null }; });
+      const t = brandRollup(loans, rules.brands);
+      const placeholders = rules.brands.families.filter((x) => !x.confirmed).length, confirmed = rules.brands.families.length - placeholders;
+      const dollarsOf = loans.reduce((n, l) => n + (l.firstMortgageDollars ?? 0), 0);
+      if (flags.json) return out({ asOf, projects: t.projects, firstMortgageDollars: dollarsOf, withFranchiseName: t.withFranchise, withoutFranchiseName: t.noFranchise, distinctFranchiseNames: t.distinct, notCovered: t.uncovered, matchedBanks: t.banks, matchedBanksWithABrand: t.banksWithBrand, confirmedFamilies: confirmed, placeholderFamilies: placeholders, families: t.families, brands: t.rows, labels: [CENSUS_LABELS.asApproved, CENSUS_LABELS.lenderAtApproval, CENSUS_LABELS.franchise] });
+      const row = (r) => `"${r.name}"\n    ${r.projects} hotel(s), ${dollars(r.firstMortgageDollars)} of first mortgages as approved, ${r.banks} matched bank(s); ${r.family ? `covered by ${r.family.name} (parent: ${r.family.parent})` : 'NOT COVERED: add this whole string to a family in brands.json'}`;
+      return out(`Hotel brands on the standing list, SBA file as of ${asOf}: ${t.projects} project(s), ${dollars(dollarsOf)} of first mortgages as approved; ${t.withFranchise} carry a franchise name (${t.distinct} distinct name(s), ${t.uncovered} not covered by a confirmed family), ${t.noFranchise.projects} carry none (${dollars(t.noFranchise.firstMortgageDollars)}). ${t.banksWithBrand} of ${t.banks} matched bank(s) hold at least one hotel with a franchise name.\nbrands.json: ${confirmed} confirmed famil${confirmed === 1 ? 'y' : 'ies'}, ${placeholders} placeholder(s) that cover nothing until a principal confirms them. A name is matched whole, as the SBA's file gives it, never in parts.\n\n${t.families.length ? `By family (confirmed):\n${t.families.map((x) => `  ${x.name} (parent: ${x.parent}): ${x.names} name(s), ${x.projects} hotel(s), ${dollars(x.firstMortgageDollars)}, ${x.banks} matched bank(s)`).join('\n')}\n\n` : ''}By franchise name (most matched banks first):\n${t.rows.map(row).join('\n')}\n${CONTEXT_NOTE_504}\n  - ${CENSUS_LABELS.asApproved}\n  - ${CENSUS_LABELS.lenderAtApproval}\n  - ${CENSUS_LABELS.franchise}`);
+    }
+    if (sub === 'review') {
+      const r = readJson(sba504Paths(dir).review, { entries: [], setAside: [] });
+      const cand = (c) => `${c.key} ${c.name ?? ''}, ${c.city ?? ''}, ${c.state ?? ''}`;
+      return out(`${r.entries.length} lender name(s) matched no bank in the list, or several. Nothing is guessed. If one is a bank in the list (or its holding company), add its alias (outbound loans alias --key fdic:CERT --name "NAME AS THE FILE GIVES IT" --by NAME), then: outbound sba504 match\n\n${r.entries.map((e) => `${e.name}, ${e.city}, ${e.state}  (${e.status}; ${e.projects} project(s), ${dollars(e.firstMortgageDollars)}; ${e.metros.join(', ')})${e.candidates.length ? `\n  candidates: ${e.candidates.map(cand).join('; ')}` : ''}${e.suggestions.length ? `\n  similar: ${e.suggestions.map((x) => `${x.key} ${x.name}`).join('; ')}` : ''}`).join('\n')}\n\nSet aside, never matched (${r.setAside.length}):\n${r.setAside.map((x) => `  ${x.name}: ${x.why} (${x.projects})`).join('\n')}`);
+    }
+    if (sub === 'base') {
+      const r = runSba504Base({ dir, sba504: cfg, buybox: rules.buybox, metros: rules.metros, cacheDir });
+      return out(`Base rebuilt from the cached files of ${r.asOf} (no network): ${r.rows} rows read; ${r.counts.kept} loans kept in the six metros (${Object.entries(r.counts.byGroup).map(([g, n]) => `${g} ${n}`).join(', ')}); ${r.written} document(s) written.\n${r.metros.map((m) => `  ${m.label}: ${m.loans} loans, ${(m.bytes / 1e6).toFixed(2)} MB`).join('\n')}`);
+    }
+    if (sub === 'match') { const c = buildSba504Index({ dir, rules: sbaRules }); return out(`Matched again from the stored loans (no network): ${c.matched} active project(s) matched to ${c.banks} bank(s); ${c.ambiguous} ambiguous, ${c.unmatched} unmatched, ${c.review} lender name(s) to review. ${c.bankFilesWritten} bank file(s) written.`); }
+    if (sub === 'status') {
+      const st = readSba504State(dir);
+      const saved = listSearches(dir);
+      if (!st.asOf) return out(`No SBA 504 file has been read yet. Pull it: outbound sources run sba504${saved.length ? `\nSaved searches: ${saved.join(', ')}` : ''}`);
+      return out({ asOf: st.asOf, lastPull: st.lastPull, index: st.index?.counts ?? null, license: st.catalogue?.license ?? null, files: (st.catalogue?.files ?? []).map(({ name, bytes, rows }) => ({ name, bytes, rows })), savedSearches: saved });
+    }
+    if (sub === 'changes') {   // the change log's latest run: fields and status values, never a borrower or an address
+      const lines = readJsonl(sba504Paths(dir).changes);
+      const last = lines.at(-1)?.runId;
+      const mine = lines.filter((l) => l.runId === last);
+      if (!mine.length) return out('No change is recorded yet.');
+      return out(`${mine.length} line(s) from run ${last} (file as of ${mine[0].asOf}):\n${mine.map((l) => (l.kind === 'baseline' ? `baseline: ${l.loans} loan(s) read for the first time` : l.kind === 'new' ? `new   ${l.id}` : l.kind === 'unlisted' ? `no longer listed   ${l.id}` : `changed   ${l.id}  ${l.field}${l.field === 'status' ? `: ${l.old} > ${l.new}` : ''}`)).join('\n')}`);
+    }
+    if (sub === 'search') {   // ONE search, with the principal's filters; the standing view is the same search with none
+      const filters = filtersFromFlags(flags);
+      const r = await runSba504Search({ dir, sba504: cfg, buybox: rules.buybox, metros: rules.metros, filters, name: opt(flags, 'save') ?? null, overwrite: !!flags.overwrite, force: !!flags.force, offline: !!flags.offline, cacheDir });
+      if (r.outcome === 'failed') { process.exitCode = 1; return out(r.errors.join('\n')); }
+      const perBank = [...r.result.perBank.values()].sort((a, b) => b.firstMortgageDollars - a.firstMortgageDollars || (a.key < b.key ? -1 : 1));
+      const t = r.totals;
+      const head = `SBA 504 search, file as of ${r.asOf} (${r.files.map((f) => f.from).join(', ')}): ${t.projects} project(s), ${dollars(t.firstMortgageDollars)} of first mortgages as approved; ${t.matched} matched to ${perBank.length} bank(s), ${t.ambiguous} ambiguous, ${t.unmatched} unmatched.\n${stageLine(r.stages)}.`;
+      const body = flags.json ? JSON.stringify({ filters: r.filters, totals: t, perBank }, null, 2) : perBank.map(bankLine).join('\n');
+      const saveLine = r.saved ? (r.saved.stored ? `\nSaved as sba504/searches/${opt(flags, 'save')}.json (${r.saved.found} loan(s), cap ${r.saved.cap}). Read it again: outbound sba504 searches --name ${opt(flags, 'save')} --principals` : `\n${r.saved.reason}`) : '';
+      const loans = flags.principals ? `\n\n${CONTEXT_NOTE_504} Principals only:\n${r.result.loans.map((l) => loanLine(l)).join('\n\n')}` : (r.result.loans.length ? '\n\nThe loan list is for principals: add --principals.' : '');
+      return out(`${head}\n\n${body}${labels()}${saveLine}${loans}`);
+    }
+    if (sub === 'searches') {   // saved searches, from the stored files: no network
+      const name = opt(flags, 'name');
+      if (!name) { const names = listSearches(dir); return out(names.length ? `Saved searches:\n${names.map((n) => { const s = readSearch({ dir, name: n }); return `  ${n}  file as of ${s?.asOf}, ${s?.loans?.length ?? 0} loan(s), ${dollars(s?.counts?.firstMortgageDollars)}`; }).join('\n')}` : 'No search is saved. Run one with --save NAME: outbound sba504 search --save NAME ...'); }
+      const stored = readSearch({ dir, name });
+      if (!stored) throw new Error(`No saved search "${name}".`);
+      const s = withheldSearch(stored, lenderMatcher({ institutions: readJson(fdicPaths(dir).institutions, {}), aliases: loadAliases(dir) }).policy);   // a search stored before the person-lender rule is withheld on the way out
+      return out(`${s.note}\nSearch ${s.name}, file as of ${s.asOf}, saved ${s.builtAt}. Filters: ${JSON.stringify(s.filters)}\n${s.loans.length} loan(s), ${dollars(s.counts?.firstMortgageDollars)}.\n\n${s.perBank.map(bankLine).join('\n')}${labels(s.notes)}${flags.principals ? `\n\nPrincipals only:\n${s.loans.map(loanLine).join('\n\n')}` : '\n\nThe loan list is for principals: add --principals.'}`);
+    }
+    throw new Error('Usage: outbound sba504 summary [--key fdic:CERT] | loans --key fdic:CERT | --metro NAME | brands [--json] | review | match | status | changes | base | search [filters] [--save NAME] [--principals] [--force] [--offline] | searches [--name NAME] [--principals]   (pull: outbound sources run sba504 [--force])');
   }
 
   if (cmd === 'loans') {   // county loan documents (docs/county-loans.md): for the principals; never in a message
@@ -1042,7 +1205,7 @@ async function main() {
     if (sub === 'build') {
       const r = buildRoutes({ dir, id, rules });
       const types = r.routes.map((x) => x.type);
-      return out(`Routes for ${r.name}: ${r.routes.length} routes (${types.join(', ')}), ${r.held.length} held.${r.guard.hardStops.length ? ` STOP: ${r.guard.hardStops.map((h) => h.code).join(', ')}.` : ''}\nWritten: ${join(dir, 'routes', `${id}.md`)}. Read it with: outbound routes show --account ${id}`);
+      return out(`Routes for ${r.name}: ${r.routes.length} routes (${types.join(', ')}), ${r.held.length} held.${r.guard.hardStops.length ? ` STOP: ${r.guard.hardStops.map((h) => h.code).join(', ')}.` : ''}${r.inputs.brands?.note ? `\n${r.inputs.brands.note}` : ''}\nWritten: ${join(dir, 'routes', `${id}.md`)}. Read it with: outbound routes show --account ${id}`);
     }
     if (sub === 'show') { const r = readRoutes({ dir, id }); if (!r) return out(`No routes yet for ${id}. Run: outbound routes build --account ${id}`); return out(flags.json ? r.record : r.markdown); }
     if (sub === 'choose') {
@@ -1050,6 +1213,61 @@ async function main() {
       const md = readRoutes({ dir, id }).markdown;
       return out(`Chosen: ${route.type} route ${route.id}. Nothing is drafted or sent; the checklist is below and in routes/${id}.md.\n\n${md.slice(md.indexOf('## Chosen route'))}`);
     }
+  }
+
+  if (cmd === 'contactbook') {   // docs/contact-book.md: a principal's record; code only, no model
+    const SUBS = ['seat', 'show', 'know', 'confirm', 'reject', 'withdraw', 'done'];
+    if (!SUBS.includes(sub)) throw new Error(`"${sub ?? ''}" is not a contact book command. Use ${SUBS.slice(0, -1).join(', ')} or ${SUBS.at(-1)}.`);
+    const id = need(flags, 'account');
+    if (sub === 'show') return out(renderContactBook({ dir, id, rules }));
+    if (sub === 'seat') {
+      if (flags.clear) { clearSeat({ dir, id, by: need(flags, 'by') }); return out(`Seat cleared for ${id}. Its items stay, each with the seat it was recorded under.`); }
+      const b = setSeat({ dir, id, seat: need(flags, 'set'), by: need(flags, 'by'), rules });
+      return out(`Seat set for ${id}: ${b.seat.id}.`);
+    }
+    if (sub === 'know') {
+      const url = opt(flags, 'url');
+      const source = url ? { type: 'public', url, quote: opt(flags, 'quote'), retrievedAt: today() }
+        : { type: 'interaction', on: need(flags, 'on'), channel: need(flags, 'channel'), ...(opt(flags, 'quote') ? { quote: opt(flags, 'quote') } : {}) };
+      const { item } = addItem({ dir, id, kind: need(flags, 'kind'), text: need(flags, 'text'), source, by: need(flags, 'by'), byDate: opt(flags, 'by-date'), who: opt(flags, 'who'), seatRef: opt(flags, 'seat-ref'), title: opt(flags, 'title'), notPersonal: !!flags['not-personal'], rules });
+      return out(`Recorded ${item.id} (${item.kind}), confirmed by ${item.confirmedBy}. It counts until ${item.expiresOn}.`);
+    }
+    if (['confirm', 'reject', 'withdraw', 'done'].includes(sub)) {
+      const args = { dir, id, item: need(flags, 'item'), by: need(flags, 'by') };
+      const edits = Object.fromEntries([['text', 'text'], ['kind', 'kind'], ['byDate', 'by-date'], ['who', 'who'], ['seatRef', 'seat-ref'], ['title', 'title']].filter(([, f]) => opt(flags, f) !== undefined).map(([k, f]) => [k, opt(flags, f)]));
+      if (sub !== 'confirm' && Object.keys(edits).length) throw new Error(`Only confirm takes edits (${Object.keys(edits).join(', ')}).`);
+      const { item } = sub === 'confirm' ? confirmItem({ ...args, edits, notPersonal: !!flags['not-personal'], rules }) : sub === 'reject' ? rejectItem(args) : sub === 'done' ? closeItem(args) : withdrawItem(args);
+      return out(`${item.id} is now ${item.status}.`);
+    }
+  }
+
+  if (cmd === 'people') {   // docs/people-directory.md: built from what the tool already holds; code only, nothing requested, no model
+    const peopleRules = { ...rules, people: loadPeopleRules() };
+    if (!['build', 'show', 'reject'].includes(sub)) throw new Error('Use outbound people build|show|reject. See: outbound help');
+    const built = (r) => {
+      const refused = Object.entries(r.dropped).filter(([k, n]) => n && k !== 'rejected' && k !== 'suppressed');
+      const extra = [r.dropped.suppressed ? `${r.dropped.suppressed} left out for a suppressed person.` : '', r.dropped.rejected ? `${r.dropped.rejected} left out for a rejected person.` : '',
+        refused.length ? `Refused: ${refused.map(([k, n]) => `${n} ${reasonWords(k)}`).join('; ')}.` : ''].filter(Boolean);
+      // The hosts the closed lists refused are shown once, here, to the person running the build: they are not stored and not logged.
+      const hosts = r.refusedHosts.length ? `\n  Hosts refused (shown once, not stored): ${r.refusedHosts.map((h) => `${h.host} ${h.count} (${reasonWords(h.reason)})`).join('; ')}` : '';
+      const titles = r.refusedTitles.length ? `\n  Pages whose title is not a bank job title (shown once, not stored): ${r.refusedTitles.map((t) => `${t.url} ${t.count}`).join('; ')}` : '';
+      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}${titles}`;
+    };
+    if (sub === 'build' && flags.all) {
+      const keys = bankKeysWithAccounts(dir);
+      if (!keys.length) return out('No account is linked to a bank yet, so there is no directory to build.');
+      const lines = keys.map((k) => { try { return built(buildPeople({ dir, institutionKey: k, rules: peopleRules }).summary); } catch (e) { process.exitCode = 1; return `${k}: not built. ${e.message}`; } });
+      return out(lines.join('\n'));
+    }
+    const key = opt(flags, 'bank');
+    if (sub === 'build') {
+      if (!key) throw new Error('--bank KEY (a bank key such as fdic:12345) or --all is required.');
+      return out(built(buildPeople({ dir, institutionKey: key, rules: peopleRules }).summary));
+    }
+    if (!key) throw new Error('--bank KEY (a bank key such as fdic:12345) is required.');
+    if (sub === 'show') return out(renderPeople(seatTable({ dir, institutionKey: key, rules: peopleRules, today: today() })));
+    const r = rejectPerson({ dir, institutionKey: key, key: need(flags, 'person'), by: need(flags, 'by') });
+    return out(`Rejected and removed from the directory for ${r.institutionKey}: ${r.removed.join(', ')} (one record). A later spelling with the same identity stays rejected; a different identity is a different candidate.`);
   }
 
   if (cmd === 'backtest') {   // PRD E17: run from the command line against the data folder; never writes scoring.json

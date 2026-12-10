@@ -112,7 +112,12 @@ export function fakePostgrest({ principals = ['pat@example.test'] } = {}) {
       if (caller.kind === 'anon') return pgError(401, '42501', 'permission denied');
       if (!reader) return json(200, []);   // row-level security: a signed-in non-principal sees no rows
       const pred = orPredicate(s.get('or'));
-      if (path === 'documents') return json(200, page([...docs.values()].filter((d) => pred(d.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map(({ path: p, kind, body: b, text, version }) => ({ path: p, kind, body: b, text, version })), s));
+      if (path === 'documents') {
+        const rows = page([...docs.values()].filter((d) => pred(d.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map(({ path: p, kind, body: b, text, version }) => ({ path: p, kind, body: b, text, version })), s);
+        // A select with a JSON path into the body (`name:body->>name`), as the web app lists saved searches without their loans.
+        if (/->/.test(s.get('select') ?? '')) { const cols = s.get('select').split(','); return json(200, rows.map((r) => Object.fromEntries(cols.map((c) => selectItem(r, c))))); }
+        return json(200, rows);
+      }
       if (path === 'log_lines') return json(200, page(lines.filter((l) => pred(l.path)).map(({ path: p, line }) => ({ path: p, line })), s));
       if (path === 'candidates') {
         let rows = [...candidates.values()];
@@ -133,7 +138,7 @@ export function fakePostgrest({ principals = ['pat@example.test'] } = {}) {
         if (!reader) return pgError(403, '42501', 'Not allowed: only an active principal or the service role may write.');
         if (fn === 'flush_uow') return flush(body.plan ?? {}, caller.name);
         // The job kinds of the jobs_kind_check constraint, as the newest migration sets them.
-        if (!['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'].includes(body.kind)) return pgError(400, '23514', 'new row for relation "jobs" violates check constraint "jobs_kind_check"');
+        if (!['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'].includes(body.kind)) return pgError(400, '23514', 'new row for relation "jobs" violates check constraint "jobs_kind_check"');
         jobs.push({ id: ++jobId, kind: body.kind, params: body.params ?? {}, status: 'queued', requested_by: caller.name, result: null });
         return json(200, jobId);
       }

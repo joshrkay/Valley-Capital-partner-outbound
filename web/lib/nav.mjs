@@ -11,6 +11,7 @@ export const NAV = Object.freeze([
     { href: '/sales', label: 'Who sells to whom', blurb: 'Past loan sales, by seller and buyer', icon: 'dollar', tile: 't-sale' },
     { href: '/intermediaries', label: 'Advisors and servicers', blurb: 'Who runs sales for banks and CMBS trusts', icon: 'people', tile: 't-net', also: ['/servicers'] },
     { href: '/market', label: 'Market by quarter', blurb: 'Totals for our six metros, no names', icon: 'chart', tile: 't-mkt' },
+    { href: '/sba504', label: 'SBA 504 first mortgages', blurb: 'Search loans banks made on hotels and other projects', icon: 'bank', tile: 't-sale' },
     { href: '/network', label: 'Our network', blurb: 'People and firms we know, for introductions', icon: 'people', tile: 't-out' },
   ] },
   { group: 'Setup and checks', items: [

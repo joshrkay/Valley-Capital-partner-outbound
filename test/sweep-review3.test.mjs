@@ -20,7 +20,7 @@ const rules = () => ({ routes: loadJson('routes.json'), models: M(), buybox });
 function setup(bankName, accountName, key) {
   const dir = makeDir();
   put(dir, 'candidates/latest.json', { latestRepdte: '20260930', provisional: false, items: [{ key: 'fdic:101', cert: '101', name: bankName, city: 'Anytown', state: 'CO', tier: 'A', score: 90, latestRepdte: '20260930', signals: [] }] });
-  put(dir, 'candidates/decisions.json', {}); put(dir, 'suppression.json', { entries: [] }); put(dir, 'sources/fdic/institutions.json', { 101: { WEBADDR: 'www.zephyr101.test' } });
+  put(dir, 'candidates/decisions.json', {}); put(dir, 'suppression.json', { entries: [] }); put(dir, 'sources/fdic/institutions.json', { 101: { WEBADDR: 'www.zephyr101.test' } }); put(dir, 'sources/edgar/filers.json', Object.fromEntries([101, 102, 103, 104, 105].map((c) => [`fdic:${c}`, { bank: `fdic:${c}`, ciks: { '0000000001': { status: 'confirmed', filer: 'Zephyr Holdings' } } }])));
   put(dir, 'accounts/zb.json', account({ id: 'zb', name: accountName, aliases: [], institutionKey: key, domains: [], person: { name: 'Pat Sample', title: 'CCO', email: 'pat@zephyr101.test' }, contact: { emailStatus: 'unverified', roleConfirmed: false, provenance: [] } }));
   return dir;
 }
@@ -55,7 +55,7 @@ test('a longer first name is dropped by the sweep as forget\'s scrub removes it;
 });
 
 // ---- inBox: a total is never a single loan ------------------------------------------------------------------------------------------------------
-const loan = (quote, amountUsd = 6200000) => ({ id: 'F1', topic: 'problem_loan', scope: 'loan', propertyType: 'hospitality', amountUsd, quoteCheck: 'verified', primary: true, dateStatus: 'ok', sourceDate: '2026-08-01', quote });
+const loan = (quote, amountUsd = 6200000) => ({ id: 'F1', topic: 'problem_loan', scope: 'loan', propertyType: 'hospitality', amountUsd, quoteCheck: 'verified', primary: true, sourceMatch: 'filer', dateStatus: 'ok', sourceDate: '2026-08-01', quote });
 const inBox = (quote, amountUsd) => computeVerdicts({ facts: [loan(quote, amountUsd)], buybox, cfg, now: NOW }).verdicts.inBox;
 
 test('verified category-total quotes are "possible", never "yes", whatever else the quote carries', () => {

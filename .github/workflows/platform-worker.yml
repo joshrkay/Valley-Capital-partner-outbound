@@ -19,6 +19,11 @@ on:
                                  # action files and the OCC's monthly releases, no key needed), then verify both. Scoring the next Monday shows the new orders.
     - cron: '19 15 * * 6'        # Saturdays 15:19 UTC: queue the weekly merger-applications pull (PRD next-five E18-S3; the Federal Reserve's
                                  # H.2 for the week ended that day is usually out by Thursday), then verify it. Monday's scoring shows them.
+    - cron: '11 17 6 * *'        # the 6th of each month, 17:11 UTC: queue the SBA 504 check (docs/sba-504.md). The SBA posts its quarterly 504 files
+                                 # about a month after each quarter ends; the job reads the catalogue and, when its as-of date is the one
+                                 # stored, stops there (one small request). Only once a principal sets the repository variable SBA504_ENABLED
+                                 # to "true", after the migration that adds the sources.sba504 job kind
+                                 # (supabase/migrations/20261209130000_jobs_sba504.sql) is applied: until then the database refuses the kind.
     - cron: '37 23 * * 1-5'      # weekdays 23:37 UTC, after EDGAR's filing day: queue the SEC filings listener, then verify it.
                                  # Only once a principal sets the repository variable FILINGS_ENABLED to "true" (after filling the SEC contact
                                  # and confirming filers), so an unconfigured listener does not turn every run red.
@@ -88,6 +93,9 @@ jobs:
       - name: Queue the weekly FDIC loan-sale pull
         if: ${{ github.event.schedule == '53 15 * * 3' && vars.FDICSALES_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.fdicsales
+      - name: Queue the monthly SBA 504 check
+        if: ${{ github.event.schedule == '11 17 6 * *' && vars.SBA504_ENABLED == 'true' }}
+        run: node cli.mjs enqueue sources.sba504
       - name: Queue the daily SEC filings listener
         if: ${{ github.event.schedule == '37 23 * * 1-5' && vars.FILINGS_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.filings
