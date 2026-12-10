@@ -21,7 +21,9 @@ const nextConfig = {
         { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
         { key: 'Referrer-Policy', value: 'no-referrer' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
+        // No page may be shown inside another site's frame: a Send button must not be clickable through one. Both headers, for every path.
         { key: 'X-Frame-Options', value: 'DENY' },
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
       ],
     }];
   },
