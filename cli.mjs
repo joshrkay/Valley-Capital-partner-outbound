@@ -397,7 +397,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
-  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate]
+  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--bank fdic:CERT (people.build)]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
   outbound platform pull --to DIR                 write everything back to a new or empty folder outside this repository
   outbound platform verify [fdic|edgar|filings|fdicsales|enforcement|occorders|mergerapps|sales] [--sample N]   the same checks on the platform's data (read-only); no spot-check list unless asked
@@ -482,7 +482,7 @@ async function main() {
       const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}),
         ...(flags.candidate && flags.candidate !== true ? { candidate: String(flags.candidate) } : {}), ...(flags.tier && flags.tier !== true ? { tier: String(flags.tier) } : {}), ...(flags.limit && flags.limit !== true ? { limit: Number(flags.limit) } : {}),
         ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}),
-        ...(sub === 'sources.sba504' ? sba504Params(flags) : {}) };
+        ...(sub === 'sources.sba504' ? sba504Params(flags) : {}), ...(sub === 'people.build' && flags.bank && flags.bank !== true ? { bank: String(flags.bank) } : {}) };
       if (sub === 'call.extract' && (!params.account || !params.date || !params.by)) throw new Error('call.extract needs --account, --date and --by. The notes must already be saved in the platform.');
       return out(`Queued job ${await client.enqueue(sub, params)} (${sub}).`);
     }

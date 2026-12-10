@@ -24,6 +24,10 @@ on:
                                  # stored, stops there (one small request). Only once a principal sets the repository variable SBA504_ENABLED
                                  # to "true", after the migration that adds the sources.sba504 job kind
                                  # (supabase/migrations/20261209130000_jobs_sba504.sql) is applied: until then the database refuses the kind.
+    - cron: '23 4 * * 0'         # Sundays 04:23 UTC: queue the weekly people-directory build (docs/people-directory.md): who holds each seat at each bank
+                                 # that has an account, from what the tool already holds (no network, no model). Only once a principal sets the
+                                 # repository variable PEOPLE_BUILD_ENABLED to "true", after the migration that adds the people.build job kind
+                                 # (supabase/migrations/20261210120000_jobs_people.sql) is applied: until then the database refuses the kind.
     - cron: '37 23 * * 1-5'      # weekdays 23:37 UTC, after EDGAR's filing day: queue the SEC filings listener, then verify it.
                                  # Only once a principal sets the repository variable FILINGS_ENABLED to "true" (after filling the SEC contact
                                  # and confirming filers), so an unconfigured listener does not turn every run red.
@@ -96,6 +100,9 @@ jobs:
       - name: Queue the monthly SBA 504 check
         if: ${{ github.event.schedule == '11 17 6 * *' && vars.SBA504_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.sba504
+      - name: Queue the weekly people-directory build
+        if: ${{ github.event.schedule == '23 4 * * 0' && vars.PEOPLE_BUILD_ENABLED == 'true' }}
+        run: node cli.mjs enqueue people.build
       - name: Queue the daily SEC filings listener
         if: ${{ github.event.schedule == '37 23 * * 1-5' && vars.FILINGS_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.filings

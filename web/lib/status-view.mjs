@@ -5,7 +5,7 @@
 export const JOB_LABELS = Object.freeze({
   'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages', 'sources.sba504': 'SBA 504 first mortgages',
   'sources.enforcement': 'Enforcement orders', 'sources.mergerapps': 'Merger applications', 'loans.watch': 'County records', 'score.run': 'Scoring', 'triage.run': 'Weekly triage',
-  'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes',
+  'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes', 'people.build': 'People directory build',
 });
 export const SOURCE_LABELS = Object.freeze({
   fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', sba504: 'SBA 504 first mortgages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
