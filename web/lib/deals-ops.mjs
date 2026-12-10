@@ -248,8 +248,9 @@ export async function pickDenverParcel(client, { id, parcel, seen = null, by }) 
   if (!num) throw new Error('Denver parcel: the 13 digits of the schedule number.');
   // The deal's own county and street first, in a read of deals/ alone: nothing from place/ is loaded for a deal that is not in Denver's county.
   const snap = await client.load(uow.dealLoads(id));
+  if (!Object.hasOwn(snap.docs, `deals/${id}.json`)) throw new Error('There is no such deal.');
   const deal = snap.docs[`deals/${id}.json`];
-  if (!deal || typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error('There is no such deal.');
+  if (deal === null || typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error(deals.RECORD_UNREADABLE);   // the sentence every deal page uses
   if (deal.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
   const street = deal.property?.street ?? null;
   const loaded = await denverLoad(client, { property: { county: { value: denver.DENVER_COUNTY }, street } });

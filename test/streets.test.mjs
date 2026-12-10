@@ -83,14 +83,14 @@ test('the shard of a street is stable, two digits, and depends on the name only'
 
 test('a number after a highway or numbered-road word is part of the street name, never a unit: two different roads never match', () => {
   const dep = (a, b) => compareParsed(P(a), P(b));
-  for (const [a, b] of [['100 US Highway 85', '100 US Highway 6'], ['100 County Road 5', '100 County Road 7'], ['100 CR 5', '100 CR 7'], ['100 State Highway 5', '100 State Highway 7'], ['100 SH 5', '100 SH 7'],
-    ['100 Route 5', '100 Route 7'], ['100 Rte 5', '100 Rte 7'], ['100 Interstate 5', '100 Interstate 7'], ['100 IH 5', '100 IH 7'], ['100 I-5', '100 I-7'], ['100 FM 5', '100 FM 7'], ['100 Hwy 5', '100 Hwy 7']]) {
+  for (const [a, b] of [['100 US Highway 917', '100 US Highway 913'], ['100 County Road 917', '100 County Road 913'], ['100 CR 917', '100 CR 913'], ['100 State Highway 917', '100 State Highway 913'], ['100 SH 917', '100 SH 913'],
+    ['100 Route 917', '100 Route 913'], ['100 Rte 917', '100 Rte 913'], ['100 Interstate 917', '100 Interstate 913'], ['100 IH 917', '100 IH 913'], ['100 I-917', '100 I-913'], ['100 FM 917', '100 FM 913'], ['100 Hwy 917', '100 Hwy 913']]) {
     assert.equal(dep(a, b), null, `${a} against ${b}`);
     assert.equal(P(a).unit, null, a);
   }
-  assert.equal(dep('100 US Highway 85', '100 US Highway 85'), 'exact');
-  assert.equal(dep('100 County Road 5', '100 CR 5'), null, 'a different spelling of the name is not guessed at');
-  assert.equal(P('100 US Highway 85').core, 'US HIGHWAY 85');
-  assert.equal(P('100 County Road 5').core, 'COUNTY ROAD 5');
+  assert.equal(dep('100 US Highway 917', '100 US Highway 917'), 'exact');
+  assert.equal(dep('100 County Road 917', '100 CR 917'), null, 'a different spelling of the name is not guessed at');
+  assert.equal(P('100 US Highway 917').core, 'US HIGHWAY 917');
+  assert.equal(P('100 County Road 917').core, 'COUNTY ROAD 917');
   assert.equal(P('100 Sample St 5B').unit, '5B', 'an ordinary street still takes a bare unit');
 });

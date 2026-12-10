@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { LICENCE } from './denver-kit.mjs';
 import { loadDenverRules, validateDenverRules, denverDecision, NOT_DECIDED, whereFor, WHERE_FORMS, pageRequest, requestList, requestUrl, requestProblems, ALLOWED_PARAM_KEYS, NEVER_PATTERN,
-  parseParcel, parsePermit, readDate, readCoDate, looksPersonal, NOT_ON_LIST, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, UNREADABLE, PARCEL_COLS, PERMIT_COLS } from '../src/denver.mjs';
+  parseParcel, parsePermit, buildDocuments, readDate, readCoDate, looksPersonal, NOT_ON_LIST, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, UNREADABLE, PARCEL_COLS, PERMIT_COLS } from '../src/denver.mjs';
 
 const rules = loadDenverRules();
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -184,4 +184,27 @@ test('a page is read strictly: an error object in a 200, a missing or retyped fi
     assert.equal(readPage(bad, L).ok, false, JSON.stringify(bad).slice(0, 60));
   }
   assert.ok(!readPage({ error: { message: 'SECRET MARKER' } }, L).problem.includes('SECRET'), 'no text from the response is repeated');
+});
+
+test('a plain word is never stored as a class code or a zoning code: it is the fixed marker, counted per field; code-shaped values are stored', () => {
+  const get = (o, name) => parseParcel(attrs(o)).row[PARCEL_COLS.indexOf(name)];
+  for (const word of ['SAMPLE', 'Sample', 'sample', 'SAMPLE-EXAMPLE', 'Marigold-Zephyr', 'ZEPHYR']) {
+    const d = get({ D_CLASS: word }, 'dclass'), z = get({ ZONE_10: word }, 'zone');
+    assert.ok([NOT_ON_LIST, UNREADABLE].includes(d), `D_CLASS ${word}`);
+    assert.ok([NOT_ON_LIST, UNREADABLE].includes(z), `ZONE_10 ${word}`);
+    assert.ok(!JSON.stringify(parseParcel(attrs({ D_CLASS: word, ZONE_10: word })).row).match(/sample|marigold|zephyr/i), `${word} is not stored`);
+  }
+  assert.equal(get({ D_CLASS: 'Sample' }, 'dclass'), NOT_ON_LIST);
+  assert.equal(get({ ZONE_10: 'sample-zeph' }, 'zone'), NOT_ON_LIST, 'a hyphen does not make a word a code: no run of more than four letters');
+  for (const code of ['MF5P', '1225', 'R2', 'a1']) assert.equal(get({ D_CLASS: code }, 'dclass'), code.toUpperCase(), code);
+  for (const code of ['G-MU-5', 'C-MX-8', 'U-SU-A1', 'OS-A', 'i-a1', 'R4', 'PUD']) assert.equal(get({ ZONE_10: code }, 'zone'), code.toUpperCase(), code);
+  assert.equal(get({ ZONE_10: 'pud' }, 'zone'), 'PUD', 'a word on lists.zoneWords');
+  assert.equal(get({ ZONE_10: 'OPEN' }, 'zone'), NOT_ON_LIST, 'a word that is not on lists.zoneWords');
+  assert.equal(get({ ZONE_10: null }, 'zone'), null);
+  assert.equal(get({ D_CLASS: 'a@b1' }, 'dclass'), UNREADABLE, 'an address is unreadable, not a code');
+  const built = buildDocuments({ parcels: [attrs({ OBJECTID: 1, D_CLASS: 'Sample', ZONE_10: 'ZEPHYR' }), attrs({ OBJECTID: 2, SCHEDNUM: '0123456789013', D_CLASS: 'MF5P', ZONE_10: 'G-MU-5' })], permits: [], rules: loadDenverRules(), pullId: 'p', now: new Date('2026-12-12T10:00:00Z') });
+  assert.equal(built.ok, true);
+  assert.deepEqual([built.counts.notOnList.classCode, built.counts.notOnList.zone], [1, 1], 'counted per field in the state');
+  assert.equal(built.docs['place/denver/state.json'].counts.notOnList.zone, 1);
+  assert.doesNotMatch(JSON.stringify(built.docs), /Sample|ZEPHYR/);
 });

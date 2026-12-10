@@ -219,3 +219,31 @@ test('a damaged, missing or wrongly typed denver.json never crashes a Denver dea
   }
   assert.match(readFileSync(join(WEB, 'app/deals/[id]/denver-panel.jsx'), 'utf8'), /dn\.rulesFailed[^\n]*W\.RULES_UNREADABLE/);
 });
+
+test('the "not on the list" line shows when a value shown in the panel is the marker, once, and not otherwise', () => {
+  const parcel = (o = {}) => ({ s: '9000000000001', class: '1225', dclass: 'MF5P', zone: 'G-MU-5', struct: 'Apartment', ...o });
+  const labels = { 1225: 'Apartments' };
+  assert.equal(W.NOT_ON_LIST_LINE, "Not on the list: the city's record held a value that is not on this app's list for that field, so the value is not stored or shown. The lists are placeholders until a principal confirms them.");
+  assert.equal(W.marksNotOnList([{ parcel: parcel(), permits: [] }], labels), false, 'nothing off the list');
+  assert.equal(W.marksNotOnList([{ parcel: parcel({ class: '2299' }), permits: [] }], labels), true, 'a class with no label');
+  assert.equal(W.marksNotOnList([{ parcel: parcel({ zone: 'not on the list' }), permits: [] }], labels), true, 'a zoning code off the list');
+  assert.equal(W.marksNotOnList([{ parcel: parcel(), permits: [{ no: 'A-1', issued: '2026-06-01', class: 'not on the list', cancel: 'No' }] }], labels), true, 'a permit class off the list');
+  assert.equal(W.marksNotOnList([{ parcel: parcel({ zone: 'not on the list' }), permits: [] }], labels, { list: true }), false, 'the side-by-side table does not show the zoning code');
+  assert.equal(W.marksNotOnList([{ parcel: parcel({ class: 'not on the list' }), permits: [] }], labels, { list: true }), true);
+  const panel = readFileSync(join(WEB, 'app/deals/[id]/denver-panel.jsx'), 'utf8');
+  assert.equal((panel.match(/W\.NOT_ON_LIST_LINE/g) ?? []).length, 2, 'once under the one-parcel facts, once under the table of several');
+});
+
+test('a pick or a clear on a damaged deal file says the deal pages\' own sentence and changes nothing, byte for byte', async () => {
+  const w = await world();
+  const path = `deals/${w.id}.json`;
+  const seen = body(w.fake, w.id).updatedAt;
+  for (const damaged of ['{ not json', { id: 'deal-ffffffffff' }, 'text', null]) {
+    w.fake.docs.get(path).body = damaged;
+    const before = JSON.stringify(w.fake.docs.get(path));
+    await assert.rejects(ops.pickDenverParcel(w.client, { id: w.id, parcel: '9000000000002', seen, by: 'Pat Example' }), /^Error: This deal's record could not be read\. Nothing was changed\.$/, String(damaged));
+    await assert.rejects(ops.clearDenverParcel(w.client, { id: w.id, seen, by: 'Pat Example' }), /This deal's record could not be read\. Nothing was changed\./, String(damaged));
+    assert.equal(JSON.stringify(w.fake.docs.get(path)), before);
+  }
+  await assert.rejects(ops.pickDenverParcel(w.client, { id: 'deal-ffffffffff', parcel: '9000000000002', seen, by: 'Pat Example' }), /There is no such deal\./);
+});

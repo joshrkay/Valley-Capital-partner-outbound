@@ -223,3 +223,14 @@ test('a permit dated after the pull is an unreadable date; a permit number is st
   assert.deepEqual([hostile.counts.notOnList.structure, hostile.counts.notOnList.classLabel], [1, 1]);
   assert.doesNotMatch(JSON.stringify(hostile.docs), /Jordan|Jane|Sample/);
 });
+
+test('a permit with no issue date counts as an unreadable date: over the allowed share the build is refused with the counts', () => {
+  const ok = (i, o = {}) => permitAttrs({ OBJECTID: i, PERMIT_NUM: `2020-${100000 + i}`, ...o });
+  const list = (blank) => Array.from({ length: 100 }, (_, i) => (i < blank ? ok(i + 1, { DATE_ISSUED: null }) : ok(i + 1)));
+  const bs = (permits) => buildDocuments({ parcels: [parcelAttrs()], permits, rules, pullId: 'p', now: NOW });
+  assert.equal(bs(list(5)).ok, true);
+  const r = bs(list(6));
+  assert.equal(r.ok, false);
+  assert.match(r.problems[0], /6 of 100 permits \(6 percent\) were dropped for an unreadable date/);
+  assert.equal(r.counts.permitsDropped.date, 6);
+});

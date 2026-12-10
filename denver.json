@@ -21,11 +21,12 @@
   "maxDropShare": 5,
   "_maxDropShareNote": "[CONFIRM] The largest percentage of the permits read that may be dropped for any one parse reason (an unreadable number or date). Over it the build is refused with counts and nothing is stored. Drops by design (not linked to a parcel, too old, ambiguous, duplicate) are counted and never refuse.",
   "lists": {
-    "_note": "[CONFIRM] Closed lists. Text from the service is stored only if it equals an entry here (compared without regard to case); anything else is stored as the fixed marker 'not on the list' and counted per field in state.json. classLabels: the label shown beside a class code, from the layer's own names Seen on 2026-12-10 in the plan (docs/denver.md); a kept class with no entry reads 'not on the list'. permitClasses: the permit CLASS values the plan recorded from the service's summary counts (6 of 13 were named). structureTypes and cancelValues: short placeholder lists, nothing of them was read from the service.",
+    "_note": "[CONFIRM] Closed lists. Text from the service is stored only if it equals an entry here (compared without regard to case); anything else is stored as the fixed marker 'not on the list' and counted per field in state.json. classLabels: the label shown beside a class code, from the layer's own names Seen on 2026-12-10 in the plan (docs/denver.md); a kept class with no entry reads 'not on the list'. permitClasses: the permit CLASS values the plan recorded from the service's summary counts (6 of 13 were named). structureTypes and cancelValues: short placeholder lists, nothing of them was read from the service. zoneWords: zoning words that have no digit or hyphen (placeholder). The class code (D_CLASS) and the zoning code (ZONE_10) are also checked by shape, in src/denver.mjs.",
     "classLabels": { "1220": "Multi-unit, 4 to 8 units", "1225": "Apartments", "2212": "Retail", "2215": "Hotels and motels", "2220": "Office", "2245": "Commercial condominiums" },
     "permitClasses": ["Alteration/Tenant Finish", "New Building", "Repair/Replace", "Addition", "New Non-Building Structure", "Move"],
     "structureTypes": ["Apartment", "Office", "Retail", "Hotel", "Motel", "Warehouse", "Industrial", "Condominium"],
-    "cancelValues": ["Yes", "No", "Y", "N"]
+    "cancelValues": ["Yes", "No", "Y", "N"],
+    "zoneWords": ["PUD"]
   },
   "licence": {
     "_note": "The item text both layers carry (itemInfo.licenseInfo, 1,094 characters, read 2026-12-10). It is a disclaimer and indemnity only: it neither grants nor bars automated use. The pull compares its SHA-256 and each item's id before any data request, and stops if either differs.",

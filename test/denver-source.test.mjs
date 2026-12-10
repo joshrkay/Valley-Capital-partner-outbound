@@ -229,7 +229,8 @@ test('the file import is not behind the gate: it reads only allow-listed columns
 test('each of the pull, the plan and the fetch is refused by the gate on its own, with the sentence and no request, whatever else is passed', async () => {
   const fake = fakeDenver();
   const planned = { meta: { parcels: { count: 1, edited: 1 }, permits: { count: 1, edited: 1 } } };
-  for (const config of [undefined, { place: { denver: { enabled: true } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2027-99-99: yes" } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2026-12-10" } } }]) {
+  for (const config of [undefined, { place: { denver: { enabled: true } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2027-99-99: yes" } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2026-12-10" } } },
+    { place: { denver: { enabled: true, decided: "A principal's decision of 2027-01-05:" } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2027-01-05:    " } } }, { place: { denver: { enabled: true, decided: "A principal's decision of 2027-01-05: \n \t" } } }]) {
     const r = await runDenver({ dir: makeDir(), rules, config, fetchImpl: fake.fetchImpl, now: NOW, sleep, force: true });
     assert.deepEqual([r.outcome, r.requests, r.errors], ['failed', 0, [NOT_DECIDED]]);
     await assert.rejects(planDenver({ rules, config, fetchImpl: fake.fetchImpl, sleep, force: true }), (e) => e.message === NOT_DECIDED);
@@ -240,7 +241,7 @@ test('each of the pull, the plan and the fetch is refused by the gate on its own
   // A real calendar date and some text after it are required; a decision of that form opens the gate.
   const good = { place: { denver: { enabled: true, decided: "A principal's decision of 2026-12-10: the terms allow a polite weekly pull." } } };
   assert.equal(denverDecision(good).allowed, true);
-  for (const bad of ["A principal's decision of 2027-99-99: yes", "A principal's decision of 2026-02-30: yes", "A principal's decision of 2026-12-10", "A principal's decision of 2026-12-10:  ", "A principal's decision of 26-12-10: yes", "a principal's decision of 2026-12-10: yes"]) assert.equal(denverDecision({ place: { denver: { enabled: true, decided: bad } } }).allowed, false, bad);
+  for (const bad of ["A principal's decision of 2027-99-99: yes", "A principal's decision of 2026-02-30: yes", "A principal's decision of 2026-12-10", "A principal's decision of 2026-12-10:  ", "A principal's decision of 2027-01-05:", "A principal's decision of 2027-01-05:   ", "A principal's decision of 26-12-10: yes", "a principal's decision of 2026-12-10: yes"]) assert.equal(denverDecision({ place: { denver: { enabled: true, decided: bad } } }).allowed, false, bad);
 });
 
 test('a page that does not advance refuses the pull with nothing stored; and a failed pull counts every request that was sent', async () => {

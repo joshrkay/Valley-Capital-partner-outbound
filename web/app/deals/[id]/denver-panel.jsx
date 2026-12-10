@@ -14,7 +14,7 @@ function PickForm({ id, seen, parcel, label }) {
   );
 }
 
-function Several({ view, id, seen }) {
+function Several({ view, id, seen, labels }) {
   return (
     <>
       <p>{W.severalWords(view.candidates.length + view.hidden)}</p>
@@ -28,6 +28,7 @@ function Several({ view, id, seen }) {
         ))}</tbody>
       </table></div>
       {view.hidden ? <p className="muted small">{W.moreWords(view.hidden)}</p> : null}
+      {W.marksNotOnList(view.candidates, labels, { list: true }) ? <p className="small muted">{W.NOT_ON_LIST_LINE}</p> : null}
     </>
   );
 }
@@ -57,6 +58,7 @@ function One({ dn, c, id, seen }) {
       <h4>Commercial construction permits, last {dn.permitYears} years</h4>
       <Permits list={c.permits} />
       <p className="small muted">{W.PERMITS_NOTE} {W.sourceLine(v.state.pulledOn, v.state.layers?.permits?.edited, 'permit')}. {W.CREDIT_PERMITS}.</p>
+      {W.marksNotOnList([c], dn.classLabels) ? <p className="small muted">{W.NOT_ON_LIST_LINE}</p> : null}
       {dn.parcel ? <form action={clearParcelAction}><input type="hidden" name="id" value={id} /><input type="hidden" name="seen" value={seen} /><button type="submit">Clear the parcel on this deal</button></form> : null}
     </>
   );
@@ -76,7 +78,7 @@ function Body({ d, id }) {
       {v.stale ? <Note tone="warn" role="note"><span>{W.staleWords(dn.staleDays)}</span></Note> : null}
       {v.refreshing && v.status !== 'refreshing' ? <p className="muted small">{W.REFRESHING}</p> : null}
       {v.notes.map((n) => (W.NOTES[n] ? <p key={n} className="muted small">{W.NOTES[n]}</p> : null))}
-      {v.status === 'one' ? <One dn={dn} c={v.candidates[0]} id={id} seen={seen} /> : v.status === 'several' ? <Several view={v} id={id} seen={seen} /> : <p className="muted">{words[v.status] ?? W.NO_MATCH}</p>}
+      {v.status === 'one' ? <One dn={dn} c={v.candidates[0]} id={id} seen={seen} /> : v.status === 'several' ? <Several view={v} id={id} seen={seen} labels={dn.classLabels} /> : <p className="muted">{words[v.status] ?? W.NO_MATCH}</p>}
       {v.status === 'one' && v.looseAlso ? <details><summary>{W.LOOSE_ALSO} ({v.looseAlso})</summary><p className="muted small">Other parcels at a similar address are not shown. Type a parcel number under Inputs to look one up.</p></details> : null}
     </>
   );

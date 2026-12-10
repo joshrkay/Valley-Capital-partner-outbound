@@ -40,6 +40,7 @@ export function validateDenverRules(rules) {
   if (!(Number.isInteger(rules.permitYears) && rules.permitYears >= 1 && rules.permitYears <= 40)) bad('permitYears must be a whole number from 1 to 40.');
   if (typeof rules.userAgent !== 'string' || !rules.userAgent.trim() || rules.userAgent.length > 80) bad('userAgent must be a short text.');
   if (!/^[0-9a-f]{64}$/.test(rules.licence?.sha256 ?? '') || !(rules.licence.length > 0)) bad('licence needs a SHA-256 and a length.');
+  if (!Array.isArray(rules.lists?.zoneWords) || !rules.lists.zoneWords.every((z) => /^[A-Z][A-Z0-9-]{0,11}$/.test(z))) bad('lists.zoneWords must be a list of zoning words.');
   if (!(Number.isFinite(rules.maxDropShare) && rules.maxDropShare >= 0 && rules.maxDropShare <= 100)) bad('maxDropShare must be a percentage from 0 to 100.');
   const shortText = (x) => typeof x === 'string' && /^[A-Za-z][A-Za-z0-9 ,&/.()'-]{0,39}$/.test(x);
   for (const k of ['structureTypes', 'permitClasses', 'cancelValues']) if (!Array.isArray(rules.lists?.[k]) || !rules.lists[k].every(shortText)) bad(`lists.${k} must be a list of short labels.`);
@@ -129,6 +130,11 @@ const closedFrom = (v, list) => {
 };
 let defaultLists = null;
 const listsOf = (lists) => lists ?? (defaultLists ??= loadDenverRules().lists);
+// A class code and a zoning code are checked by SHAPE: a class code must hold a digit; a zoning code must hold a digit or a hyphen and no run of more than four letters, or be
+// a word on lists.zoneWords. A plain word (a surname) fails and is the fixed marker, exactly as an off-list value is; text that does not fit the strict pattern is unreadable.
+const shaped = (v, ok) => (typeof v === 'string' && v !== UNREADABLE && !ok(v) ? NOT_ON_LIST : v);
+const classCodeOk = (v) => /\d/.test(v);
+const zoneOk = (zoneWords) => (v) => (zoneWords ?? []).includes(v) || (/[-\d]/.test(v) && !/[A-Z]{5,}/.test(v));
 const PERMIT_NO = /^(?=.*\d)[A-Za-z0-9-]{1,24}$/;
 const num = (v, { min = 0, max = 1e11, int = false, zeroIsNone = false } = {}) => {
   if (v === null || v === undefined || v === '') return null;
@@ -172,7 +178,7 @@ export function parseParcel(a, lists = null) {
   const cls = text(a.PROP_CLASS, /^\d{4}$/);
   const row = [s, addrNumber(a.SITUS_ADDR_NBR), text(a.SITUS_ADDR_NBR_SUFFIX, /^[A-Z]{1,2}$/, { upper: true }), text(a.SITUS_STR_NAME_PRE_DIR, DIR, { upper: true }), text(a.SITUS_STR_NAME, /^[A-Z0-9][A-Z0-9 &'/-]{0,39}$/, { upper: true }),
     text(a.SITUS_STR_NAME_POST_TYPE, /^[A-Z]{1,6}$/, { upper: true }), text(a.SITUS_STR_NAME_POST_DIR, DIR, { upper: true }), text(a.SITUS_UNIT_TYPE, /^[A-Z]{1,6}$/, { upper: true }), text(a.SITUS_UNIT_IDENT, /^[A-Z0-9][A-Z0-9-]{0,7}$/, { upper: true }), zip5(a.SITUS_ZIP),
-    cls, text(a.D_CLASS, /^[A-Z0-9]{1,8}$/, { upper: true }), text(a.ZONE_10, /^[A-Z0-9][A-Z0-9-]{0,11}$/, { upper: true }),
+    cls, shaped(text(a.D_CLASS, /^[A-Z0-9]{1,8}$/, { upper: true }), classCodeOk), shaped(text(a.ZONE_10, /^[A-Z0-9][A-Z0-9-]{0,11}$/, { upper: true }), zoneOk(L.zoneWords)),
     num(a.APPRAISED_LAND_VALUE), num(a.APPRAISED_IMP_VALUE), num(a.APPRAISED_TOTAL_VALUE), num(a.ASSESSED_TOTAL_VALUE_LOCAL), num(a.ASSESSED_TOTAL_VALUE_SCH),
     num(a.LAND_AREA, { max: 1e10 }), num(a.RES_ORIG_YEAR_BUILT, { min: 1800, max: 2100, int: true, zeroIsNone: true }), num(a.RES_ABOVE_GRADE_AREA, { max: 1e8 }),
     num(a.COM_ORIG_YEAR_BUILT, { min: 1800, max: 2100, int: true, zeroIsNone: true }), num(a.COM_GROSS_AREA, { max: 1e8 }), num(a.COM_NET_AREA, { max: 1e8 }), closedFrom(a.COM_STRUCTURE_TYPE, L.structureTypes),
@@ -265,7 +271,7 @@ const editedOn = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOStri
 //   permits are stored INSIDE its shard. Whole replace: all shards of each family are written, empty ones too, each carrying the pull id. Over maxStoredBytes: refused.
 export function buildDocuments({ parcels, permits, rules, pullId, now, edited = {}, previous = null }) {
   const counts = { parcelsRead: parcels.length, parcelsKept: 0, parcelsDropped: { schedule: 0, class: 0, duplicate: 0 }, permitsRead: permits.length, permitsStored: 0, permitsDropped: { number: 0, date: 0, window: 0, unlinked: 0, ambiguous: 0, duplicate: 0 },
-    notOnList: { classLabel: 0, structure: 0, permitClass: 0, cancel: 0 } };
+    notOnList: { classLabel: 0, classCode: 0, zone: 0, structure: 0, permitClass: 0, cancel: 0 } };
   const bySched = new Map();
   for (const a of parcels) {
     const p = parseParcel(a, rules.lists);
@@ -275,6 +281,8 @@ export function buildDocuments({ parcels, permits, rules, pullId, now, edited = 
     const street = rowStreet(p.row);
     if (!Object.hasOwn(rules.lists.classLabels, p.class)) counts.notOnList.classLabel += 1;
     if (p.row[col('struct')] === NOT_ON_LIST) counts.notOnList.structure += 1;
+    if (p.row[col('dclass')] === NOT_ON_LIST) counts.notOnList.classCode += 1;
+    if (p.row[col('zone')] === NOT_ON_LIST) counts.notOnList.zone += 1;
     bySched.set(p.row[0], { row: p.row, permits: [], seen: new Set(), street, shard: shardName(shardOf(street.ok ? street.core : '', rules.shards)) });
   }
   counts.parcelsKept = bySched.size;

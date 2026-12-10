@@ -45,7 +45,7 @@ export function parseStreet(text) {
   for (let i = 0; i < tokens.length; i += 1) {
     if (UNIT_MARKERS.has(tokens[i]) && tokens[i + 1] && /^[A-Z0-9-]{1,6}$/.test(tokens[i + 1])) { unit = tokens[i + 1].replace(/^-/, ''); tokens = tokens.slice(0, i); break; }
   }
-  // A bare unit after a suffix ("100 MAIN ST 5B"), unless the number is the road's own ("100 US HIGHWAY 85", "COUNTY ROAD 5"): a number after a highway or numbered-road
+  // A bare unit after a suffix ("100 MAIN ST 5B"), unless the number is the road's own ("100 US HIGHWAY 917", "COUNTY ROAD 913"): a number after a highway or numbered-road
   // word is part of the name, never a unit.
   if (unit === null && tokens.length >= 3 && /^\d{1,5}[A-Z]?$/.test(tokens[tokens.length - 1]) && !/^\d+(?:ST|ND|RD|TH)$/.test(tokens[tokens.length - 1]) && SUFFIXES.has(tokens[tokens.length - 2]) && !roadNumber(tokens)) { unit = tokens[tokens.length - 1]; tokens = tokens.slice(0, -1); }
   if (!tokens.length) return { ok: false, reason: 'The street has no name.' };

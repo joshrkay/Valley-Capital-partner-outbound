@@ -1,6 +1,8 @@
 // Every street in the Denver and street tests, fixtures and docs is invented. The scan reads each file for an address (a number, a name, a street word) and for the
 // street-name fields of a fixture row, and fails on a name outside the list below, on a one- or two-digit numbered street (a real grid), and on any name from the list of
-// well-known real streets. A new invented name is added to the list on purpose.
+// well-known real streets, and on a highway, route, county-road, state-highway, interstate, FM or CR number that is not a made-up three-digit number starting with 9. A new
+// invented name is added to the list on purpose. The scan reads itself too, so its own negative examples are built from pieces at run time: no line here holds a whole
+// street number and real street name.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -15,9 +17,13 @@ const STREET_WORD = '(?:St|Street|Ave|Avenue|Way|Blvd|Boulevard|Rd|Road|Dr|Drive
 const ADDRESS = new RegExp(`\\b\\d{1,6}[A-Za-z]?(?:-\\d{1,6})?(?: 1/2)?\\s+((?:[A-Za-z0-9.'\\u00c0-\\u017f]+\\s+){0,4}?)${STREET_WORD}\\b`, 'gi');
 const FIELD = /(?:SITUS_STR_NAME|ADDRESS_STREETNAME)\s*:\s*(?:'([^']*)'|`([^`]*)`)/g;
 
+const ROAD_NUMBER = /\b(?:US\s+(?:Highway|Hwy)|State\s+(?:Highway|Hwy)|Highway|Hwy|SH|County\s+Road|CR|Route|Rte|Interstate|IH|FM)\s+(\d+)\b|\bI-(\d+)\b/gi;
+// Every file the Denver slice wrote or changed that can hold an address, an example or a sentence: [path, only the lines that match, when the file is mixed with other things].
 const files = () => {
-  const t = readdirSync(join(ROOT, 'test')).filter((f) => /^(streets\.test|denver[a-z-]*\.test|denver-kit|denver-fake)\.mjs$/.test(f) && f !== 'denver-invented.test.mjs').map((f) => join(ROOT, 'test', f));
-  return [...t, join(ROOT, 'web/test/deals-denver.test.mjs'), join(ROOT, 'docs/denver.md')];
+  const t = readdirSync(join(ROOT, 'test')).filter((f) => /^(streets\.test|denver[a-z-]*\.test|denver-kit|denver-fake|denver-cli-preload)\.(mjs)$/.test(f)).map((f) => [join(ROOT, 'test', f), null]);
+  const more = ['denver.json', 'src/denver.mjs', 'src/streets.mjs', 'src/sources/denver.mjs', 'web/lib/deals-denver.mjs', 'web/app/deals/[id]/denver-panel.jsx', 'web/lib/deals-actions.mjs', 'web/test/denver-damaged-child.mjs',
+    'web/test/deals-denver.test.mjs', 'test/deals-handoff.test.mjs', 'docs/denver.md', 'docs/underwriting.md', 'docs/property-file-sources.md'].map((f) => [join(ROOT, f), null]);
+  return [...t, ...more, [join(ROOT, 'cli.mjs'), /denver/i]];
 };
 // The words of a name to check: digits are allowed only as a number of three or more digits (a made-up one), and an ordinal likewise.
 const wordProblems = (name) => {
@@ -41,21 +47,26 @@ export const problemsIn = (text) => {
   }
   for (const m of text.matchAll(FIELD)) { const v = m[1] ?? m[2] ?? ''; if (!v.includes('${')) for (const p of wordProblems(v)) found.push(`${m[0]}: ${p}`); }
   for (const m of text.matchAll(/const names = \[([^\]]*)\]/g)) for (const n of m[1].split(',').map((x) => x.trim()).filter((x) => /^'[^']*'$/.test(x)).map((x) => x.slice(1, -1))) for (const p of wordProblems(n)) found.push(`names: ${p}`);
+  for (const m of text.matchAll(ROAD_NUMBER)) { const n = m[1] ?? m[2]; if (!/^9\d\d$/.test(n)) found.push(`${m[0]}: a road number must be a made-up three-digit number starting with 9`); }
   for (const r of REAL) if (new RegExp(`\\b${r}\\b`, 'i').test(text.replace(/^.*(?:REAL)\b.*$/gm, ''))) found.push(`a well-known real street name: ${r}`);
   return found;
 };
 
 test('every address in the Denver and street tests, fixtures and docs is on the invented list', () => {
-  for (const f of files()) {
-    const text = readFileSync(f, 'utf8').split('\n').filter((l) => !/^const REAL\b|^const INVENTED\b/.test(l)).join('\n');
+  for (const [f, only] of files()) {
+    const text = readFileSync(f, 'utf8').split('\n').filter((l) => !/^const REAL\b|^const INVENTED\b/.test(l) && (!only || only.test(l))).join('\n');
     assert.deepEqual(problemsIn(text), [], f);
   }
 });
 
-test('the scan can fail: a real-looking street, a numbered grid street and a field with a real name are all caught; the invented ones pass', () => {
-  assert.ok(problemsIn('const a = "100 E 17th Ave";').length, 'a one- or two-digit numbered street');
-  assert.ok(problemsIn('const a = "4417 Pearl Street";').length, 'a name not on the list');
-  assert.ok(problemsIn("SITUS_STR_NAME: 'LARIMER'").length, 'a field with a real name');
-  assert.ok(problemsIn('9 Broadway is a street').length, 'a well-known real name');
-  assert.deepEqual(problemsIn('"4417 E Quillon Way", "100 E 117th Quillon Ave", SITUS_STR_NAME: \'SAMPLE\', "88 Sample St"'), []);
+test('the scan can fail: a numbered grid street, a name not on the list, a real name, a field with a real name and a real-looking road number are all caught; the invented ones pass', () => {
+  const at = (...parts) => parts.join(' ');   // street number 0 cannot exist; every negative is built from pieces
+  assert.ok(problemsIn(at(0, 'E', `${1}${7}th`, 'Ave')).length, 'a one- or two-digit numbered street');
+  assert.ok(problemsIn(at(0, 'Pluvial', 'Street')).length, 'a name not on the list');
+  assert.ok(problemsIn(at(0, REAL[0], 'Street')).length, 'a well-known real name');
+  assert.ok(problemsIn(['SITUS_STR_NAME', ": '", REAL[2], "'"].join('')).length, 'a field with a real name');
+  for (const [word, n] of [['US Highway', `${8}${5}`], ['Interstate', '5'], ['County Road', '7'], ['State Highway', '1'], ['Route', '6'], ['FM', '12'], ['CR', '5'], ['SH', '9'], ['Hwy', '36'], ['IH', '10']]) assert.ok(problemsIn(at(0, word, n)).length, `${word} ${n}`);
+  assert.ok(problemsIn(['I', `${2}${5}`].join('-')).length, 'an interstate written with a dash');
+  assert.ok(problemsIn(at(0, 'US Highway', '9017')).length, 'four digits is not the made-up shape');
+  assert.deepEqual(problemsIn('"4417 E Quillon Way", "100 E 117th Quillon Ave", SITUS_STR_NAME: \'SAMPLE\', "88 Sample St", "100 US Highway 917", "100 County Road 913", "100 I-917"'), []);
 });

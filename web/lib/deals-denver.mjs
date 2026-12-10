@@ -80,4 +80,10 @@ export function severalRow(p) {
 export function permitRows(list) {
   return list.map((q) => ({ key: `${q.no}`, cells: [cell(q.no), cell(q.issued, 'date'), cell(q.class), cell(q.valuation, 'money'), cell(q.units, 'count'), cell(q.co, 'date'), cell(q.final, 'date'), cell(q.cancel)] }));
 }
+export const NOT_ON_LIST_LINE = 'Not on the list: the city\'s record held a value that is not on this app\'s list for that field, so the value is not stored or shown. The lists are placeholders until a principal confirms them.';
+// Does anything the panel is about to show for these candidates (their facts, their one-line rows, their permits) hold the marker?
+// `list`: the side-by-side table of several candidates shows only its own cells; the one-parcel view shows the facts and the permits.
+export function marksNotOnList(candidates, labels = {}, { list = false } = {}) {
+  return (candidates ?? []).some((c) => (list ? severalRow(c.parcel) : [...parcelRows(c.parcel, labels).map((r) => r[1]), ...permitRows(c.permits ?? []).flatMap((r) => r.cells)]).some((x) => String(x).includes(NOT_ON_LIST)));
+}
 export const PERMIT_COLUMNS = Object.freeze(['Permit', 'Issued', 'Class', 'Valuation', 'Units', 'Certificate of occupancy', 'Final', 'Cancelled']);
