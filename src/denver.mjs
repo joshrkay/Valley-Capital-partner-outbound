@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from './paths.mjs';
+import { parseStreet, shardOf, compareParsed } from './streets.mjs';
 
 export const UNREADABLE = 'unreadable';
 export const NEVER_PATTERN = /OWNER|CONTRACTOR|APPLICANT|MAIL|PHONE|EMAIL|BID_AUTH|CONTACT|LEGAL_DESC|LOCATION/i;
@@ -217,4 +218,158 @@ export function readPage(json, layerRules) {
     out.push(a);
   }
   return { ok: true, features: out, more: json.exceededTransferLimit === true, lastId: out.length ? Math.max(...out.map((a) => a.OBJECTID)) : null };
+}
+
+// ===== Part 2: what is stored, and the local match ==========================================================================================================
+export const PREFIX = 'place/denver';
+export const STATE_PATH = `${PREFIX}/state.json`;
+export const shardName = (n) => String(n).padStart(2, '0');
+export const parcelShardPath = (shard) => `${PREFIX}/parcels/${shard}.json`;
+export const indexShardPath = (shard) => `${PREFIX}/index/${shard}.json`;
+// The keys a stored document may hold (a test checks every key of every document against these).
+export const DOC_KEYS = Object.freeze({
+  parcels: ['schema', 'kind', 'pullId', 'pulledOn', 'layerEdited', 'cols', 'permitCols', 'parcels'],
+  index: ['schema', 'kind', 'pullId', 'pulledOn', 'map'],
+  state: ['schema', 'kind', 'pullId', 'pulledOn', 'complete', 'layers', 'counts', 'bytes', 'documents'],
+});
+const ymdOf = (x) => (x instanceof Date ? x.toISOString() : String(x)).slice(0, 10);
+const col = (name) => PARCEL_COLS.indexOf(name);
+// The street text a parcel row gives, parsed with the same normaliser a deal's typed street goes through.
+const rowStreet = (row) => parseStreet([`${row[col('n')] ?? ''}${row[col('ns')] ?? ''}`, row[col('pre')], row[col('name')], row[col('type')], row[col('post')]].filter((x) => x !== null && x !== UNREADABLE && x !== '').join(' '));
+const permitStreet = (a) => parseStreet([a.n, a.dir, a.name, a.type].filter((x) => x !== null && x !== UNREADABLE && x !== undefined).join(' '));
+const keepClass = (rules, cls) => typeof cls === 'string' && cls !== UNREADABLE && (rules.layers.parcels.keepClasses.includes(cls) || rules.layers.parcels.keepClassPrefixes.some((p) => cls.startsWith(p)));
+const yearsBack = (now, years) => { const d = new Date(`${ymdOf(now)}T00:00:00Z`); d.setUTCFullYear(d.getUTCFullYear() - years); return d.toISOString().slice(0, 10); };
+const editedOn = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 10) : null);
+
+// buildDocuments({ parcels, permits, rules, pullId, now, edited, previous }) -> { ok: true, docs, counts, bytes } or { ok: false, problems, counts } with nothing to store.
+//   parcels, permits: the attribute objects of the two layers (from the service or from a file). Filtered here again, whatever the source: only the kept classes; only
+//   permits issued within permitYears; only permits linked to a kept parcel (by schedule number, else by an address that names exactly one kept parcel). A parcel's
+//   permits are stored INSIDE its shard. Whole replace: all shards of each family are written, empty ones too, each carrying the pull id. Over maxStoredBytes: refused.
+export function buildDocuments({ parcels, permits, rules, pullId, now, edited = {}, previous = null }) {
+  const counts = { parcelsRead: parcels.length, parcelsKept: 0, parcelsDropped: { schedule: 0, class: 0, duplicate: 0 }, permitsRead: permits.length, permitsStored: 0, permitsDropped: { number: 0, date: 0, window: 0, unlinked: 0, ambiguous: 0 } };
+  const bySched = new Map();
+  for (const a of parcels) {
+    const p = parseParcel(a);
+    if (!p.ok) { counts.parcelsDropped.schedule += 1; continue; }
+    if (!keepClass(rules, p.class)) { counts.parcelsDropped.class += 1; continue; }
+    if (bySched.has(p.row[0])) { counts.parcelsDropped.duplicate += 1; continue; }
+    const street = rowStreet(p.row);
+    bySched.set(p.row[0], { row: p.row, permits: [], street, shard: shardName(shardOf(street.ok ? street.core : '', rules.shards)) });
+  }
+  counts.parcelsKept = bySched.size;
+  // The address index of the kept parcels, for a permit with no schedule number: "number|core" to the parcels at that address.
+  const byAddress = new Map();
+  for (const e of bySched.values()) if (e.street.ok) { const k = `${e.street.number}${e.street.numberSuffix ?? ''}|${e.street.core}`; (byAddress.get(k) ?? byAddress.set(k, []).get(k)).push(e); }
+  const since = yearsBack(now, rules.permitYears);
+  for (const a of permits) {
+    const p = parsePermit(a);
+    if (!p.ok) { counts.permitsDropped.number += 1; continue; }
+    const issued = p.row[1];
+    if (issued === null || issued === UNREADABLE) { counts.permitsDropped.date += 1; continue; }
+    if (issued < since) { counts.permitsDropped.window += 1; continue; }
+    let target = p.schedule ? bySched.get(p.schedule) : null;
+    if (!target) {
+      const st = permitStreet(p.address);
+      const hits = st.ok ? byAddress.get(`${st.number}${st.numberSuffix ?? ''}|${st.core}`) ?? [] : [];
+      if (hits.length === 1) target = hits[0]; else if (hits.length > 1) { counts.permitsDropped.ambiguous += 1; continue; }
+    }
+    if (!target) { counts.permitsDropped.unlinked += 1; continue; }
+    target.permits.push(p.row);
+    counts.permitsStored += 1;
+  }
+  if (previous?.counts?.parcelsKept > 0 && counts.parcelsKept < previous.counts.parcelsKept * (1 - rules.maxRowDropPercent / 100)) return { ok: false, problems: [`the parcel table shrank from ${previous.counts.parcelsKept} to ${counts.parcelsKept}`], counts };
+  if (!counts.parcelsKept) return { ok: false, problems: ['no parcel was kept'], counts };
+  const head = { schema: 1, pullId, pulledOn: ymdOf(now) };
+  const docs = {};
+  const pShards = new Map(), iShards = new Map();
+  for (let i = 0; i < rules.shards; i += 1) { pShards.set(shardName(i), []); iShards.set(shardName(i), {}); }
+  for (const e of [...bySched.values()].sort((a, b) => (a.row[0] < b.row[0] ? -1 : 1))) {
+    pShards.get(e.shard).push([e.row, e.permits.sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : a[0] < b[0] ? -1 : 1))]);
+    iShards.get(shardName(shardOf(e.row[0], rules.shards)))[e.row[0]] = e.shard;
+  }
+  for (const [shard, list] of pShards) docs[parcelShardPath(shard)] = { ...head, kind: 'denver-parcels', layerEdited: editedOn(edited.parcels), cols: PARCEL_COLS, permitCols: PERMIT_COLS, parcels: list };
+  for (const [shard, map] of iShards) docs[indexShardPath(shard)] = { ...head, kind: 'denver-index', map };
+  const size = (o) => Buffer.byteLength(JSON.stringify(o));
+  const bytes = Object.values(docs).reduce((s, d) => s + size(d), 0);
+  const state = { ...head, kind: 'denver-state', complete: true, layers: { parcels: { edited: editedOn(edited.parcels), read: counts.parcelsRead, kept: counts.parcelsKept }, permits: { edited: editedOn(edited.permits), read: counts.permitsRead, stored: counts.permitsStored } }, counts, bytes: 0, documents: Object.keys(docs).length + 1 };
+  state.bytes = bytes + size(state) + 8;
+  if (state.bytes > rules.maxStoredBytes) return { ok: false, problems: [`this would store ${state.bytes} bytes, over the cap of ${rules.maxStoredBytes}`], counts: { ...counts, wouldStoreBytes: state.bytes } };
+  docs[STATE_PATH] = state;
+  return { ok: true, docs, counts, bytes: state.bytes };
+}
+
+// ---- The local match --------------------------------------------------------------------------------------------------------------------------------------------
+export const decodeParcel = (row) => Object.fromEntries(PARCEL_COLS.map((c, i) => [c, row[i]]));
+export const decodePermit = (row) => Object.fromEntries(PERMIT_COLS.map((c, i) => [c, row[i]]));
+export const parcelNumberOf = (text) => { const d = String(text ?? '').replace(/[\s-]/g, ''); return /^\d{13}$/.test(d) ? d : null; };
+const MAX_SHOWN = 12;
+// denverFor({ county, street, parcel }, read, rules, { now }) -> null when no Denver tables are stored at all; else { status, ... }. Takes only the deal's county, its typed street
+// and its parcel number (plain text), and reads stored documents through `read(path)`. It never picks among several, and never matches on a nearby number or a similar name.
+export function denverFor({ county = null, street = null, parcel = null } = {}, read, rules, { now = null } = {}) {
+  const state = read(STATE_PATH);
+  if (!state || typeof state !== 'object' || state.complete !== true) return null;
+  const out = { loaded: true, state, status: null, candidates: [], hidden: 0, notes: [], stale: false, refreshing: false, by: null };
+  if (now && state.pulledOn) out.stale = (Date.parse(`${ymdOf(now)}T00:00:00Z`) - Date.parse(`${state.pulledOn}T00:00:00Z`)) / 86400000 > rules.staleDays;
+  if (county !== DENVER_COUNTY) { out.status = county ? 'not_denver' : 'no_county'; return out; }
+  const doc = (path) => { const d = read(path); if (d && typeof d === 'object' && d.pullId !== state.pullId) { out.refreshing = true; return null; } return d && typeof d === 'object' ? d : null; };
+  const pick = (entry, tier) => ({ parcel: decodeParcel(entry[0]), permits: entry[1].map(decodePermit), tier });
+  const num = parcelNumberOf(parcel);
+  const typed = street ? parseStreet(street) : null;
+  if (parcel && !num) out.notes.push('parcel_not_13_digits');
+  if (num) {
+    out.by = 'parcel';
+    const idx = doc(indexShardPath(shardName(shardOf(num, rules.shards))));
+    const shard = idx?.map?.[num];
+    const pdoc = shard ? doc(parcelShardPath(shard)) : null;
+    const entry = pdoc?.parcels?.find((e) => e[0][0] === num);
+    if (!entry) { out.status = out.refreshing ? 'refreshing' : 'parcel_not_found'; return out; }
+    out.status = 'one';
+    out.candidates = [pick(entry, 'parcel')];
+    if (typed?.ok && !compareParsed(typed, rowStreet(entry[0]))) out.notes.push('address_differs');
+    return out;
+  }
+  if (!street) { out.status = 'no_input'; return out; }
+  out.by = 'street';
+  if (!typed.ok) { out.status = 'no_number'; return out; }
+  const shard = shardName(shardOf(typed.core, rules.shards));
+  const pdoc = doc(parcelShardPath(shard));
+  if (!pdoc) { out.status = out.refreshing ? 'refreshing' : 'no_match'; return out; }
+  const found = [];
+  for (const e of pdoc.parcels) { const k = compareParsed(typed, rowStreet(e[0])); if (k) found.push({ e, tier: k }); }
+  let exact = found.filter((f) => f.tier === 'exact'), loose = found.filter((f) => f.tier === 'loose');
+  if (typed.unit) {
+    const same = (list) => list.filter((f) => String(f.e[0][col('unit')] ?? '') === typed.unit);
+    if (exact.length > 1 && same(exact).length === 1) exact = same(exact);
+    if (loose.length > 1 && same(loose).length === 1) loose = same(loose);
+    if (found.length && !same(found).length) out.notes.push('unit_not_found');
+  }
+  const chosen = exact.length ? exact : loose;
+  if (!chosen.length) { out.status = 'no_match'; return out; }
+  out.candidates = chosen.slice(0, MAX_SHOWN).map((f) => pick(f.e, f.tier));
+  out.hidden = Math.max(0, chosen.length - MAX_SHOWN);
+  out.looseAlso = exact.length ? loose.length : 0;
+  out.status = chosen.length === 1 ? 'one' : 'several';
+  if (chosen.length > 1 && chosen.every((f) => f.e[0][col('class')] === '2245' || f.e[0][col('unit')])) out.notes.push('condominium');
+  return out;
+}
+
+// ---- Cross-check lines ---------------------------------------------------------------------------------------------------------------------------------------------
+// Lines in plain words, only when both sides exist. `facts`: { type, yearBuilt, size, assessorValue, zip } as plain { value, source, asOf } cells (or null). Tolerances are the rule file's.
+const sourceNote = (c, words = {}) => `${words[c.source] ?? c.source}, as of ${c.asOf}`;
+const usd = (v) => `$${Math.round(v).toLocaleString('en-US')}`;
+export function denverCrossChecks(parcel, facts, rules, sources = {}) {
+  const t = rules.tolerances, lines = [];
+  const yearP = parcel.comYear ?? parcel.resYear;
+  if (typeof yearP === 'number' && facts.yearBuilt) {
+    const d = Math.abs(yearP - facts.yearBuilt.value);
+    lines.push(d > t.yearsDiffer ? `The assessor has ${yearP}; the deal says ${facts.yearBuilt.value} (${sourceNote(facts.yearBuilt, sources)}). They differ by ${d} years.` : `The assessor has ${yearP}; the deal says ${facts.yearBuilt.value} (${sourceNote(facts.yearBuilt, sources)}). They agree within ${t.yearsDiffer} year${t.yearsDiffer === 1 ? '' : 's'}.`);
+  }
+  const pct = (a, b) => Math.abs(a - b) / b * 100;
+  const within = (a, b, tol, what) => { const p = pct(a, b); return p <= tol ? `${what} Within ${tol} percent (${Math.round(p * 10) / 10} percent apart).` : `${what} They differ by ${Math.round(p)} percent.`; };
+  if (facts.type === 'multifamily' && typeof parcel.units === 'number' && facts.size) lines.push(within(parcel.units, facts.size.value, t.unitsPercent, `The assessor counts ${parcel.units} units; the deal says ${facts.size.value} (${sourceNote(facts.size, sources)}).`));
+  if (facts.type === 'retail' && typeof parcel.comNet === 'number' && facts.size) lines.push(within(parcel.comNet, facts.size.value, t.areaPercent, `The assessor has ${Math.round(parcel.comNet).toLocaleString('en-US')} net square feet${typeof parcel.comGross === 'number' ? ` (${Math.round(parcel.comGross).toLocaleString('en-US')} gross)` : ''}; the deal says ${facts.size.value.toLocaleString('en-US')} (${sourceNote(facts.size, sources)}).`));
+  if (facts.type === 'hospitality' && (typeof parcel.comNet === 'number' || typeof parcel.comGross === 'number')) lines.push(`Denver holds no room count, so only the building area is shown: ${typeof parcel.comNet === 'number' ? `${Math.round(parcel.comNet).toLocaleString('en-US')} net` : 'no net area'}${typeof parcel.comGross === 'number' ? `, ${Math.round(parcel.comGross).toLocaleString('en-US')} gross` : ''} square feet.`);
+  if (typeof parcel.total === 'number' && facts.assessorValue) lines.push(within(parcel.total, facts.assessorValue.value, t.valuePercent, `Denver's appraised total is ${usd(parcel.total)}; the deal's assessor's value is ${usd(facts.assessorValue.value)} (${sourceNote(facts.assessorValue, sources)}).`));
+  if (typeof parcel.zip === 'string' && /^\d{5}$/.test(parcel.zip) && facts.zip) lines.push(parcel.zip === facts.zip.value ? `Denver's situs ZIP ${parcel.zip} matches the deal's.` : `Denver's situs ZIP is ${parcel.zip}; the deal's is ${facts.zip.value} (${sourceNote(facts.zip, sources)}).`);
+  return lines;
 }
