@@ -48,9 +48,9 @@ show` and the LinkedIn search link use the cleaned name only (it is also put in 
 
 - `nameRefuseWords`: words that are never part of a name (religion, politics, health, family, status, "retired", "obit", "profile", "http", ...). A name with one of them anywhere
   is refused with the reason "name": in any case, joined by a hyphen or not ("Sample-Catholic"), full-width or plain, and with a trailing "s" ("Catholics").
-- `nameAmbiguousWords`: words that are also ordinary first names or surnames (Christian, Bishop, Gay, Single, Sober, Grace, Faith, Black, King, Mann, ...). Such a word refuses the source
-  **only when the name has three or more words and the word is the last one** ("Jordan Sample Gay" is refused; "Robert Gay", "Carol Christian", "Christian Bishop" and "Mary Grace Sample" are kept).
-  A name that `personalCheck` flags only because of such a word in an allowed position is kept. The cost: a real three-word name that ends in one of these words (a "Mary Ann Mann") is refused.
+- `nameAmbiguousWords`: words that are also ordinary first names or surnames (Christian, Bishop, Gay, Single, Sober, Grace, Faith, Mann, Latino, ...). Such a word refuses the source
+  **only when the name, as written and before any "Last, First" reversal, has three or more words (an initial such as "J." is not counted) and the word is the last one, or the one word after the comma** ("Jordan Sample Gay" is refused; "Robert Gay", "Carol Christian", "Christian Bishop" and "Mary Grace Sample" are kept).
+  A name that `personalCheck` flags only because of such a word in an allowed position is kept. The cost: a real three-word name that ends in one of these words (a "Mary Ann Grace") is refused. A descriptor that is also a very common surname (White, Black, Brown, Young, King, Rose, Love, Cross) is not on the list and is not caught; neither are Latino and Latina after a name of two words. An ordinary page whose address holds one of these words ("they", "recovering", "disabled", "cancer", ...) is refused and reported on the terminal; that is a stated limit. A never-a-name word after a comma ("Jordan Sample, Catholic") refuses the source too.
 - Whatever else `personalCheck` (the contact book's personal-life check) flags in the raw or the cleaned name also refuses the source with the reason "name".
 
 Nothing of a refused name is stored. The build prints the page address once on the terminal (as for titles), **unless the person is on the suppression list**: the suppression check

@@ -338,11 +338,16 @@ export function cleanName(raw, rules, ownNames = []) {
   s = str(s.replace(/\([^)]*(?:\)|$)|\[[^\]]*(?:\]|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)/g, (m) => { removed.push(m); return ' '; }).replace(/[()[\]"“”]/g, ' '));
   if (removed.some((r) => hasDeparted(r, pr))) return { reason: 'departed' };
   const parts = s.split(',').map(str);
+  const nonInitials = (ws) => ws.filter((w) => w.replace(/\./g, '').length > 1);
   if (parts.length > 1) {
     const [left, right] = parts;
     const rw = wordsOf(right.replace(/ph\.?\s?d\b\.?/gi, 'phd'));
     const tail = parts.slice(1).join(' ');
     if (hasDeparted(tail, pr)) return { reason: 'departed' };
+    // The word lists are applied to the name as WRITTEN, before any "Last, First" reversal or cut: a never-a-name word anywhere, and one ambiguous word after the comma of a name of three or more words ("Jordan Sample, Gay").
+    if (s.split(/[^\p{L}]+/u).some((t) => t && wordIn(nameRefuse, t))) return { reason: 'name' };
+    const written = s.replace(/,/g, ' ').split(' ').filter(Boolean);
+    if (nonInitials(written).length >= 3 && parts.length === 2 && nonInitials(parts[1].split(' ').filter(Boolean)).length === 1 && wordIn(ambiguous, nonInitials(parts[1].split(' ').filter(Boolean))[0].replace(/\./g, ''))) return { reason: 'name' };
     const nameOnly = (x) => /^[\p{L}\p{M}'’. -]+$/u.test(x) && !wordsOf(x).some((w) => w.length > 1 && (vocab.has(w) || dep.has(w))) && x.split(' ').every((w) => !/^\p{Ll}/u.test(w));   // every word capitalised (or without case)
     if (parts.length === 2 && rw.length && rw.every((w) => SUFFIXES.has(w))) s = `${left} ${right}`;
     else if (parts.length === 2 && rw.length && rw.every((w) => CREDENTIALS.has(w))) s = left;
@@ -359,7 +364,7 @@ export function cleanName(raw, rules, ownNames = []) {
   // nameRefuseWords: never part of a name, wherever they stand, in any case, joined by a hyphen or not, with or without a trailing s.
   if (s.split(/[^\p{L}]+/u).some((t) => t && wordIn(nameRefuse, t))) return { reason: 'name' };
   // nameAmbiguousWords: also ordinary names. They refuse only as the LAST word of a name of three or more words ("Jordan Sample Gay").
-  if (words.length >= 3 && wordIn(ambiguous, words[words.length - 1].replace(/\.$/, ''))) return { reason: 'name' };
+  if (nonInitials(words).length >= 3 && wordIn(ambiguous, words[words.length - 1].replace(/\.$/, ''))) return { reason: 'name' };   // an initial (a single letter) is not counted
   return { name: words.join(' ') };
 }
 
@@ -401,6 +406,13 @@ export function pageDayFor(pd, today) {
   const p = String(pd);
   const future = p.length === 4 ? p > today.slice(0, 4) : p.length === 7 ? p > today.slice(0, 7) : p > today;
   return future ? '' : d > today ? today : d;
+}
+// A host that holds a suppressed person's name, spaced or run together (jordansample.test): checked before the host is listed anywhere.
+function hostSuppressed(sup, host, inst) {
+  if (!sup.length) return false;
+  const labels = host.split('.').slice(0, -1).flatMap((l) => l.split('-')).map((l) => l.replace(/\d+/g, ''));
+  if (mentionsSuppressed(sup, [host.replace(/[.-]+/g, ' ')], inst)) return true;
+  return labels.some((l) => { for (let i = 2; i <= l.length - 2; i++) if (mentionsSuppressed(sup, [`${l.slice(0, i)} ${l.slice(i)}`], inst)) return true; return false; });
 }
 function cleanSource(raw, c, why) {
   const url = str(raw?.url).slice(0, 2000);
@@ -452,7 +464,9 @@ export function addressPersonal(url, rules) {
   if (AGE_IN_PATH.test(dpath.replace(/[/_.]+/g, ' ')) || FAMILY_IN_PATH.test(dpath.replace(/[/_.]+/g, ' '))) return true;
   const CONTACT_KEY = /(?:^|[^a-z])(?:phone|tel|telephone|mobile|cell|fax|email|mail|contact)(?:$|[^a-z])/i;
   const PHONE_SHAPE = /^\s*(?:\+\d[\d\s().-]{6,}\d|\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\s*$/;
-  for (const [k, v] of u.searchParams.entries()) { const d = decodeFully(v).value; if ((str(d) && CONTACT_KEY.test(k)) || PHONE_SHAPE.test(d)) return true; }
+  // A contact key refuses only when its value looks like an email address or a phone number (seven or more digits); a phone-shaped value is refused under any key.
+  const looksContact = (d) => contactDetail(d) === 'email' || /^[\s+().\d-]*$/.test(d) && (d.match(/\d/g) ?? []).length >= 7;
+  for (const [k, v] of u.searchParams.entries()) { const d = decodeFully(v).value; if ((str(d) && CONTACT_KEY.test(k) && looksContact(d)) || PHONE_SHAPE.test(d)) return true; }
   if (values.some((v) => contactDetail(v) === 'email') || /[^\s@/]+@[^\s@/]+/.test(dpath)) return true;
   const noDigits = (t) => spaced(t).split(' ').filter((w) => w && !/\d/.test(w));
   const words = [...noDigits(dpath), ...values.flatMap(noDigits)];
@@ -698,7 +712,7 @@ export function buildPeople({ dir, institutionKey, rules, now = new Date(), acco
     else if (list === 'address' && url) refusedAddresses.set(url, (refusedAddresses.get(url) ?? 0) + 1);
     else if (list && url) refusedTitles.set(url, (refusedTitles.get(url) ?? 0) + 1);
     const h = url ? hostOf(url) : '';
-    if (h && HOST_LISTED.has(reason) && !mentionsSuppressed(sup, [h.replace(/[.-]+/g, ' ')], instNames)) { const k = `${reason}|${h}`; refused.set(k, (refused.get(k) ?? 0) + 1); }
+    if (h && HOST_LISTED.has(reason) && !hostSuppressed(sup, h, instNames)) { const k = `${reason}|${h}`; refused.set(k, (refused.get(k) ?? 0) + 1); }
     return null;
   };
 

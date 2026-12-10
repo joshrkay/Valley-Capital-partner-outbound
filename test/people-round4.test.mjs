@@ -23,7 +23,7 @@ const fails = (dir, ...args) => { try { cli(dir, ...args); } catch (e) { return 
 
 // ---- A: the name field holds a name ---------------------------------------------------------------------------------------------------
 const NAMES = [
-  ['Jordan Sample', 'Jordan Sample'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample (she/her)', 'Jordan Sample'], ['Jordan "Jody" Sample', 'Jordan Sample'], ['Robin Example, cancer survivor', 'Robin Example'],
+  ['Jordan Sample', 'Jordan Sample'], ['Sample, Jordan', 'Jordan Sample'], ['Jordan Sample (she/her)', 'Jordan Sample'], ['Jordan "Jody" Sample', 'Jordan Sample'], ['Robin Example, cancer survivor', 'NAME'],
   ['Robin Example, Chief Credit Officer', 'Robin Example'], ['Casey Demo, MBA', 'Casey Demo'], ['Casey Demo, Jr.', 'Casey Demo Jr.'], ['Sample Smith, Jordan Q.', 'Jordan Q. Sample Smith'], ["Mary-Ann O'Demo", "Mary-Ann O'Demo"],
   ['J. Robin Example', 'J. Robin Example'], ['Jordan Sample [former intern]', 'DEPARTED'], ['Jordan Sample (retired)', 'DEPARTED'], ['Jordan Sample (deceased)', 'DEPARTED'], ['Jordan Sample, retired', 'DEPARTED'],
   ['Jordan Sample (in memoriam; late of Anytown)', 'DEPARTED'], ['X', 'NAME'], ['Jordan', 'NAME'], ['Chief Credit Officer', 'NAME'], ['Jordan Sample the Third Great Banker Of Anytown County', 'NAME'], ['Jordan Sample 3', 'NAME'], ['jordan@acmebank.test', 'NAME'],

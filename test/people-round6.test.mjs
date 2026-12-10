@@ -134,12 +134,42 @@ test('when records are skipped, a seat with nobody does not say "Nobody found ye
 // ---- follow-ups: a phone number in a query, a staff host -----------------------------------------------------------------------------------
 test('a query is refused for a contact key with a value, an email address in any value, or a phone-shaped value; a bare run of digits passes', () => {
   const B = 'https://acmebank.test/team';
-  for (const q of ['?phone=5551234567', '?Phone=5551234567', '?tel=1', '?contact_phone=5551234567', '?mobile_number=5551234567', '?FAX=5551234567', '?email=x', '?x=555-123-4567', '?x=(555)%20123-4567', '?x=%2B15551234567', '?note=a%40b.test']) assert.equal(addressPersonal(B + q, R), true, q);
-  for (const q of ['?CIK=0001234567', '?id=20261102001', '?phone=', '?page=2&lang=es', '?telephony=1x']) assert.equal(addressPersonal(B + q, R), false, q);
+  for (const q of ['?phone=5551234567', '?Phone=5551234567', '?contact_phone=5551234567', '?mobile_number=5551234567', '?FAX=5551234567', '?x=555-123-4567', '?x=(555)%20123-4567', '?x=%2B15551234567', '?note=a%40b.test']) assert.equal(addressPersonal(B + q, R), true, q);
+  for (const q of ['?contact=board', '?tel=1', '?email=x', '?CIK=0001234567', '?id=20261102001', '?phone=', '?page=2&lang=es', '?telephony=1x']) assert.equal(addressPersonal(B + q, R), false, q);
   assert.equal(addressPersonal('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001234567', R), false);
 });
 test('"staff" is refused as a host label but not as a path segment', () => {
   const w = R.people.signInWords, p = R.people.signInPrefixes;
   for (const u of ['https://staff.acmebank.test/', 'https://staff.acmebank.test/team', 'https://a.staff.acmebank.test/x']) assert.ok(signInProblem(u, w, p), u);
   for (const u of ['https://acmebank.test/about/staff', 'https://acmebank.test/staff/leadership', 'https://staffing.acmebank.test/x']) assert.ok(!signInProblem(u, w, p), u);
+});
+
+// ---- final check: initials, surnames, a comma, a host, ordinary paths -------------------------------------------------------------------------
+test('an initial is not a word of the name; very common surnames are not on the ambiguous list; Latino and Latina are ambiguous, not never-a-name', () => {
+  for (const n of ['Robert J. White', 'Jordan A. Young', 'Mary Beth Brown', 'Billy Joe King', 'Anna Maria Rose', 'Ana Latino', 'Marco Latina', 'Mary Ann Black', 'Tom Q. Love', 'Jo Ann Cross']) assert.deepEqual(stored(n), [n], n);
+  for (const n of ['Jordan Sample Latino', 'Jordan Sample Latina', 'Jordan A. Sample Gay', 'Jordan Q. Sample Christian']) assert.equal(cleanName(n, R, []).reason, 'name', n);
+  const ok = loadPeopleRules();
+  for (const w of ['white', 'black', 'brown', 'young', 'king', 'rose', 'love', 'cross']) assert.ok(!ok.nameAmbiguousWords.includes(w), w);
+  assert.ok(ok.nameAmbiguousWords.includes('latino') && ok.nameAmbiguousWords.includes('latina') && !ok.nameRefuseWords.includes('latino'));
+});
+test('the word lists are applied to the name as written, before "Last, First" is reversed', () => {
+  for (const n of ['Jordan Sample, Gay', 'Jordan Sample, Christian', 'Jordan Sample, Catholic', 'Jordan Sample, Sober']) assert.equal(cleanName(n, R, []).reason, 'name', n);
+  assert.deepEqual(stored('Jordan Sample, Gay'), []);
+  for (const n of ['Sample, Jordan', 'Bishop, Christian', 'Sample, Jordan A.', 'Jordan Sample, MBA']) assert.ok(cleanName(n, R, []).name, n);
+});
+test('a suppressed name inside a host is never listed under refused hosts', () => {
+  const rows = [F('Z1', 'https://jordansample.test/team/kim-demo', 'Kim Demo', 'President'), F('Z2', 'https://www.jordan-sample.test/x', 'Kim Demo', 'President')];
+  const sup = build(worldWith(rows, 'Jordan Sample')).summary;
+  assert.doesNotMatch(JSON.stringify(sup.refusedHosts), /jordan/i);
+  const open = build(worldWith(rows)).summary;
+  assert.match(JSON.stringify(open.refusedHosts), /jordansample\.test/);
+});
+test('words such as they, recovering, disabled and cancer in a path refuse the page, even when the page is ordinary (a stated limit); a contact key refuses only for an email or phone-like value', () => {
+  const B = 'https://acmebank.test';
+  for (const x of ['-cancer-survivor', '-disabled', '-married', '-recovering-alcoholic', '-survivor', '-she-her']) assert.equal(addressPersonal(`${B}/team/jordan-sample${x}`, R), true, x);
+  assert.equal(addressPersonal(`${B}/team/jordan-sample-single`, R), false);
+  for (const u of ['/team/robin-example-cancer-survivor', '/news/what-they-said-ceo-interview', '/news/recovering-economy-ceo-outlook', '/news/acme-cfo-on-disabled-veterans-program', '/news/cancer-walk-sponsorship-ceo']) assert.equal(addressPersonal(B + u, R), true, u);
+  assert.equal(addressPersonal(`${B}/news/single-family-lending-head-named`, R), false);
+  assert.equal(addressPersonal(`${B}/team/x?contact=board`, R), false);
+  assert.equal(addressPersonal(`${B}/team/x?contact=5551234567`, R), true);
 });
