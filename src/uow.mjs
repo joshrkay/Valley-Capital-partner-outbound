@@ -181,6 +181,14 @@ export const LOADS = Object.freeze({
   opportunities: ['sources/edgar/loans.json', 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json'],
 });
 
+// One opportunity review, with source evidence and existing institutional accounts
+// and guard state. Only the review document and append-only audit are written.
+// No model-facing action or scoring load list may read opportunities/reviews/.
+export function opportunityQualificationLoads(id) {
+  if (!/^deal-[0-9a-f]{10}$/.test(String(id ?? ''))) throw new Error('Invalid opportunity review id.');
+  return ['sources/edgar/loans.json', `deals/${id}.json`, 'accounts/', ...GUARD, `opportunities/reviews/${id}.json`];
+}
+
 // One deal's own documents: the record and its saved runs. The id is checked before it becomes part of a path.
 export function dealLoads(id) {
   if (!/^deal-[0-9a-f]{10}$/.test(String(id ?? ''))) throw new Error(`"${id}" is not a deal id.`);

@@ -31,6 +31,7 @@ import { readOpportunities } from './src/opportunities.mjs';
 import { importMaricopa } from './src/origination-assessor.mjs';
 import { importRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
+import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
@@ -78,6 +79,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
+  outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
   outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
@@ -547,7 +550,14 @@ async function main() {
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | market-import --from-file PATH --by NAME | import-maricopa --file FILE --manifest FILE | import-maricopa-debt --file FILE --manifest FILE');
+    if (sub === 'qualification') return out(readQualification({dir,id:need(flags,'id'),rules}));
+    if (sub === 'qualify') {
+      let input;
+      try { input=JSON.parse(readFileSync(need(flags,'file'),'utf8')); } catch { throw new Error('An approved private JSON review file is required.'); }
+      const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
+      return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
+    }
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt');
     return out(readOpportunities(dir, { rules }));
   }
 
