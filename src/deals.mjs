@@ -106,6 +106,14 @@ export function applyPatch(deal, patch, { by, now }) {
     }
     setPath(next, path, entry);
   }
+  // A principal's explicit pick of a Denver parcel (docs/denver.md): the 13 digits and the date the stored table was pulled. Stored as a public-record value that
+  // names its row, denver:<the same digits>, so the page can say it was picked and from where. Nothing else sets a row id of this kind.
+  if (patch.parcelPick) {
+    const v = patch.parcelPick;
+    if (!/^\d{13}$/.test(String(v.value ?? ''))) throw new Error('Denver parcel: the 13 digits of the schedule number.');
+    if (!validYmd(v.asOf)) throw new Error('Denver parcel: the date the table was pulled is not a date.');
+    setPath(next, 'property.parcel', { value: v.value, source: 'public_record', asOf: v.asOf, rowId: `denver:${v.value}` });
+  }
   if ('interestOnly' in patch && !!patch.interestOnly !== !!next.loan.interestOnly) next.loan.interestOnly = !!patch.interestOnly;
   if ('holderKind' in patch) {
     if (patch.holderKind !== null && !Object.hasOwn(HOLDER_KINDS, patch.holderKind)) throw new Error('Who holds the loan is a bank, a securitised trust or someone else.');

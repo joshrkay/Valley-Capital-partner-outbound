@@ -9,8 +9,8 @@ import * as board from './deals-board.mjs';
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
 const mods = async () => {
   // Each module is loaded by name, with a string literal, so a source scan can see exactly which engine modules this file reaches (test/deals-handoff.test.mjs).
-  const [uow, deals, fields, uw, comps, grade, area] = await Promise.all([engine('src/uow.mjs'), engine('src/deals.mjs'), engine('src/dealfields.mjs'), engine('src/underwrite.mjs'), engine('src/comps.mjs'), engine('src/dealgrade.mjs'), engine('src/area.mjs')]);
-  return { uow, deals, fields, uw, comps, grade, area };
+  const [uow, deals, fields, uw, comps, grade, area, denver] = await Promise.all([engine('src/uow.mjs'), engine('src/deals.mjs'), engine('src/dealfields.mjs'), engine('src/underwrite.mjs'), engine('src/comps.mjs'), engine('src/dealgrade.mjs'), engine('src/area.mjs'), engine('src/denver.mjs')]);
+  return { uow, deals, fields, uw, comps, grade, area, denver };
 };
 const todayOf = (now) => now.toISOString().slice(0, 10);
 export const DEAL_ID = /^deal-[0-9a-f]{10}$/;
@@ -42,6 +42,46 @@ function areaOfDeal(m, loaded, deal, t, scales = {}) {
   let areaRules;
   try { areaRules = (loaded.loadRules ?? m.area.loadAreaRules)(); } catch { loaded.rulesFailed = true; return null; }   // only a failure of the rule file says "the area rules could not be read"
   try { return m.area.areaFor(placeOf(deal), loaded.read, areaRules, m.fields.metroList(), { now: t, scales }); } catch { loaded.figuresFailed = true; return null; }   // anything else: its own line, and no error text
+}
+
+// ---- Denver's parcel and permit facts ---------------------------------------------------------------------------------------------------------------
+// The Denver documents (docs/denver.md) a deal page needs: ONE separate read-only load of exactly the paths dealDenverLoads names, through the principal's own reader,
+// never in a unit of work with deals/ and never at all unless the deal's county is 08031 (Denver). A typed parcel number with no street needs the index first: its
+// shard is then one more exact path, in a second read-only load. A failed read is `failed: true`; the panel then says so and the page still renders.
+export async function denverLoad(client, deal) {
+  const { uow } = await mods();
+  const p = deal?.property ?? {};
+  const input = { county: p.county?.value ?? null, street: p.street ?? null, parcel: p.parcel?.value ?? null };
+  const paths = uow.dealDenverLoads(input);
+  if (!paths.length) return { skipped: true, failed: false, input, read: () => null };
+  try {
+    const docs = { ...(await client.load(paths)).docs };
+    const read = (path) => { const d = docs[path]; return d && typeof d === 'object' && !Array.isArray(d) ? d : null; };
+    const more = uow.dealDenverShardLoads({ parcel: input.parcel, read }).filter((x) => !paths.includes(x));
+    if (more.length) Object.assign(docs, (await client.load(more)).docs);
+    return { skipped: false, failed: false, input, read };
+  } catch { return { skipped: false, failed: true, input, read: () => null }; }
+}
+// What the panel draws, from what was loaded: where the deal is (a place that is not Denver reads from the county alone, with nothing loaded), and for a Denver
+// deal the stored parcel match with the cross-check lines. Rules or figures that cannot be read are told apart; no error text is passed on.
+function denverOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
+  const county = deal?.property?.county?.value ?? null;
+  const out = { applicable: county === m.denver.DENVER_COUNTY, county, countyName: null, failed: !!loaded.failed, rulesFailed: false, figuresFailed: false, view: null, lines: [], staleDays: null, parcel: deal?.property?.parcel ?? null };
+  if (county) out.countyName = m.fields.countyList().find((c) => c.fips === county)?.name ?? county;
+  if (!out.applicable || loaded.failed || loaded.skipped) return out;
+  let rules;
+  try { rules = (loadRules ?? m.denver.loadDenverRules)(); } catch { out.rulesFailed = true; return out; }
+  out.staleDays = rules.staleDays;
+  try {
+    const p = deal.property ?? {};
+    out.view = m.denver.denverFor({ county, street: p.street ?? null, parcel: p.parcel?.value ?? null }, loaded.read, rules, { now: t });
+    if (out.view?.status === 'one') {
+      const cell = (c) => (c && c.value !== undefined && c.value !== null ? { value: c.value, source: c.source, asOf: c.asOf } : null);
+      const facts = { type: p.type ?? null, yearBuilt: cell(p.yearBuilt), size: cell(p.size), assessorValue: cell(deal.income?.assessorValue), zip: cell(p.zip) };
+      out.lines = m.denver.denverCrossChecks(out.view.candidates[0].parcel, facts, rules, m.fields.SOURCES);
+    }
+  } catch { out.figuresFailed = true; out.view = null; out.lines = []; }
+  return out;
 }
 
 // ---- The bank rows the holder part reads ------------------------------------------------------------------------------------------------------------------
@@ -108,7 +148,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null } = {}) {
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null } = {}) {
   const M = await mods();
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
@@ -131,6 +171,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const spanOf = (id) => { const c = gi?.rules?.place?.components?.[id]; return c ? Math.abs(c.best - c.worst) : null; };
   const scales = gi ? { rentalVacancy: spanOf('areaRentalTightness'), incomeRatio: spanOf('areaIncome'), jobsPerResident: spanOf('areaJobBase') } : {};
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
+  const denver = denverOfDeal(M, await denverLoad(client, deal), deal, t, { loadRules: loadDenverRules });   // a separate read-only load, never in a unit of work with deals/, and none unless the county is Denver's
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
   const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
@@ -147,7 +188,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, denver, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
@@ -188,6 +229,41 @@ export async function saveDealInputs(client, { id, get, by }) {
     const { patch, errors } = deals.parseForm(get, deal, { now });
     if (errors.length) throw new Error(plain(errors));
     return deals.saveInputs({ dir, id, patch, by: who, now });
+  });
+  return result;
+}
+
+// A principal picks one of the stored Denver parcels (or types its number): the parcel is looked up in the stored tables first, in a read-only load of its own, and
+// only a parcel that is stored is saved, as a public-record value dated the day the tables were pulled. The save itself is the deal's own unit of work, which loads
+// nothing from place/. A deal that is not in Denver's county refuses it.
+export async function pickDenverParcel(client, { id, parcel, seen = null, by }) {
+  const { uow, deals, denver } = await mods();
+  idOf(id);
+  const who = need(by, 'Who picked the parcel');
+  const num = denver.parcelNumberOf(parcel);
+  if (!num) throw new Error('Denver parcel: the 13 digits of the schedule number.');
+  const loaded = await denverLoad(client, { property: { county: { value: denver.DENVER_COUNTY }, parcel: { value: num } } });
+  if (loaded.failed) throw new Error('The Denver tables could not be read just now, so nothing was saved.');
+  let rules; try { rules = denver.loadDenverRules(); } catch { throw new Error('The Denver rules could not be read, so nothing was saved.'); }
+  const v = denver.denverFor({ county: denver.DENVER_COUNTY, parcel: num }, loaded.read, rules, {});
+  if (!v || v.status !== 'one') throw new Error('That parcel is not in the stored Denver tables, so it was not saved.');
+  const now = new Date().toISOString();
+  const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
+    const deal = deals.readDealForWrite(dir, id);
+    if (!deal) throw new Error('There is no such deal.');
+    if (deal.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
+    return deals.saveInputs({ dir, id, patch: { ...(seen ? { seen } : {}), parcelPick: { value: num, asOf: v.state.pulledOn } }, by: who, now });
+  });
+  return result;
+}
+export async function clearDenverParcel(client, { id, seen = null, by }) {
+  const { uow, deals } = await mods();
+  idOf(id);
+  const who = need(by, 'Who cleared the parcel');
+  const now = new Date().toISOString();
+  const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
+    if (!deals.readDealForWrite(dir, id)) throw new Error('There is no such deal.');
+    return deals.saveInputs({ dir, id, patch: { ...(seen ? { seen } : {}), sourced: { 'property.parcel': null } }, by: who, now });
   });
   return result;
 }

@@ -44,6 +44,23 @@ export const saveInputs = (fd, deps, o = ops) => {
   }, /^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
 };
 
+// Pick one of the stored Denver parcels, or clear the deal's parcel. The form carries the deal, the parcel's 13 digits and the deal's updatedAt as drawn; who did it is
+// the signed-in principal. Both go back to the deal.
+export const pickParcel = (fd, deps, o = ops) => {
+  const id = String(fd.get('id') ?? '');
+  return run(deps, async (ctx) => {
+    await o.pickDenverParcel(ctx.client, { id, parcel: String(fd.get('parcel') ?? ''), seen: String(fd.get('seen') ?? '') || null, by: ctx.principal.name });
+    return { msg: { kind: 'ok', text: 'Saved the Denver parcel on this deal, as a public-record value dated the day the tables were pulled.' } };
+  }, /^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
+};
+export const clearParcel = (fd, deps, o = ops) => {
+  const id = String(fd.get('id') ?? '');
+  return run(deps, async (ctx) => {
+    await o.clearDenverParcel(ctx.client, { id, seen: String(fd.get('seen') ?? '') || null, by: ctx.principal.name });
+    return { msg: { kind: 'ok', text: 'Cleared the Denver parcel. The panel reads the street again.' } };
+  }, /^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
+};
+
 export const saveRun = (fd, deps, o = ops) => {
   const id = String(fd.get('id') ?? '');
   return run(deps, async (ctx) => {

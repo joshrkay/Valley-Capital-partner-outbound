@@ -199,6 +199,14 @@ export function dealDenverLoads({ county = null, street = null, parcel = null } 
   if (num) out.push(indexShardPath(shardName(shardOf(num, shards))));
   return out;
 }
+// The second step for a deal with a typed parcel number and no street: the index shard names the parcel's street shard, which is then the one more path to load.
+// `read(path)` is the document from the first load. Nothing when the number is not 13 digits, the index does not name it, or the shard is already in the list.
+export function dealDenverShardLoads({ parcel = null, read }) {
+  const num = parcelNumberOf(parcel);
+  if (!num) return [];
+  const shard = read(indexShardPath(shardName(shardOf(num, loadDenverRules().shards))))?.map?.[num];
+  return /^\d{2}$/.test(String(shard ?? '')) ? [parcelShardPath(shard)] : [];
+}
 // The same for several places at once (the board): the distinct paths, in order.
 export const areaLoadsFor = (places) => [...new Set(['area/state.json', ...(places ?? []).flatMap((p) => dealAreaLoads(p))])];
 // Starting a deal from a stored row: the deals folder and the one document that holds the row. A county notice's id is <source>:<number>

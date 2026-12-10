@@ -67,7 +67,7 @@ const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-00
 const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
   ['callPrep', 'acme-bank'], ['callNotes', 'acme-bank'], ['callExtract', 'acme-bank'], ['callConfirm', 'acme-bank'], ['person', 'acme-bank'], ['write', 'acme-bank'], ['show', 'acme-bank'], ['acme-bank', 'fdic:99999'],
   ['build', 'fdic:99999', ['acme-bank']], ['build', 'fdic:99999'], ['show', 'fdic:99999'], [['19740'], 'my-search'], [[], 'my-search'], ['fdic:99999'],
-  [{ county: '08031', street: '4417 E Quillon Way', parcel: '9000000000001' }]];
+  [{ county: '08031', street: '4417 E Quillon Way', parcel: '9000000000001' }], [{ parcel: '9000000000001', read: () => ({ map: { '9000000000001': '31' } }) }]];
 // Every *Loads function in `table` ({ name: fn }), with the union of the lists it returned for the arguments that worked, or null when none worked.
 export function runLoads(table) {
   const out = {};
@@ -253,9 +253,9 @@ test('the grade module is a pure module: it imports only the deal field rules an
 const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/streets.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
-  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs',   // the web side
+  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs',   // the web side
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
-  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx',
+  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx', 'web/app/deals/[id]/denver-panel.jsx',
 ]);
 const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
 const NODE_OK = new Set(['node:fs', 'node:path', 'node:crypto', 'node:url']);   // the built-ins the deal-side files use today
