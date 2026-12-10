@@ -5,6 +5,7 @@
 import { join } from 'node:path';
 import { readJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
+import { CODES } from './sources/edgar.mjs';
 
 export const CMBS_LOANS_REL = 'sources/edgar/loans.json';
 export const RESEARCH_LEAD = 'research-lead';
@@ -34,6 +35,68 @@ function evidence(loan) {
   };
 }
 
+// Allowlist structured financial values; no raw statements, borrower or commentary.
+const number = (v) => typeof v === 'number' && Number.isFinite(v) ? v : null;
+const fraction = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
+const noiMethod = (v) => ['CREFC', 'PSA', 'UW'].includes(v) ? v : null;
+function propertyFinancials(p) {
+  // Older snapshots preserved NOI and occupancy, but not dates or which DSCR
+  // numerator was used. Do not coerce those values into a more specific basis.
+  const legacy = p.reportedFinancials === undefined;
+  const r = legacy ? { noiUsd: p.noi, physicalOccupancyFraction: p.occupancy } : (p.reportedFinancials ?? {});
+  const s = p.securitizationFinancials ?? {};
+  return {
+    reportedFinancials: {
+      noiUsd: number(r.noiUsd),
+      statementFrom: date(r.statementFrom),
+      statementTo: date(r.statementTo),
+      noiMethod: noiMethod(r.noiMethod),
+      physicalOccupancyFraction: fraction(r.physicalOccupancyFraction),
+      occupancyAsOf: null,
+      dscrNoi: number(r.dscrNoi),
+      dscrNcf: number(r.dscrNcf),
+      dscrUnspecifiedBasis: legacy ? number(p.dscr) : null,
+    },
+    securitizationFinancials: {
+      noiUsd: number(s.noiUsd), statementAsOf: date(s.statementAsOf), noiMethod: noiMethod(s.noiMethod),
+    },
+    // No projected operating-statement field in this adapter.
+    projectedFinancials: null,
+  };
+}
+
+const nonnegative = (v) => number(v) !== null && v >= 0 ? v : null;
+function reportedCode(table, obj) {
+  const code = obj?.code;
+  return typeof code === 'string' && Object.hasOwn(CODES[table], code) ? { code, label: CODES[table][code] } : null;
+}
+function reportedLoan(loan) {
+  const reportedAsOf = date(loan.period);
+  const historical = (v) => date(v) && reportedAsOf && v <= reportedAsOf ? v : null;
+  const transfer = historical(loan.specialServicingSince);
+  const returned = historical(loan.returnedToMasterOn);
+  // The servicing dates are historical evidence only; no present-status guarantee.
+  const specialServicing = returned && (!transfer || returned >= transfer) ? 'reported returned to master'
+    : transfer ? 'reported in special servicing' : null;
+  const workoutStrategies = new Map();
+  for (const item of [...(Array.isArray(loan.workouts) ? loan.workouts : []), loan.workout]) {
+    const decoded = reportedCode('workout', item);
+    if (decoded) workoutStrategies.set(decoded.code, decoded);
+  }
+  return {
+    reportedAsOf,
+    originalPrincipalUsd: nonnegative(loan.originalBalance),
+    outstandingBalanceUsd: nonnegative(loan.balance),
+    originalMaturity: date(loan.maturity),
+    modifiedMaturity: date(loan.postModificationMaturity),
+    paymentStatus: reportedCode('paymentStatus', loan.paymentStatus),
+    workoutStrategies: [...workoutStrategies.values()],
+    specialServicingSince: transfer,
+    returnedToMasterOn: returned,
+    specialServicing,
+  };
+}
+
 export function discoverOpportunities({ loans, rules = loadRules() }) {
   const targetMetros = new Set(rules.buybox.metros);
   const metros = new Map(rules.metros.metros.filter((m) => targetMetros.has(m.cbsa)).map((m) => [m.cbsa, m.label]));
@@ -50,11 +113,13 @@ export function discoverOpportunities({ loans, rules = loadRules() }) {
     if (!props.length) continue;
     const properties = props.map((p) => ({
       name: label(p.name), metro: p.metro.cbsa, metroLabel: metros.get(p.metro.cbsa),
+      ...propertyFinancials(p),
+      reportedStatus: reportedCode('propertyStatus', p.status),
       sector: label(p.sector), city: label(p.city), state: /^[A-Z]{2}$/.test(p.state ?? '') ? p.state : null,
     }));
     rows.push({
       id, status: RESEARCH_LEAD, properties, collateralCount: loan.properties.length,
-      source: evidence(loan), unknowns: [...UNKNOWN],
+      source: evidence(loan), reportedLoan: reportedLoan(loan), unknowns: [...UNKNOWN],
     });
   }
   rows.sort((a,b) => a.id.localeCompare(b.id));

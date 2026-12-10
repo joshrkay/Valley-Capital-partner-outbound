@@ -1,5 +1,6 @@
 import { requirePrincipal } from '../../lib/session.mjs';
 import { opportunitiesData } from '../../lib/opportunities-pages.mjs';
+import { SecLoanEvidence, SecPropertyEvidence } from './sec-evidence.jsx';
 import { ContextOnlyBanner, NotAuthorized, PageHead, Problem, Note } from '../ui.jsx';
 
 export const metadata = { title: 'Opportunities · Valley Capital outbound' };
@@ -26,10 +27,11 @@ export default async function Opportunities() {
                   {row.properties.map((p, index) => <div key={index}>
                     <strong>{p.name ?? 'Property name unknown'}</strong>
                     <div className="small muted">{[p.sector, p.city, p.state].filter(Boolean).join(' · ')} · {p.metroLabel}</div>
+                    <SecPropertyEvidence property={p} />
                   </div>)}
                   <div className="small muted">{row.collateralCount} property record(s) in filing; {row.properties.length} in scope.</div>
                 </td>
-                <td data-label="Status">Research lead<br/><span className="small muted">Not yet qualified</span></td>
+                <td data-label="Status">Research lead<br/><span className="small muted">Not yet qualified</span><SecLoanEvidence row={row} /></td>
                 <td data-label="Source">
                   {row.source.url ? <a href={row.source.url} target="_blank" rel="noreferrer">SEC filing</a> : 'Stored CMBS record'}
                   <div className="small muted">{row.source.document ?? 'Filing reference unknown'}</div>

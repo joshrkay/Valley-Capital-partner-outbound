@@ -147,8 +147,34 @@ export function metroIndex(metros) {
   return idx;
 }
 
-const num = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+const num = (v) => typeof v === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v.trim()) && Number.isFinite(Number(v)) ? Number(v) : null;
 const mdy = (v) => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(v ?? '')); return m ? `${m[3]}-${m[1]}-${m[2]}` : null; };   // EDGAR writes MM-DD-YYYY
+
+// Schedule AL 2(d)(28) and CREFC IRP v8.4 Schedule AL field mapping. The
+// most recent operating statement is not interchangeable with underwriting at
+// securitization. Preserve both DSCR definitions and the actual statement interval.
+// Occupancy has no measurement date in this XML mapping. Never date it from NOI.
+const noiMethod = (value) => ['CREFC', 'PSA', 'UW'].includes(value) ? value : null;
+const occupancyFraction = (v) => { const n = num(v); return n !== null && n >= 0 && n <= 1 ? n : null; };
+function reportedFinancials(p) {
+  return {
+    noiUsd: num(p.mostRecentNetOperatingIncomeAmount),
+    statementFrom: mdy(p.mostRecentFinancialsStartDate),
+    statementTo: mdy(p.mostRecentFinancialsEndDate),
+    noiMethod: noiMethod(p.netOperatingIncomeNetCashFlowCode),
+    physicalOccupancyFraction: occupancyFraction(p.mostRecentPhysicalOccupancyPercentage),
+    occupancyAsOf: null,
+    dscrNoi: num(p.mostRecentDebtServiceCoverageNetOperatingIncomePercentage),
+    dscrNcf: num(p.mostRecentDebtServiceCoverageNetCashFlowpercentage),
+  };
+}
+function securitizationFinancials(p) {
+  return {
+    noiUsd: num(p.netOperatingIncomeSecuritizationAmount),
+    statementAsOf: mdy(p.financialsSecuritizationDate),
+    noiMethod: noiMethod(p.netOperatingIncomeNetCashFlowSecuritizationCode),
+  };
+}
 
 // One loan, if any of its properties is in a buy-box metro and its type maps to a buy-box sector. Otherwise null.
 export function toLoan({ asset, trust, idx, sectors, src }) {
@@ -162,6 +188,7 @@ export function toLoan({ asset, trust, idx, sectors, src }) {
       metro, type: code('propertyType', type), sector: SECTOR_OF_TYPE[type] ?? null, status: code('propertyStatus', p.propertyStatusCode),
       units: num(p.unitsBedsRoomsNumber), squareFeet: num(p.netRentableSquareFeetNumber), yearBuilt: num(p.yearBuiltNumber),
       occupancy: num(p.mostRecentPhysicalOccupancyPercentage), dscr: num(p.mostRecentDebtServiceCoverageNetCashFlowpercentage ?? p.mostRecentDebtServiceCoverageNetOperatingIncomePercentage),
+      reportedFinancials: reportedFinancials(p), securitizationFinancials: securitizationFinancials(p),
       noi: num(p.mostRecentNetOperatingIncomeAmount), valuation: num(p.mostRecentValuationAmount), valuationDate: mdy(p.mostRecentValuationDate),
     };
   });
@@ -410,7 +437,7 @@ export async function runEdgar({ dir, metros, buybox, sec, scoring = {}, fetchIm
       // Loans stored before the workout list was kept carry one code; it seeds the history.
       const before = prev[k]?.workoutHistory ?? (prev[k]?.workout ? [{ code: prev[k].workout.code, label: prev[k].workout.label, firstSeen: prev[k].period }] : []);
       loan.workoutHistory = workoutHistory(before, loan);
-      const r = upsertWithChanges(prev[k], loan, { key: k, runId: run.runId, dir, now });
+      const r = upsertWithChanges(prev[k], loan, { key: k, runId: run.runId, dir, now, contextFields: ['properties'] });
       loans[k] = r.record; changed += r.changed;
     }
     // Completed dispositions (E16-S1): recorded from the report that carries the code, and kept after the loan leaves the reports.
