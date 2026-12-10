@@ -4,13 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { LICENCE } from './denver-kit.mjs';
 import { loadDenverRules, validateDenverRules, denverDecision, NOT_DECIDED, whereFor, WHERE_FORMS, pageRequest, requestList, requestUrl, requestProblems, ALLOWED_PARAM_KEYS, NEVER_PATTERN,
   parseParcel, parsePermit, readDate, readCoDate, looksPersonal, readItemInfo, readLayerInfo, readCount, readPage, typeProblems, UNREADABLE, PARCEL_COLS, PERMIT_COLS } from '../src/denver.mjs';
 
 const rules = loadDenverRules();
 const clone = (x) => JSON.parse(JSON.stringify(x));
-// The licence text both layers' items carry, as the plan quoted it (itemInfo.licenseInfo, read 2026-12-10). It is a disclaimer and indemnity only.
-const LICENCE = `USE CONSTRAINTS — The City and County of Denver is not responsible and shall not be liable to any user or recipient for damages of any kind arising out of the use of data or information provided by the City and County of Denver, including the installation of the data or information, its use, or the results obtained from its use. ANY DATA OR INFORMATION PROVIDED BY THE City and County of Denver IS PROVIDED AS IS WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED OR IMPLIED, AND THE RECIPIENT HEREBY WAIVES ANY AND ALL SUCH WARRANTIES, INCLUDING, BUT NOT LIMITED TO, ANY WARANTY AS TO THE ACCURACY OR COMPLETENESS OF THE INFORMATION AND THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. Data or information provided by the City and County of Denver shall be used and relied upon only at the user's sole risk, and the user agrees to indemnify and hold harmless the City and County of Denver, its officials, officers and employees from any liability arising out of the use, reproduction or dissemination of the data/information provided. NOT FOR ENGINEERING PURPOSES.`;
+
 
 test('the licence text the plan quoted has the length and SHA-256 the rule file records (prefix 1f4202215cdd0c33)', () => {
   assert.equal(LICENCE.length, 1094);
