@@ -67,7 +67,7 @@ import { buildCmbsLinks, readCmbsLinks } from './src/cmbslinks.mjs';
 import { buildLoanIndex, rebuildLoanIndex, readBankLoans, readLoanState, loanEvents, loansPaths, scopeShown, eventShown, allDocuments, DOC_TYPES, STAGES, AMOUNT_BASES, PROPERTY_TYPES, OUT_OF_SCOPE } from './src/loans.mjs';
 import { lookupParcels, parcelReport, parcelReportText, parcelSourceFor, PARCEL_SOURCES } from './src/parcels.mjs';
 import { countySource, countyCoverage } from './src/counties.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, lstatSync } from 'node:fs';
 
 const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE this repository first.
 
@@ -529,9 +529,13 @@ async function main() {
   if (cmd === 'opportunities') {
     if (sub === 'market-import') {
       const file=need(flags,'from-file');
-      if(insideRepo(file))throw new Error('The benchmark import file must be outside the repository.');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('The benchmark input file must be outside both the repository and OUTBOUND_DATA_DIR.');
       let payload;
-      try {payload=JSON.parse(readFileSync(file,'utf8'));}catch{throw new Error('The benchmark import file could not be read as JSON.');}
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>2*1024*1024)throw new Error('file size/type');
+        payload=JSON.parse(readFileSync(file,'utf8'));
+      }catch{throw new Error('The benchmark input must be a regular JSON file no larger than 2 MiB.');}
       return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
     }
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
