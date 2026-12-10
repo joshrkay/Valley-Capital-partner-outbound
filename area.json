@@ -1,0 +1,45 @@
+{
+  "_note": "Free public area tables (docs/area.md): the Census Bureau's American Community Survey 5-year tables and County Business Patterns, pulled once for everyone, never for one deal. Not loaded by loadRules, so no model-facing step parses it. The notice in docs/area.md must show on any page that uses the figures. Values here are settings, not judgements, except `margins`, which a principal confirms (the grade keeps its own copy in dealgrade.json).",
+  "endpoint": "https://api.census.gov/data",
+  "hosts": ["api.census.gov"],
+  "userAgent": "Valley Capital Partners (public-data research; https://valleycapitalpartner.com)",
+  "minIntervalMs": 2000,
+  "timeoutMs": 120000,
+  "retries": 3,
+  "maxBytes": 80000000,
+  "maxVariablesPerCall": 45,
+  "maxRowDropPercent": 2,
+  "acs5": {
+    "vintage": 2024,
+    "period": "2020-2024",
+    "dataset": "acs/acs5",
+    "tracts": { "enabled": false },
+    "variables": ["B01003_001", "B25001_001", "B25002_001", "B25002_002", "B25002_003", "B25003_001", "B25003_002", "B25003_003", "B25004_002", "B25004_003", "B25064_001", "B19013_001"],
+    "annotated": ["B25064_001", "B19013_001"]
+  },
+  "cbp": {
+    "vintage": 2023,
+    "dataset": "cbp",
+    "naics": ["00", "721", "722", "44-45", "71"],
+    "predicates": { "LFO": "001", "EMPSZES": "001" }
+  },
+  "zipRanges": {
+    "_note": "[UNCONFIRMED] Three-digit ZIP prefix ranges of the five buy-box states, from the USPS allocation as remembered; no source was readable. A ZIP outside them is never looked up. Stored areas are only for these states.",
+    "AZ": [[850, 865]],
+    "CA": [[900, 961]],
+    "CO": [[800, 816]],
+    "NV": [[889, 898]],
+    "TX": [[750, 799], [885, 885]]
+  },
+  "probeNextVintage": true,
+  "autoAdvance": false,
+  "staleAfterYears": 3,
+  "maxSuppressedPercent": 5,
+  "margins": {
+    "_note": "[CONFIRM] How much imprecision the firm tolerates. A margin up to wideFrom of the figure is normal; above it the figure counts but is marked wide; from unusableFrom it is not used.",
+    "wideFrom": 0.30,
+    "unusableFrom": 1.00,
+    "minRentalHomes": 100,
+    "cbpNoise": { "G": 0.02, "H": 0.05, "J": 0.10 }
+  }
+}
