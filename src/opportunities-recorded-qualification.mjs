@@ -135,7 +135,7 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
   const sourceLimits=[snapshot.asOf,assessor.asOf,inst?._source?.period].map(d=>qualificationValidityThrough(reviewDay,d));
   const limit=validity&&date(identity.review?.validThrough)&&sourceLimits.every(Boolean)?[validity,identity.review.validThrough,...sourceLimits].sort()[0]:null;
   if(!input.validThrough||input.validThrough<day||!limit||input.validThrough>limit||reviewDay>day)fail('review-expired-or-undated');
-  const basis=sha({id,type,chain,source:snapshot.source,identity:identity.basisFingerprint,rules:rules.buybox,selectedRubric,inst,account,input});
+  const basis=sha({id,type,chain,source:{...snapshot.source,asOf:snapshot.asOf},identity:identity.basisFingerprint,rules:rules.buybox,selectedRubric,inst,account,input});
   if(storedBasis!==null&&storedBasis!==basis)fail('review-basis-changed');
   return {status:reasons.length?'research-lead':'qualified',reasons,basis,identityBasisFingerprint:isLoan?identity.basisFingerprint??null:null,accountId:reasons.length?null:account.id,reportedAsOf,
     ...(isLoan?{loanFit:{balanceUsd:resolved.balance??null,status:resolved.performance??null,reportedAsOf}}:{propertyFit:{valueUsd:resolved.value??null,reportedAsOf}})};
