@@ -242,3 +242,86 @@ test('the seventh migration: a principal redacts a value in touches.jsonl, and n
   assert.equal(must(psql(`select count(*) from log_lines where line::text like '%Jordan Sample replied%'`)), '0');
   assert.equal(JSON.parse(must(as('authenticated', PAT, `select flush_uow(${plan()})`))).redacted, 0, 'a plan with no redaction answers 0, so the client knows the migration ran');
 });
+
+// ---- Gmail connections (phase B2): supabase/migrations/20261211120000_mail_connections.sql -----------------------------------------------
+const LEE = { role: 'authenticated', email: 'lee@example.test' };
+const GONE = { role: 'authenticated', email: 'gone@example.test' };
+const b64 = (n, hex = 'ab') => `encode(decode(repeat('${hex}', ${n}), 'hex'), 'base64')`;
+const put = (who, { ct = 32, iv = 12, tag = 16, ver = 1, mailbox = 'pat@example.test' } = {}) => as('authenticated', who, `select mail_conn_put('${mailbox}', 'openid email https://www.googleapis.com/auth/gmail.send', ${b64(ct)}, ${b64(iv)}, ${b64(tag)}, ${ver})`);
+const HASH = 'a'.repeat(64);
+const VERIFIER = 'v'.repeat(43);
+const NONCE = 'n'.repeat(24);
+
+test('mail connections: a principal stores and reads only their own sealed token; revoking hides it; a new connection restores it', { skip }, () => {
+  must(psql(`insert into principals (email, name) values ('lee@example.test', 'Lee Example') on conflict do nothing`));
+  must(put(PAT)); must(put(LEE, { mailbox: 'lee@example.test' }));
+  assert.equal(must(as('authenticated', PAT, `select google_email || ' ' || key_version || ' ' || ct from mail_conn_get()`)), `pat@example.test 1 ${Buffer.alloc(32, 0xab).toString('base64')}`);
+  assert.equal(must(as('authenticated', LEE, `select google_email from mail_conn_get()`)), 'lee@example.test', 'each sees their own');
+  must(as('authenticated', PAT, `select mail_conn_revoke()`));
+  assert.equal(must(as('authenticated', PAT, `select count(*) from mail_conn_get()`)), '0', 'a revoked row returns no token');
+  assert.equal(must(as('authenticated', PAT, `select (revoked_at is not null)::text from mail_conn_status()`)), 'true');
+  assert.equal(must(as('authenticated', LEE, `select count(*) from mail_conn_get()`)), '1', "revoking Pat's row touched nobody else's");
+  must(put(PAT, { ver: 2 }));
+  assert.equal(must(as('authenticated', PAT, `select key_version::text from mail_conn_get()`)), '2');
+  must(as('authenticated', PAT, `select mail_conn_wipe()`));
+  assert.equal(must(psql(`select count(*) from mail_connections where principal = 'pat@example.test'`)), '0');
+  assert.equal(must(psql(`select count(*) from mail_connections where principal = 'lee@example.test'`)), '1');
+});
+
+test('mail connections: inputs are bounded (iv 12 bytes, tag 16, ciphertext at most 4096, version 1 to 1000)', { skip }, () => {
+  assert.equal(put(PAT, { iv: 11 }).ok, false); assert.equal(put(PAT, { iv: 13 }).ok, false);
+  assert.equal(put(PAT, { tag: 15 }).ok, false); assert.equal(put(PAT, { tag: 17 }).ok, false);
+  assert.equal(put(PAT, { ct: 4097 }).ok, false); assert.equal(put(PAT, { ct: 0 }).ok, false);
+  assert.equal(put(PAT, { ver: 0 }).ok, false); assert.equal(put(PAT, { ver: 1001 }).ok, false);
+  assert.equal(put(PAT, { mailbox: 'x'.repeat(321) }).ok, false);
+  assert.equal(put(PAT, { ct: 4096 }).ok, true, 'the largest allowed');
+  must(as('authenticated', PAT, `select mail_conn_wipe()`));
+});
+
+test('mail connections: a stranger, a former principal and the anonymous key can do nothing; no one can touch the tables directly', { skip }, () => {
+  for (const who of [STRANGER, GONE]) {
+    assert.equal(put(who).ok, false, who.email);
+    assert.equal(as('authenticated', who, 'select * from mail_conn_get()').ok, false);
+    assert.equal(as('authenticated', who, 'select mail_conn_wipe()').ok, false);
+    assert.equal(as('authenticated', who, `select mail_state_put('${HASH}', '${VERIFIER}', '${NONCE}')`).ok, false);
+  }
+  assert.equal(as('anon', {}, 'select * from mail_conn_get()').ok, false);
+  assert.equal(as('anon', {}, `select mail_state_put('${HASH}', '${VERIFIER}', '${NONCE}')`).ok, false);
+  for (const table of ['mail_connections', 'mail_oauth_states']) {
+    assert.equal(as('authenticated', PAT, `select * from ${table}`).ok, false, `${table}: no read`);
+    assert.equal(as('authenticated', PAT, `delete from ${table}`).ok, false, `${table}: no write`);
+    assert.equal(as('anon', {}, `select * from ${table}`).ok, false);
+    assert.equal(must(psql(`select relrowsecurity::text from pg_class where relname = '${table}'`)), 'true');
+    assert.equal(must(psql(`select count(*) from pg_policies where tablename = '${table}'`)), '0', 'no policy');
+  }
+});
+
+test('mail connections: the functions are executable by authenticated only, and none takes an email or principal argument', { skip }, () => {
+  const fns = must(psql(`select p.proname || '|' || pg_get_function_identity_arguments(p.oid) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'mail\\_%' order by 1`)).split('\n');
+  assert.equal(fns.length, 7);
+  for (const f of fns) assert.doesNotMatch(f.split('|')[1], /email|principal|who|user/i, f);
+  for (const role of ['public', 'anon', 'service_role']) assert.equal(must(psql(`select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'mail\\_%' and has_function_privilege('${role}', p.oid, 'execute')`)), '0', role);
+  assert.equal(must(psql(`select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'mail\\_%' and has_function_privilege('authenticated', p.oid, 'execute') and p.prosecdef`)), '7');
+});
+
+test('mail sign-in attempt: one live attempt per principal, spent once, only by its owner, within ten minutes', { skip }, () => {
+  const put1 = (who, h = HASH) => must(as('authenticated', who, `select mail_state_put('${h}', '${VERIFIER}', '${NONCE}')`));
+  const take = (who, h = HASH) => must(as('authenticated', who, `select state_hash || ' ' || verifier || ' ' || nonce from mail_state_take('${h}')`));
+  put1(PAT);
+  assert.equal(take(LEE), '', 'another principal cannot take it');
+  assert.equal(take(PAT, 'b'.repeat(64)), '', 'a wrong state');
+  assert.equal(take(PAT), `${HASH} ${VERIFIER} ${NONCE}`);
+  assert.equal(take(PAT), '', 'spent: a second take finds nothing');
+  put1(PAT); put1(PAT, 'c'.repeat(64));
+  assert.equal(must(psql(`select count(*) from mail_oauth_states where principal = 'pat@example.test'`)), '1', 'at most one live attempt');
+  assert.equal(take(PAT), '', 'the earlier attempt is gone');
+  assert.equal(take(PAT, 'c'.repeat(64)), `${'c'.repeat(64)} ${VERIFIER} ${NONCE}`);
+  put1(PAT);
+  must(psql(`update mail_oauth_states set expires_at = now() - interval '1 second' where principal = 'pat@example.test'`));
+  assert.equal(take(PAT), '', 'expired');
+  assert.equal(must(psql(`select (expires_at - now() > interval '9 minutes')::text from (select now() + interval '10 minutes' as expires_at) s`)), 'true');
+  put1(PAT);
+  assert.equal(must(psql(`select (expires_at > now() + interval '9 minutes 50 seconds' and expires_at <= now() + interval '10 minutes')::text from mail_oauth_states where principal = 'pat@example.test'`)), 'true', 'ten minutes');
+  assert.equal(as('authenticated', PAT, `select mail_state_put('not-a-hash', '${VERIFIER}', '${NONCE}')`).ok, false);
+  assert.equal(as('authenticated', PAT, `select mail_state_put('${HASH}', 'short', '${NONCE}')`).ok, false);
+});
