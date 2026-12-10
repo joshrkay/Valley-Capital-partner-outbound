@@ -1,20 +1,22 @@
 import { requirePrincipal } from '../../lib/session.mjs';
 import { opportunitiesData } from '../../lib/opportunities-pages.mjs';
+import CollateralReviewPanel from './collateral-review.jsx';
 import { ContextOnlyBanner, NotAuthorized, PageHead, Problem, Note } from '../ui.jsx';
 
 export const metadata = { title: 'Opportunities · Valley Capital outbound' };
 
-export default async function Opportunities() {
-  const result = await opportunitiesData(await requirePrincipal());
+export default async function Opportunities({searchParams}) {
+  const result = await opportunitiesData(await requirePrincipal(), (await searchParams)?.review);
   if (result.kind === 'denied') return <NotAuthorized email={result.email} />;
   if (result.kind !== 'ok') return <><ContextOnlyBanner /><Problem text={result.text} /></>;
-  const { sourcePresent, rows } = result.d;
+  const { sourcePresent, rows, review } = result.d;
   return <>
     <ContextOnlyBanner />
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
       lede="Research leads from the existing stored commercial mortgage-backed securities (CMBS) filings, grouped by loan. This is not a list of qualified deals or outreach recipients." />
     <div className="page">
       <Note tone="info" role="note">A filing establishes reported information as of its stated period. Collateral fit, loan status, first-lien priority and the current institutional route require separate evidence and principal review. No external data is requested here.</Note>
+      {review ? <CollateralReviewPanel review={review}/> : null}
       {!sourcePresent ? <p className="muted">No stored CMBS loans yet.</p> :
         !rows.length ? <p className="muted">No matching research leads in the stored CMBS loans.</p> :
         <section className="sec" aria-labelledby="h-opportunities">
@@ -29,7 +31,10 @@ export default async function Opportunities() {
                   </div>)}
                   <div className="small muted">{row.collateralCount} property record(s) in filing; {row.properties.length} in scope.</div>
                 </td>
-                <td data-label="Status">Research lead<br/><span className="small muted">Not yet qualified</span></td>
+                <td data-label="Status">Research lead<br/><span className="small muted">Not yet qualified</span>
+                  {row.reviewId ? <div><a href={`/opportunities?review=${row.reviewId}`}>Review collateral</a>
+                    <div className="small muted">{row.collateralFit.rubric.approved ? 'Principal review required' : 'Rubric approval pending'}</div></div> : null}
+                </td>
                 <td data-label="Source">
                   {row.source.url ? <a href={row.source.url} target="_blank" rel="noreferrer">SEC filing</a> : 'Stored CMBS record'}
                   <div className="small muted">{row.source.document ?? 'Filing reference unknown'}</div>
