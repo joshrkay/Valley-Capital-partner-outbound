@@ -146,7 +146,7 @@ test('"staff" is refused as a host label but not as a path segment', () => {
 
 // ---- final check: initials, surnames, a comma, a host, ordinary paths -------------------------------------------------------------------------
 test('an initial is not a word of the name; very common surnames are not on the ambiguous list; Latino and Latina are ambiguous, not never-a-name', () => {
-  for (const n of ['Robert J. White', 'Jordan A. Young', 'Mary Beth Brown', 'Billy Joe King', 'Anna Maria Rose', 'Ana Latino', 'Marco Latina', 'Mary Ann Black', 'Tom Q. Love', 'Jo Ann Cross']) assert.deepEqual(stored(n), [n], n);
+  for (const n of ['Robert J. White', 'Jordan A. Young', 'Robin Sample Brown', 'Billy Joe King', 'Anna Maria Rose', 'Ana Latino', 'Marco Latina', 'Mary Ann Black', 'Tom Q. Love', 'Jo Ann Cross']) assert.deepEqual(stored(n), [n], n);
   for (const n of ['Jordan Sample Latino', 'Jordan Sample Latina', 'Jordan A. Sample Gay', 'Jordan Q. Sample Christian']) assert.equal(cleanName(n, R, []).reason, 'name', n);
   const ok = loadPeopleRules();
   for (const w of ['white', 'black', 'brown', 'young', 'king', 'rose', 'love', 'cross']) assert.ok(!ok.nameAmbiguousWords.includes(w), w);
