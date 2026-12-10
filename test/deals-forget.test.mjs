@@ -243,24 +243,31 @@ test('a deletion request writes back to the file it read, whatever the body\'s i
 });
 
 // ---- The stray-writer scan ----------------------------------------------------------------------------------------------------------------------------
-// Any file that imports a WRITE function of src/store.mjs (by any local name, as a namespace, as a default, as a re-export, or with a dynamic import) and also
-// touches the deals folder is flagged, unless it is on the allow-list below. What this catches: the named, aliased, namespace, default, re-exported and dynamic
-// imports of store.mjs. What it does NOT catch: a write function handed in as an argument from another module, or a path built at run time; the unit of
-// work refuses those (it writes only under what an action's load list names).
+// Any file that gets a WRITE function of src/store.mjs and also names the deals folder is flagged, unless it is on the allow-list below. "Gets" means: a named,
+// aliased, namespace, default or re-exported import; a dynamic import or require, with any quote or a template literal, and with a query string on the specifier
+// (`./store.mjs?v=1`); `engine('src/store.mjs')` (how the web's deals code loads the store) in a file that also names a write function; or createRequire at all.
+// What this does NOT catch, and the docs say so: a re-export through a helper module (the helper imports the store, and this file imports the helper), a write
+// function handed in as an argument from another module, a specifier or path assembled from pieces at run time, and a write that goes through a module this scan
+// does not list. The unit of work is what refuses those at run time, because an action can write only under what its load list names. The older check in the
+// writers test above (a write call and a deals path in one file) catches a file that writes straight to a deals path without importing the store by name.
 const STORE_WRITES = Object.entries(StoreModule).filter(([k, v]) => typeof v === 'function' && /^(write|append|redact)/i.test(k)).map(([k]) => k);
 const TOUCHES_DEALS = /['"`]deals['"`/]|\/deals\/|\bdealPath\b/;
 export function strayWriterProblems(rel, text) {
   const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   if (!TOUCHES_DEALS.test(code)) return [];
-  const from = String.raw`['"][^'"]*store\.mjs['"]`;
+  const spec = String.raw`[^'"\x60]*store\.mjs(?:[?#][^'"\x60]*)?`;   // the specifier: anything ending store.mjs, with an optional query or fragment
+  const q = String.raw`['"\x60]`;
+  const from = `${q}${spec}${q}`;
   const out = [];
   for (const m of code.matchAll(new RegExp(String.raw`(?:import|export)\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*${from}`, 'g'))) {
-    for (const spec of m[1].split(',')) { const name = spec.trim().split(/\s+as\s+/)[0].trim(); if (STORE_WRITES.includes(name)) out.push(`${rel} imports ${name} from store.mjs`); }
+    for (const part of m[1].split(',')) { const name = part.trim().split(/\s+as\s+/)[0].trim(); if (STORE_WRITES.includes(name)) out.push(`${rel} imports ${name} from store.mjs`); }
   }
   if (new RegExp(String.raw`(?:import|export)\s*\*\s*(?:as\s+[\w$]+\s*)?from\s*${from}`).test(code)) out.push(`${rel} imports the whole of store.mjs (a namespace)`);
   if (new RegExp(String.raw`import\s+[A-Za-z_$][\w$]*\s*(?:,\s*\{[^}]*\}\s*)?from\s*${from}`).test(code)) out.push(`${rel} imports store.mjs as a default`);
   if (new RegExp(String.raw`import\s*\(\s*${from}\s*\)`).test(code)) out.push(`${rel} imports store.mjs dynamically`);
   if (new RegExp(String.raw`require\s*\(\s*${from}\s*\)`).test(code)) out.push(`${rel} requires store.mjs`);
+  if (/\bcreateRequire\b/.test(code)) out.push(`${rel} uses createRequire`);
+  if (new RegExp(String.raw`\bengine\s*\(\s*${from}\s*\)`).test(code) && STORE_WRITES.some((w) => new RegExp(String.raw`\b${w}\b`).test(code))) out.push(`${rel} loads store.mjs through engine() and names a write function`);
   return out;
 }
 // The files that may import a store write function and name the deals folder, one line each on why.
@@ -291,10 +298,20 @@ test('the stray-writer scan: named, aliased, namespace, default, re-exported and
     ["const s = await import('./store.mjs');\n" + D, /dynamically/],
     ["const s = require('./store.mjs');\n" + D, /requires/],
     ["import {\n  readJson,\n  writeJson as wj,\n} from './store.mjs';\n" + D, /imports writeJson/],
+    ["import { writeJson } from `./store.mjs`;\n" + D, /imports writeJson/],
+    ["import { writeJson } from './store.mjs?v=1';\n" + D, /imports writeJson/],
+    ["import * as s from '../src/store.mjs#x';\n" + D, /namespace/],
+    ["const s = await import(`./store.mjs`);\n" + D, /dynamically/],
+    ["const s = await import('./store.mjs?v=2');\n" + D, /dynamically/],
+    ["const s = require(`./store.mjs`);\n" + D, /requires/],
+    ["const store = await engine('src/store.mjs');\nstore.writeJson(p, x);\n" + D, /through engine\(\) and names a write function/],
+    ["const store = await engine(`src/store.mjs`);\nconst { appendJsonl } = store;\n" + D, /through engine\(\)/],
+    ["import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url)('./store.mjs');\n" + D, /createRequire/],
   ];
   for (const [text, re] of BAD) assert.match(strayWriterProblems('src/x.mjs', text).join('|'), re, text);
   // Reads, a file that names no deals folder, and a commented-out import are fine.
   assert.deepEqual(strayWriterProblems('src/x.mjs', "import { readJson, readJsonl, listFiles } from './store.mjs';\n" + D), []);
   assert.deepEqual(strayWriterProblems('src/x.mjs', "import { writeJson } from './store.mjs';\nconst p = join(dir, 'accounts', 'a.json');\n"), []);
   assert.deepEqual(strayWriterProblems('src/x.mjs', "// import { writeJson } from './store.mjs';\n" + D), []);
+  assert.deepEqual(strayWriterProblems('web/lib/x.mjs', "const store = await engine('src/store.mjs');\nconst x = store.readJson(p, null);\n" + D), [], 'the web loads the store to read');
 });

@@ -114,3 +114,31 @@ test('a deletion request leaves the ZIP and the county: they are places, not nam
   assert.deepEqual([d.property.zip.value, d.property.county.value], ['78701', '48453']);
   void join;
 });
+
+test('starting from a row over a deal file that is not a record is refused in the plain sentence and leaves the file exactly as it was; only "no file" creates', async () => {
+  const { writeFileSync, readFileSync, mkdirSync } = await import('node:fs');
+  const { newDealId, dealPath } = await import('../src/deals.mjs');
+  const SENTENCE = "This deal's record could not be read. Nothing was changed.";
+  const VALUES = { string: '"just text"', number: '42', zero: '0', false: 'false', true: 'true', null: 'null', array: '[1,2]', notJson: '{oops', emptyFile: '', otherRecord: JSON.stringify({ id: 'deal-ffffffffff' }), noId: '{}' };
+  const rows = { cmbs: [CMBS_KEY, cmbsDir], county: [COUNTY_ID, countyDir] };
+  for (const [kind, [rowId, mk]] of Object.entries(rows)) {
+    for (const [name, text] of Object.entries(VALUES)) {
+      const dir = mk();
+      mkdirSync(join(dir, 'deals'), { recursive: true });
+      const p = dealPath(dir, newDealId(rowId));
+      writeFileSync(p, text);
+      assert.throws(() => startFromRow({ dir, rowId, by: BY, now: NOW }), (e) => e.message === SENTENCE, `${kind} over ${name}`);
+      assert.equal(readFileSync(p, 'utf8'), text, `${kind} over ${name}: the file is as it was`);
+      // The same through a unit of work (a string body arrives as text there). A folder whose file is not even JSON cannot be loaded into one by the test's own
+      // snapshot, and the platform's documents are JSON by construction, so those two are checked directly only.
+      if (['notJson', 'emptyFile'].includes(name)) continue;
+      await assert.rejects(inUow(dir, dealStartLoads(rowId), (root) => startFromRow({ dir: root, rowId, by: BY, now: NOW })), (e) => e.message === SENTENCE, `${kind} over ${name} in a unit of work`);
+      assert.equal(readFileSync(p, 'utf8'), text);
+    }
+    // No file: it creates; the same row again says "existing" and writes nothing.
+    const dir = mk();
+    const r = startFromRow({ dir, rowId, by: BY, now: NOW });
+    const bytes = readFileSync(dealPath(dir, r.id), 'utf8');
+    assert.deepEqual([startFromRow({ dir, rowId, by: BY, now: NOW }).existing, readFileSync(dealPath(dir, r.id), 'utf8') === bytes], [true, true]);
+  }
+});

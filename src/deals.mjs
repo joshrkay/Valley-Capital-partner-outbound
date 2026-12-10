@@ -348,7 +348,9 @@ export function startFromRow({ dir, rowId, by, now = new Date().toISOString() })
   const kind = rowKind(row);
   if (!kind) throw new Error('That is not a row id this tool can start a deal from.');
   const id = newDealId(row);
-  const existing = readDeal(dir, id);
+  // "No file" is the only case that creates. A file that is not this deal's record (a string, a number, zero, true, false, null, a list, text that is not JSON, or
+  // another deal's record) is refused in the plain sentence and left exactly as it is: it is never read as absent and never overwritten.
+  const existing = readOwnDeal(dir, id);
   if (existing) return { id, existing: true, created: false, notCopied: [] };
   const t = today(now);
   const got = kind === 'county' ? fromCounty({ dir, rowId: row, today: t }) : kind === 'cmbs' ? fromCmbs({ dir, rowId: row, today: t }) : fromSba({ dir, rowId: row, today: t });

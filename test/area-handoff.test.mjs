@@ -59,19 +59,30 @@ test('no model-facing step can read an area document: under every other list a p
   }
 });
 
-test('no source file outside the area modules, the unit of work, the command line and the worker names area/, the area lists or the area modules; the web names them only in the deals pages', () => {
+// Does a file's text name the area tables, the area lists or the area modules, in any quote form (a template literal, a query string on the specifier,
+// engine() or createRequire with the literal name)? A path assembled from pieces at run time is not seen by reading source (docs/area.md): the unit of work refuses it.
+const NAMES = /['"`\x60]area\/|\bLOADS\.area|\bdealAreaLoads\b|\bareaLoadsFor\b|\bareaState\b|(?:\/|['"`])(?:sources\/)?area\.mjs\b|\bloadAreaRules\b|\bplanArea\b|\bfetchArea\b|\bstoreArea\b|\brunArea\b|\bapplyArea\b|\bspikeArea\b|\breadAreaState\b/;
+export const namesArea = (text) => NAMES.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
+const THROUGH = /\bcreateRequire\b|\bengine\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*`[^`]*\$\{/;   // a loader that is not a plain string
+export const loaderProblems = (text) => THROUGH.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
+
+test('no source file outside the area modules, the unit of work, the command line and the worker names area/, the area lists or the area modules, in any quote form; the web names them only in the deals pages', () => {
   const ALLOWED = new Set(['src/area.mjs', 'src/sources/area.mjs', 'src/uow.mjs', 'cli.mjs', 'src/platform/worker.mjs']);
-  const NAMES = /['"`]area\/|\bLOADS\.area|\bdealAreaLoads\b|\bareaLoadsFor\b|\bareaState\b|(?:\/|')(?:sources\/)?area\.mjs\b|\bloadAreaRules\b|\bplanArea\b|\bfetchArea\b|\bstoreArea\b|\brunArea\b/;
   const files = [...walk(join(ROOT, 'src')).filter((f) => f.endsWith('.mjs')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'web/lib')).filter((f) => f.endsWith('.mjs')), ...walk(join(ROOT, 'web/app')).filter((f) => /\.(m?js|jsx)$/.test(f))];
   const hits = [];
-  for (const f of files) {
-    const rel = relative(ROOT, f);
-    const text = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    if (NAMES.test(text)) hits.push(rel);
-  }
+  for (const f of files) { const rel = relative(ROOT, f); if (namesArea(readFileSync(f, 'utf8'))) hits.push(rel); }
   const ok = (rel) => ALLOWED.has(rel) || /^web\/lib\/deals-[a-z]+\.mjs$/.test(rel) || /^web\/app\/deals\//.test(rel);
   assert.deepEqual(hits.filter((r) => !ok(r)), [], 'a file that names the area tables outside the allowed places');
   assert.ok(hits.includes('src/uow.mjs') && hits.includes('cli.mjs'), 'the scan sees what it looks for');
+  // The scan can fail: each way of naming an area module or list is caught.
+  for (const bad of ["import { runArea } from './sources/area.mjs';", "const m = await import(`./sources/area.mjs`);", "const m = await import('./sources/area.mjs?v=1');", "await engine(\"src/sources/area.mjs\");", "const r = createRequire(import.meta.url)('./area.mjs');",
+    "const p = 'area/state.json';", "const p = `area/acs/zcta/787.json`;", "LOADS.area", "dealAreaLoads({})", "const a = await import(\"../src/area.mjs\");"]) assert.ok(namesArea(bad), bad);
+  assert.ok(!namesArea("const area = 1; // area/state.json in a comment\nconst x = 'a rea';"), 'a comment or the plain word is not a hit');
+  // A loader the scan cannot read (createRequire, engine() or import() with an argument that is not a plain string) is a failure in the deal-side and web files, and
+  // in any file at all that names an area module.
+  for (const bad of ["createRequire(import.meta.url)", "engine(name)", "engine(['src', 'sources/area.mjs'].join('/'))", "import(`./${x}.mjs`)", "import(path)"]) assert.ok(loaderProblems(bad), bad);
+  for (const good of ["engine('src/area.mjs')", "import('./area.mjs')", "await import(\"./x.mjs\")", "engine(`src/area.mjs`)"]) assert.ok(!loaderProblems(good), good);
+  for (const f of files) { const rel = relative(ROOT, f); if (ok(rel) && !ALLOWED.has(rel) || /^web\//.test(rel) && /deals/.test(rel)) assert.ok(!loaderProblems(readFileSync(f, 'utf8')), `${rel} loads a module in a way the scan cannot read`); }
   // The area modules import no deal module and nothing that sends or calls a model.
   for (const f of ['src/area.mjs', 'src/sources/area.mjs']) {
     const imports = [...readFileSync(join(ROOT, f), 'utf8').matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]);
