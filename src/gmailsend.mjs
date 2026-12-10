@@ -205,6 +205,7 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
     return { ok: true, sent: true, recorded: true, messageId: out.messageId, threadId: out.threadId };
   }
 
+  // Returns true only when the write that settles the claim went through. A failed write leaves the draft marked "sending".
   const settle = async (mutate) => {
     try {
       await client.unitOfWork(sendLoads(id), (dir) => {
@@ -214,14 +215,20 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
         writeJson(file(dir), rec);
         audit(dir, { type: out.kind === 'refused' || out.kind === 'toolate' ? 'send_released' : 'send_unknown', accountId: id, channel: 'email', step: rec.step, code: out.code });
       }, { retries: 5 });
-    } catch { /* the claim stays: the draft cannot be sent again */ }
+      return true;
+    } catch { return false; /* the claim stays: the draft cannot be sent again */ }
   };
+  // The release write failed: nothing was sent, but the draft still shows "sending" and nobody can press Send on it. Say so, with its own
+  // code, and never claim it was released. It can be settled by hand once its deadline and the margin have passed.
+  const notReleased = (cause) => ({ ...refuse('RELEASE_FAILED', 'Nothing was sent, but the draft could not be put back and still shows "sending". Wait a couple of minutes, then settle it as not sent.'), released: false, cause });
   if (out.kind === 'toolate') {
-    await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: 'TOO_SLOW', at: now.toISOString() }; });
+    const released = await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: 'TOO_SLOW', at: now.toISOString() }; });
+    if (!released) return notReleased('TOO_SLOW');
     return { ...refuse('TOO_SLOW', 'Sending took too long to start. Press Send again.'), released: true };
   }
   if (out.kind === 'refused') {
-    await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: out.code, at: now.toISOString() }; });
+    const released = await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: out.code, at: now.toISOString() }; });
+    if (!released) return notReleased(out.code);
     return { ...refuse(out.code, 'Gmail refused the message, so it was not sent. The draft is approved again; check your Gmail connection, then press Send once more.'), released: true };
   }
   await settle((rec) => { rec.status = 'send_unknown'; rec.send = { ...rec.send, state: 'unknown', code: out.code }; });

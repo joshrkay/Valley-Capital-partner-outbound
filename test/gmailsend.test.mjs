@@ -683,3 +683,52 @@ test('ROUND 3 (3): the model-written body may not talk about opting out; only th
     assert.ok(lintBody(`${BODY} ${phrase}`).includes('OPTOUT_IN_BODY'), phrase);
   }
 });
+
+// ---- phase B2 carry-over: a release write that fails is reported as such -----------------------------------------------------------------
+// A platform stand-in whose release (the unit of work after the claim) always fails.
+const failingRelease = (dir) => {
+  const p = platform(dir); const orig = p.unitOfWork.bind(p); let units = 0;
+  p.unitOfWork = async (...args) => { if (++units > 1) throw new Error('write failed'); return orig(...args); };
+  return p;
+};
+
+test('B2 carry-over: Gmail refuses (4xx) and the release write fails: released is false, with its own code, and the draft still shows "sending"', async () => {
+  const dir = await world(); const f = fakeFetch(dir, () => ({ status: 403, body: {} }));
+  const r = await press(dir, { client: failingRelease(dir), fetchImpl: f });
+  assert.deepEqual([r.ok, r.code, r.released, r.cause], [false, 'RELEASE_FAILED', false, 'GMAIL_403']);
+  assert.match(r.reason, /still shows "sending"/);
+  assert.equal(draftOf(dir).status, 'sending');
+  assert.equal(f.calls.length, 1, 'never posted twice');
+  // it can be settled once the wait has passed
+  const later = new Date(NOW.getTime() + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS + 1000);
+  assert.equal((await resolveSend({ client: platform(dir), draft: { account: 'acme-bank', step: 2 }, outcome: 'not_sent', principal: PAT, rules: ON, now: later, env: {} })).ok, true);
+  assert.equal(draftOf(dir).status, 'approved');
+});
+
+test('B2 carry-over: too slow to post and the release write fails: released is false, with its own code', async () => {
+  const dir = await world(); const f = fakeFetch(dir);
+  let t = NOW.getTime(); const clock = () => new Date(t);
+  const p = failingRelease(dir); const orig = p.unitOfWork.bind(p); let units = 0;
+  p.unitOfWork = async (...args) => { units++; const r = await orig(...args); if (units === 1) t += SEND_TIMEOUT_MS - MIN_POST_WINDOW_MS + 1000; return r; };
+  const r = await press(dir, { client: p, fetchImpl: f, clock });
+  assert.deepEqual([r.ok, r.code, r.released, r.cause], [false, 'RELEASE_FAILED', false, 'TOO_SLOW']);
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'sending');
+});
+
+// ---- phase B2: the platform kills the function in the middle of a send ----------------------------------------------------------------
+test('B2: a function killed after the claim leaves "sending"; Settle refuses until the deadline and margin pass, then resolves it either way', async () => {
+  for (const outcome of ['not_sent', 'sent']) {
+    const dir = await world(); const h = held();
+    const f = fakeFetch(dir, async () => { await h.gate; return { status: 200, body: {} }; });
+    const pending = press(dir, { fetchImpl: f });          // never answers: the process is gone
+    await wait();
+    assert.equal(draftOf(dir).status, 'sending');
+    const settle = (now) => resolveSend({ client: platform(dir), draft: { account: 'acme-bank', step: 2 }, outcome, principal: PAT, rules: ON, now, env: {} });
+    assert.equal((await settle(new Date(NOW.getTime() + 1000))).code, 'IN_PROGRESS');
+    const r = await settle(new Date(NOW.getTime() + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS + 1000));
+    assert.equal(r.ok, true, outcome);
+    assert.equal(draftOf(dir).status, outcome === 'sent' ? 'sent' : 'approved');
+    h.release(); await pending.catch(() => {});
+  }
+});
