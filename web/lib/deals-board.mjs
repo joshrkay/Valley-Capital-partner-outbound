@@ -23,6 +23,7 @@ export function paramsOf(raw) {
 // `sp`: the page's searchParams. `known`: { stages, metros (cbsa codes), types (keys) }. Returns the query as chosen, and the notes for what was ignored.
 export function readBoardQuery(sp = {}, known = {}) {
   const notes = [];
+  if (Object.keys(sp).some((k) => !['stage', 'metro', 'type', 'grade', 'sort', 'dir'].includes(k))) notes.push('Ignored: an unknown setting in the address.');
   const q = { stages: [], metro: null, type: null, grade: null, sort: DEFAULT_QUERY.sort, dir: DEFAULT_QUERY.dir };
   const stages = list(sp.stage);
   const okStages = stages.filter((s) => (known.stages ?? []).includes(s));
@@ -102,3 +103,6 @@ export function runOf(deal, summary) {
   const l = summary?.latest ?? null;
   return { ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, notWorked: !!l && l.exitsWorked === 0, noBid: !!l && l.exitsWorked > 0 && (l.bidLow ?? null) === null, bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null };
 }
+
+// A card's link: the deal's page, with no query string (a deal's id is in the path only, never in the board's own address).
+export const cardHref = (id) => `/deals/${id}`;

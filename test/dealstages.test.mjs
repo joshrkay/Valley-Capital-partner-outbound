@@ -47,7 +47,8 @@ test('underwritten needs a saved run (hard), and the rule file\'s setting change
   const changed = { ...G, board: { checks: { ...G.board.checks, underwrittenNeedsRun: 'off' } } };
   assert.equal(checkMove({ deal: none, to: 'underwritten', checks: checksOf(changed) }).ok, true);
   assert.deepEqual(checksOf(null), DEFAULT_CHECKS, 'built-in defaults when the rule file cannot be read');
-  assert.deepEqual(checksOf({ board: { checks: { bidOnProvisionalRun: 'off' } } }), { ...DEFAULT_CHECKS, bidOnProvisionalRun: 'off' });
+  assert.deepEqual(checksOf({ board: { checks: { bidOnProvisionalRun: 'off' } } }), DEFAULT_CHECKS, 'a partial or invalid section is not used: the defaults are');
+  assert.deepEqual(checksOf({ board: { checks: { ...DEFAULT_CHECKS, underwrittenNeedsRun: 'warn' } } }), DEFAULT_CHECKS, 'warn is not a value that check takes');
 });
 
 test('won and lost are refused from anything but bid (hard); turning the check off widens it', () => {
@@ -89,7 +90,7 @@ test('the stale-run warning follows the deal\'s updatedAt against the latest run
   assert.equal(runIsStale(deal({ updatedAt: '2026-12-02T10:00:00.000Z' })), true);
   assert.equal(runIsStale(deal({ latest: null })), false, 'no run, nothing to be stale');
   const stale = deal({ stage: 'researching', updatedAt: '2026-12-02T10:00:00.000Z' });
-  assert.equal(checkMove({ deal: stale, to: 'underwritten', checks: DEFAULT_CHECKS }).why, 'The inputs changed after the latest saved run was made. Tick the box to say you have seen this.');
+  assert.equal(checkMove({ deal: stale, to: 'underwritten', checks: DEFAULT_CHECKS }).why, 'The deal was changed after its latest saved run (this includes a change of name or address, and a deletion request). Tick the box to say you have seen this.');
   const r = checkMove({ deal: stale, to: 'underwritten', flags: ['stale_run'], checks: DEFAULT_CHECKS });
   assert.deepEqual([r.ok, r.flags], [true, ['stale_run']]);
   assert.deepEqual(warningsFor({ deal: stale, to: 'bid', checks: DEFAULT_CHECKS }), [], 'the stale warning is for the move to underwritten');

@@ -8,6 +8,7 @@ import { readJson } from '../src/store.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir, dealStartLoads, dealLoads, dealShowLoads } from '../src/uow.mjs';
 import { createDeal, saveInputs, saveRun, readDeal, readRuns, listDeals, startFromRow, parseForm, applyPatch, summaryOf, dealPath, runPath, newDealId, rowKind } from '../src/deals.mjs';
 import { validateDeal, titleOf, FIELD_BY_PATH, parseField, parseOverride } from '../src/dealfields.mjs';
+import { historyProblem } from '../src/dealstages.mjs';
 import { ASSUMPTIONS, loadUnderwriting } from '../src/underwrite.mjs';
 import { S, TODAY } from './deal-kit.mjs';
 
@@ -764,4 +765,43 @@ test('a deal started from a county notice takes the one bank the county index ma
   assert.equal((await run([bankEvent(1, 'fdic:0')])).d.loan.fdicCert, undefined);
   // The one widening of the county start list is that one document.
   assert.deepEqual(dealStartLoads(COUNTY_ID), ['deals/', 'loans/docs/example-county.json', 'loans/parcels/example-county.json', 'loans/events.json']);
+});
+
+test('a single matched event whose key is not an FDIC bank says so exactly, and copies nothing; a county start stamps the new deal', async () => {
+  const dir = countyDir();
+  put(dir, 'loans/events.json', { ev1: { id: 'ev1', kind: 'event', type: 'county_document', key: 'sba:example-lender', documentId: COUNTY_ID, relation: 'current', date: '2026-11-11', label: 'A notice' } });
+  const r = await inUow(dir, dealStartLoads(COUNTY_ID), (root) => startFromRow({ dir: root, rowId: COUNTY_ID, by: BY, now: NOW }));
+  const d = readDeal(dir, r.id);
+  assert.equal(d.loan.fdicCert, undefined);
+  assert.ok(r.notCopied.includes('The lender on the record is not matched to an FDIC bank, so no bank is copied.'));
+  assert.ok(!r.notCopied.some((n) => /No single bank/.test(n)));
+  assert.deepEqual([d.updatedAt, d.updatedBy], [NOW, BY], 'the start goes through the one write helper with a stamp');
+});
+
+test('a stored deal whose stage or history is damaged is never repaired: it cannot be moved, nothing is written, and the words are plain', () => {
+  const MOVE = { at: '2026-12-10T10:00:00.000Z', by: BY, from: 'found', to: 'screened', reason: null, run: null, flags: [] };
+  const damage = {
+    'a null move': { stage: 'screened', moves: [null] },
+    'a string move': { stage: 'screened', moves: ['moved'] },
+    'a move with a missing key': { stage: 'screened', moves: [{ ...MOVE, flags: undefined }] },
+    'a move to an unknown stage': { stage: 'screened', moves: [{ ...MOVE, to: 'closed' }] },
+    'moves that are not a list': { stage: 'screened', moves: { 0: MOVE } },
+    'moves as text': { stage: 'screened', moves: 'none' },
+    'an unknown stage': { stage: 'closed', moves: [] },
+    'a stage that is not text': { stage: 7, moves: [] },
+  };
+  for (const [name, patch] of Object.entries(damage)) {
+    const dir = makeDir();
+    const id = gradedDeal(dir);
+    const p = dealPath(dir, id);
+    writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), ...patch }));
+    const bytes = readFileSync(p, 'utf8');
+    assert.equal(historyProblem(JSON.parse(bytes)), 'The stage history of this deal could not be read.', name);
+    assert.throws(() => moveDeal({ dir, id, to: 'researching', expectFrom: 'screened', seen: readDeal(dir, id).updatedAt, by: BY, now: NOW }), (e) => e.message === 'The stage history of this deal could not be read. It cannot be moved, and nothing was changed.', name);
+    assert.equal(readFileSync(p, 'utf8'), bytes, `${name}: nothing was written`);
+  }
+  // A deal with no stage and no moves (stored before the board) is fine and reads as found.
+  assert.equal(historyProblem({ id: 'deal-0a1b2c3d4e' }), null);
+  assert.equal(historyProblem([]), 'The stage history of this deal could not be read.', 'a document that is a list');
+  assert.equal(historyProblem(null), 'The stage history of this deal could not be read.');
 });

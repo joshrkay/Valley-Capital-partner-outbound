@@ -21,6 +21,11 @@
 //     net, tls, dgram ...).
 //   KNOWN LIMIT of every source scan here: a loader alias with a computed path (`const E = engine; E(['src', 'x.mjs'].join('/'))`) is not caught by
 //   reading source. The load lists (a unit of work reads only what its list names) and the end-to-end test below are what protect the data then.
+//   Also in the deal-side files: getBuiltinModule, process.binding, EventSource and any use of the bare identifier `fetch` (outside strings and comments:
+//   `const f = fetch`, `fetch.call(...)`, `globalThis.fetch`) are flagged; none is used there today.
+//   KNOWN LIMITS of the same scan: a computed property name (`globalThis['fet' + 'ch']`), a nested template string or a regular expression literal that
+//   contains `/*` (the reader can lose its place after it), and the loader alias with a computed path above. Reading source cannot see these; the load
+//   lists and the end-to-end test are what protect the data then.
 //   - end to end: the briefer, the drafter and call prep, in a unit of work with exactly their load lists, cannot read a deal, and what they
 //     send holds nothing from it.
 // The names, streets and numbers are invented and distinctive, so a leak is easy to spot.
@@ -257,7 +262,9 @@ const FORBIDDEN_CALLS = /\bfetch\s*\(|\bnew\s+Worker\b|\bXMLHttpRequest\b|\bWebS
 
 // Source text without its comments, read the way JavaScript reads it: a quote opens a string (to the same quote, or the end of the line), a backtick a
 // template, and a slash where a value is expected a regular expression, so '/*' in a string or in a pattern does not open a comment.
-export function stripComments(text) {
+// With `blank`, the inside of every string, template and regular expression is also replaced by spaces, so a word in a string is not read as code.
+export function stripComments(text, blank = false) {
+  const keep = (t) => (blank ? t[0] + ' '.repeat(Math.max(0, t.length - 2)) + t.slice(-1) : t);
   let out = '', i = 0, prev = '';
   const n = text.length;
   const REGEX_AFTER = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
@@ -265,9 +272,9 @@ export function stripComments(text) {
     const c = text[i], d = text[i + 1];
     if (c === '/' && d === '/') { while (i < n && text[i] !== '\n') i++; continue; }
     if (c === '/' && d === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; out += ' '; continue; }
-    if (c === '"' || c === "'") { let j = i + 1; while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1; out += text.slice(i, j + 1); i = j + 1; prev = c; continue; }
-    if (c === '`') { let j = i + 1; while (j < n && text[j] !== '`') j += text[j] === '\\' ? 2 : 1; out += text.slice(i, j + 1); i = j + 1; prev = c; continue; }
-    if (c === '/' && REGEX_AFTER.has(prev)) { let j = i + 1, cls = false; while (j < n && text[j] !== '\n' && (cls || text[j] !== '/')) { if (text[j] === '\\') j++; else if (text[j] === '[') cls = true; else if (text[j] === ']') cls = false; j++; } out += text.slice(i, j + 1); i = j + 1; prev = '/'; continue; }
+    if (c === '"' || c === "'") { let j = i + 1; while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1; out += keep(text.slice(i, j + 1)); i = j + 1; prev = c; continue; }
+    if (c === '`') { let j = i + 1; while (j < n && text[j] !== '`') j += text[j] === '\\' ? 2 : 1; out += keep(text.slice(i, j + 1)); i = j + 1; prev = c; continue; }
+    if (c === '/' && REGEX_AFTER.has(prev)) { let j = i + 1, cls = false; while (j < n && text[j] !== '\n' && (cls || text[j] !== '/')) { if (text[j] === '\\') j++; else if (text[j] === '[') cls = true; else if (text[j] === ']') cls = false; j++; } out += keep(text.slice(i, j + 1)); i = j + 1; prev = '/'; continue; }
     out += c; if (!/\s/.test(c)) prev = c; i++;
   }
   return out;
@@ -279,6 +286,7 @@ const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src
 // a `src/...mjs` path named anywhere that is not.
 export function importProblems(rel, text) {
   const code = stripComments(text);
+  const bare = stripComments(text, true);   // no comments and no text inside strings: only what is run
   const out = [];
   const resolveRel = (spec) => { const parts = [...rel.split('/').slice(0, -1)]; for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); } return parts.join('/'); };
   const checkSpec = (spec, how) => {
@@ -296,6 +304,8 @@ export function importProblems(rel, text) {
   for (const m of code.matchAll(/\bcreateRequire\b/g)) out.push(`${rel} uses createRequire`);
   for (const m of code.matchAll(/\beval\s*\(/g)) out.push(`${rel} uses eval`);
   for (const m of code.matchAll(new RegExp(FORBIDDEN_CALLS.source, 'g'))) out.push(`${rel} uses ${m[0].trim()}`);
+  // The bare words that reach the network or the platform without an import: any use of the identifier fetch (fetch.call, const f = fetch, globalThis.fetch).
+  for (const m of bare.matchAll(/\b(getBuiltinModule|process\s*\.\s*binding|EventSource|fetch)\b/g)) out.push(`${rel} uses ${m[1].replace(/\s+/g, '')}`);
   for (const m of code.matchAll(/\bnew\s+Function\s*\(/g)) out.push(`${rel} uses new Function`);
   for (const m of code.matchAll(/\bengine\s*\(\s*([^)]*)\)/g)) { const a = m[1].trim(); if (!/^(['"])src\/[A-Za-z0-9_./-]+\1$/.test(a)) out.push(`${rel} calls engine() with ${a.slice(0, 30)}, not a plain src path`); }
   for (const m of code.matchAll(/['"`](src\/[A-Za-z0-9_./-]+\.mjs)['"`]/g)) if (!ENGINE_OK.has(m[1]) && !IMPORT_OK.has(m[1])) out.push(`${rel} names ${m[1]}`);
@@ -353,7 +363,16 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
     ['web/app/deals/page.jsx', "const s = new WebSocket('wss://example.test');"],
     ['web/app/deals/[id]/grade.jsx', "navigator.sendBeacon('/x', 'y');"],
     ['src/dealfields.mjs', "const u = new URL('https://example.test');"],
+    ['src/deals.mjs', "const m = process.getBuiltinModule('node:child_process');"],
+    ['src/deals.mjs', "const b = process.binding('tcp_wrap');"],
+    ['web/lib/deals-view.mjs', "const s = new EventSource('/x');"],
+    ['web/lib/deals-ops.mjs', "const f = fetch;"],
+    ['web/lib/deals-ops.mjs', "await fetch.call(null, 'https://example.test');"],
+    ['web/lib/deals-ops.mjs', "await globalThis.fetch('https://example.test');"],
+    ['web/lib/deals-ops.mjs', "const g = globalThis;\nconst h = g.fetch;"],
   ];
+  // Words in strings and comments are not code: they are not flagged.
+  for (const [rel, text] of [['src/deals.mjs', "const w = 'we do not fetch anything or use EventSource';"], ['src/deals.mjs', '// fetch it later\nconst x = 1;'], ['src/deals.mjs', 'const t = `fetch ${1}`;']]) assert.deepEqual(importProblems(rel, text), [], text);
   for (const [rel, text] of BAD) assert.notDeepEqual(importProblems(rel, text), [], `${rel}: ${text}`);
   // And ordinary imports are not flagged.
   for (const [rel, text] of [['src/deals.mjs', "const later = () => import('./store.mjs');"], ['web/lib/deals-ops.mjs', "const x = await import('node:fs');"], ['src/deals.mjs', "import { join } from 'node:path';\nimport { readJson } from './store.mjs';\nimport { underwrite } from './underwrite.mjs';"], ['web/app/deals/page.jsx', "import { requirePrincipal } from '../../lib/session.mjs';\nimport { listData } from '../../lib/deals-pages.mjs';\nimport { Chip } from '../ui.jsx';"], ['web/lib/deals-ops.mjs', "const [a, b] = await Promise.all(['src/uow.mjs', 'src/deals.mjs'].map(engine));"]]) assert.deepEqual(importProblems(rel, text), [], text);
@@ -417,7 +436,9 @@ test('the board and the county bank match widened no model-facing load list: not
   // Starting a deal from a county row now also loads loans/events.json: that is the deal side's own start list, not a LOADS entry.
   assert.ok(dealStartLoads('example-county:2026-1').includes('loans/events.json'));
   const lists = Object.entries(LOADS).filter(([, list]) => list.some((x) => covers(x, 'loans/events.json') || covers(x, 'loans/docs/example-county.json')));
-  // Only the county watcher itself, the triage's Watch lines, and the CMBS link read those documents, as before.
+  // Only the county watcher itself, the triage's Watch lines, and the CMBS link read those documents, as before. The weekly triage is excluded from the
+  // loop below on purpose: it is code only and calls no model (src/triage.mjs header), and it reads loans/events.json and loans/cmbs.json for its Watch lines, as
+  // before these changes. No model-facing action (research, draft, approve, call prep, call notes, the call desk) loads loans/.
   assert.deepEqual(lists.map(([k]) => k).sort(), ['cmbs', 'loans', 'triage']);
   for (const [name, list] of Object.entries(MODEL_FACING())) if (!['triage', 'triageNarrowed'].includes(name)) assert.ok(!list.some((x) => covers(x, 'loans/events.json') || covers(x, 'loans/') || x === 'loans/'), `${name} covers loans/`);
   for (const k of ['research', 'draft', 'approve', 'callPrep', 'callNotes', 'callDesk', 'callExtract', 'callConfirm']) assert.ok(!LOADS[k].some((x) => covers(x, 'loans/events.json')), k);

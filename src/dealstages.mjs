@@ -21,7 +21,7 @@ export const FLAGS = Object.freeze(['provisional_run', 'incomplete_grade', 'stal
 export const FLAG_WORDS = Object.freeze({
   provisional_run: 'The latest saved run is provisional: it uses rule-file values no principal has confirmed.',
   incomplete_grade: 'The grade is incomplete: the overall figure is not enough data (or the grade could not be read).',
-  stale_run: 'The inputs changed after the latest saved run was made.',
+  stale_run: 'The deal was changed after its latest saved run (this includes a change of name or address, and a deletion request).',
 });
 export const MAX_MOVES = 200;
 export const TRANSITIONS = Object.freeze({
@@ -38,8 +38,41 @@ export const TRANSITIONS = Object.freeze({
 export const DEFAULT_CHECKS = Object.freeze({ underwrittenNeedsRun: 'hard', wonLostFromBidOnly: 'hard', bidOnProvisionalRun: 'warn', bidWithIncompleteGrade: 'warn', underwrittenStale: 'warn' });
 export const CHECK_VALUES = Object.freeze({ underwrittenNeedsRun: ['hard', 'off'], wonLostFromBidOnly: ['hard', 'off'], bidOnProvisionalRun: ['hard', 'warn', 'off'], bidWithIncompleteGrade: ['hard', 'warn', 'off'], underwrittenStale: ['hard', 'warn', 'off'] });
 
+// Is the stored stage or the history of moves damaged? Only a hand edit can do that. Returns a plain sentence or null. A deal with no stage and no moves (one
+// stored before the board) is fine and reads as found. Nothing is repaired: the board shows such a deal as one that could not be read, and refuses to move it.
+export const HISTORY_UNREADABLE = 'The stage history of this deal could not be read.';
+export function historyProblem(deal) {
+  if (!deal || typeof deal !== 'object' || Array.isArray(deal)) return HISTORY_UNREADABLE;
+  if (deal.stage !== undefined && !STAGES.includes(deal.stage)) return HISTORY_UNREADABLE;
+  if (deal.moves === undefined) return null;
+  if (!Array.isArray(deal.moves)) return HISTORY_UNREADABLE;
+  const isObj = (m) => m && typeof m === 'object' && !Array.isArray(m);
+  const keys = ['at', 'by', 'from', 'to', 'reason', 'run', 'flags'];
+  for (const m of deal.moves) {
+    if (!isObj(m) || Object.keys(m).length !== keys.length || !keys.every((k) => Object.hasOwn(m, k))) return HISTORY_UNREADABLE;
+    if (typeof m.at !== 'string' || Number.isNaN(Date.parse(m.at)) || typeof m.by !== 'string' || !m.by.trim()) return HISTORY_UNREADABLE;
+    if (!STAGES.includes(m.from) || !STAGES.includes(m.to) || (m.reason !== null && !ALL_REASONS.includes(m.reason))) return HISTORY_UNREADABLE;
+    if (m.run !== null && !(Number.isInteger(m.run) && m.run >= 1)) return HISTORY_UNREADABLE;
+    if (!Array.isArray(m.flags) || !m.flags.every((f) => FLAGS.includes(f))) return HISTORY_UNREADABLE;
+  }
+  return null;
+}
 export const stageOf = (deal) => (STAGES.includes(deal?.stage) ? deal.stage : 'found');
-export const checksOf = (rules) => ({ ...DEFAULT_CHECKS, ...(rules?.board?.checks ?? {}) });
+// What is wrong with a board.checks section, in a sentence, or null when it is fine. A bad section never switches anything else off: the board falls back to
+// DEFAULT_CHECKS and says so (docs/underwriting.md section 8).
+export function checksProblem(checks) {
+  if (!checks || typeof checks !== 'object' || Array.isArray(checks)) return 'board.checks must be a list of checks.';
+  for (const [k, v] of Object.entries(checks)) {
+    if (!Object.hasOwn(CHECK_VALUES, k)) return `board.checks.${k} is not a check the board has.`;
+    if (!CHECK_VALUES[k].includes(v)) return `board.checks.${k} must be ${CHECK_VALUES[k].join(' or ')}.`;
+  }
+  for (const k of Object.keys(CHECK_VALUES)) if (!Object.hasOwn(checks, k)) return `board.checks.${k} is missing.`;
+  return null;
+}
+// The checks to use: the rule file's board section when it is valid, else the built-in defaults.
+export const checksOf = (rules) => (rules?.board?.checks !== undefined && !checksProblem(rules.board.checks) ? { ...rules.board.checks } : { ...DEFAULT_CHECKS });
+// True when the board section is there but unusable, or the rules could not be read at all: the page then says the defaults are in use.
+export const boardDefaultsInUse = (rules) => !rules || (rules.board !== undefined && !!checksProblem(rules.board?.checks));
 export const allowedTo = (from) => [...(TRANSITIONS[from] ?? [])];
 const isBack = (from, to) => OPEN_STAGES.includes(from) && OPEN_STAGES.includes(to) && OPEN_STAGES.indexOf(to) < OPEN_STAGES.indexOf(from);
 const isReopen = (from, to) => CLOSED_STAGES.includes(from) && to === 'researching';

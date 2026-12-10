@@ -41,6 +41,8 @@ const certOf = (deal) => deal?.loan?.fdicCert?.value ?? null;
 // The grade rules, or null when the file cannot be read or is not valid: the pages then say "Grade unavailable" and the calculator carries on. Nothing of the
 // file or of the error is passed on. `loadGrade` is a test's way to hand in a broken loader.
 export const GRADE_UNAVAILABLE = { unavailable: true, text: 'Grade unavailable: the grade rules could not be read' };
+// A row that cannot be read still needs a name on its row: the property's name when there is one, else a plain placeholder.
+const titleSafe = (fields, d) => { try { return d.unreadable ? 'A deal' : fields.titleOf(d); } catch { return 'A deal'; } };
 const gradeInputs = (grade, loadGrade) => { try { return (loadGrade ?? grade.loadGradeInputs)(); } catch { return null; } };
 
 // The grade of one deal from what the calculator worked out, the comparables, the bank rows read through the principal's own reader and the grade rules. One
@@ -58,11 +60,13 @@ export const gradeIsIncomplete = (g) => !g || g.unavailable === true || g.overal
 // ---- The list -----------------------------------------------------------------------------------------------------------------------
 export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
+  const st = await engine('src/dealstages.mjs');
   const snap = await client.load(uow.LOADS.dealShow);   // the deals and the stored CMBS loans the comparables are built from
   const rules = uw.loadUnderwriting();
   const rows = Object.entries(snap.docs)
     .filter(([p, d]) => /^deals\/deal-[0-9a-f]{10}\.json$/.test(p) && d && typeof d === 'object')
-    .map(([, d]) => d)
+    // A document that is not a deal record (a list), or whose id is not its file's name, is shown as a row that could not be read, under the file's own id.
+    .map(([p, d]) => { const fid = p.slice(6, -5); return !Array.isArray(d) && d.id === fid ? d : { id: fid, unreadable: true }; })
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
   const t = todayOf(now);
   const gi = gradeInputs(grade, loadGrade);
@@ -72,7 +76,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   return {
     today: todayOf(now),
     // The calculator runs once per deal and its result is shared by the summary and the grade.
-    rows: rows.map((d) => { try { const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: fields.titleOf(d), summary: null, grade: null }; } }),
+    rows: rows.map((d) => { try { if (d.unreadable || st.historyProblem(d)) throw new Error('unreadable'); const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: titleSafe(fields, d), summary: null, grade: null }; } }),
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label })),
   };
@@ -87,6 +91,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const snap = await client.load(uow.dealShowLoads(id));
   const deal = snap.docs[`deals/${id}.json`] ?? null;
   if (!deal) return null;
+  if (typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error('This deal could not be read.');
   const rules = uw.loadUnderwriting();
   const t = todayOf(now);
   const saved = Object.entries(snap.docs).filter(([p]) => p.startsWith(`deals/${id}/run-`)).map(([, r]) => r).filter((r) => r && typeof r.n === 'number').sort((a, b) => a.n - b.n);
@@ -106,11 +111,12 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
     : !gi ? GRADE_UNAVAILABLE
       : chosen ? grade.gradeFromRun({ frozen: chosen.grade, ...common, rulesHash: gi.rulesHash })
         : grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount });
-  const stage = st.stageOf(deal);
+  const damaged = !!st.historyProblem(deal);
+  const stage = damaged ? null : st.stageOf(deal);
   const checks = st.checksOf(gi?.rules);
   const liveGrade = gi && !chosen ? gradeShown : gi ? grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount }) : GRADE_UNAVAILABLE;
   return {
-    stage, stageLabel: st.STAGE_LABELS[stage], moves: Array.isArray(deal.moves) ? deal.moves : [], moveOptions: moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
+    stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
     today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
@@ -218,7 +224,7 @@ export async function boardPage(client, { params = {}, now = new Date(), rest = 
   const { notes, ...q } = query;
   return {
     today: list.today, query: q, notes, total: cards.length, shown: board.filterCards(cards, q).length,
-    groups: board.groupByStage(cards, q, stageInfo), labels: st.STAGE_LABELS, gradeUnavailable: !gi,
+    groups: board.groupByStage(cards, q, stageInfo), labels: st.STAGE_LABELS, gradeUnavailable: !gi, boardDefaults: st.boardDefaultsInUse(gi?.rules),
     metros: list.metros, types: list.types, bands: board.GRADE_BANDS, anyDeals: cards.length > 0, stagesAll: [...st.STAGES],
   };
 }

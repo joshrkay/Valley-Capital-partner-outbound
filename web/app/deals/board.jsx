@@ -3,7 +3,7 @@
 // Provisional chip when the grade rests on a value no principal has confirmed, days in the stage, who moved it last, and the move forms. A deal that cannot
 // be read has its own row. Server components only: filters are a plain GET form that puts codes in the address, never a name, an address or a deal's id.
 import { GRADE_WORDS, NOT_WORKED_OUT, dateWords, gradeCells, gradeStanding, confidenceWords, daysWords, lastMoveWords, dollarsWhole, NA } from '../../lib/deals-view.mjs';
-import { queryOfBoard, SORTS, SORT_WORDS, DIRS, DIR_WORDS, GRADE_BANDS, GRADE_FILTER_WORDS, ELSEWHERE } from '../../lib/deals-board.mjs';
+import { cardHref, queryOfBoard, SORTS, SORT_WORDS, DIRS, DIR_WORDS, GRADE_BANDS, GRADE_FILTER_WORDS, ELSEWHERE } from '../../lib/deals-board.mjs';
 import { Chip, Note } from '../ui.jsx';
 import MoveForms from './move-forms.jsx';
 
@@ -56,7 +56,7 @@ function Grade({ card }) {
 function Card({ card, q }) {
   return (
     <li className="card panel" id={`deal-${card.id}`}>
-      <h4><a href={`/deals/${card.id}`}>{card.title}</a></h4>
+      <h4><a href={cardHref(card.id)}>{card.title}</a></h4>
       <p className="small muted">{card.typeLabel ?? NA} · {card.metroLabel ?? NA} · Unpaid balance {dollarsWhole(card.balance)}</p>
       <Grade card={card} />
       <p className="small">{card.run.ranOn ? <>Latest saved run {dateWords(card.run.ranOn)}: {card.run.notWorked ? NOT_WORKED_OUT : card.run.noBid ? 'no bid meets the target' : `highest bids ${dollarsWhole(card.run.bidLow)} to ${dollarsWhole(card.run.bidHigh)}`}{card.run.notWorked ? null : <> <Chip kind={card.run.provisional ? 'new' : 'done'}>{card.run.provisional ? 'Provisional' : 'Final'}</Chip></>}</> : 'No run saved yet'}</p>
@@ -82,6 +82,7 @@ export default function Board({ d }) {
     <>
       {d.notes.length ? <Note tone="info" role="note"><span>{d.notes.join(' ')}</span></Note> : null}
       {d.gradeUnavailable ? <Note tone="info" role="note"><span>Grade unavailable: the grade rules could not be read. Deals can still be moved; a move to Bid counts as having an incomplete grade.</span></Note> : null}
+      {d.boardDefaults ? <Note tone="info" role="note"><span>The stage rules could not be read, so the built-in defaults are in use.</span></Note> : null}
       <Filters d={d} />
       <p className="small muted">{d.shown} of {d.total} deals shown. {GRADE_WORDS} The three parts are always shown together; the overall figure only beside them. A part with data on less than all of its inputs says so.</p>
       {d.anyDeals ? null : <p className="muted">No deals yet. Start one below.</p>}

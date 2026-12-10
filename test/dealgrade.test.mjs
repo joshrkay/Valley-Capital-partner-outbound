@@ -554,3 +554,41 @@ test('the overall\'s confidence shares are built from the parts\' exact shares, 
   const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
   assert.ok(PARTS.every((p) => Object.keys(g.parts[p].exactShares).sort().join() === 'estimate,imprecise,rule,sourced'));
 });
+
+test('a bad board section does not switch the grade off: the grade loads and hashes as before, the board uses the defaults and says so; a bad grade section does not touch the board', async () => {
+  const { mkdtempSync, writeFileSync, copyFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { validateBoard } = await import('../src/dealgrade.mjs');
+  const { checksOf, boardDefaultsInUse, DEFAULT_CHECKS } = await import('../src/dealstages.mjs');
+  const rootWith = (mutate) => {
+    const root = mkdtempSync(join(tmpdir(), 'grade-board-'));
+    for (const f of ['buybox.json', 'scoring.json']) copyFileSync(new URL(`../${f}`, import.meta.url), join(root, f));
+    const rules = clone(G.rules); mutate(rules);
+    writeFileSync(join(root, 'dealgrade.json'), JSON.stringify(rules));
+    return root;
+  };
+  // Each way a board section can be bad: the grade still loads, with the same rule hash, and the board falls back to the defaults.
+  for (const mutate of [(r) => { r.board.checks.underwrittenNeedsRun = 'warn'; }, (r) => { r.board.checks.bidOnProvisionalRun = 'sometimes'; }, (r) => { delete r.board.checks.underwrittenStale; }, (r) => { r.board.checks.invented = 'hard'; }, (r) => { r.board = { checks: 'hard' }; }, (r) => { r.board = {}; }]) {
+    const got = loadGradeInputs(rootWith(mutate));
+    assert.equal(got.rulesHash, G.rulesHash, 'the grade rule hash does not move');
+    assert.doesNotThrow(() => validateDealGrade(got.rules));
+    assert.throws(() => validateBoard(got.rules), /dealgrade\.json: board\./);
+    assert.deepEqual(checksOf(got.rules), DEFAULT_CHECKS);
+    assert.equal(boardDefaultsInUse(got.rules), true);
+  }
+  // Not there at all: nothing wrong, the defaults are the ones in use and nothing is said.
+  const none = loadGradeInputs(rootWith((r) => { delete r.board; }));
+  assert.deepEqual([validateBoard(none.rules), boardDefaultsInUse(none.rules), checksOf(none.rules)], [null, false, DEFAULT_CHECKS]);
+  assert.equal(boardDefaultsInUse(G.rules), false);
+  assert.equal(boardDefaultsInUse(null), true, 'the rules could not be read at all');
+  // A good change in the board section is used, and still does not move the hash.
+  const off = loadGradeInputs(rootWith((r) => { r.board.checks.underwrittenNeedsRun = 'off'; }));
+  assert.equal(checksOf(off.rules).underwrittenNeedsRun, 'off');
+  assert.equal(off.rulesHash, G.rulesHash);
+  // The other direction: a bad grade section still stops the grade (as before), and the board's section is unaffected.
+  assert.throws(() => loadGradeInputs(rootWith((r) => { r.minShare.value = 5; })), /dealgrade\.json is not valid/);
+  const badGrade = clone(G.rules); badGrade.minShare.value = 5;
+  assert.deepEqual(checksOf(badGrade), DEFAULT_CHECKS);
+  assert.equal(boardDefaultsInUse(badGrade), false, 'the board section itself is fine');
+});

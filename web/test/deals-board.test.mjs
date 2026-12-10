@@ -13,7 +13,7 @@ import { restReader } from '../lib/rest.mjs';
 import * as ops from '../lib/deals-ops.mjs';
 import * as actions from '../lib/deals-actions.mjs';
 import * as pages from '../lib/deals-pages.mjs';
-import { readBoardQuery, queryOfBoard, paramsOf, filterCards, sortCards, groupByStage, SORTS } from '../lib/deals-board.mjs';
+import { readBoardQuery, queryOfBoard, paramsOf, filterCards, sortCards, groupByStage, cardHref, SORTS } from '../lib/deals-board.mjs';
 
 const URL_ = 'https://example-project.supabase.test';
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -244,4 +244,74 @@ test('the board pages are server components with no script, no advice words, and
   assert.doesNotMatch(mf, /name="by"/, 'who moved it is never a form field');
   assert.doesNotMatch(mf, /<input[^>]*type="text"|<textarea/, 'no free text');
   assert.match(readFileSync(join(WEB, 'app/deals/board.jsx'), 'utf8'), /<details/, 'the closed stages are one collapsed section');
+});
+
+test('an unknown setting in the address is ignored with a note that repeats neither its name nor its value', () => {
+  const q = readBoardQuery({ id: 'deal-0123456789', name: 'Zephyr Test Hotel', stage: 'bid' }, KNOWN);
+  assert.deepEqual(q.notes, ['Ignored: an unknown setting in the address.']);
+  assert.equal(queryOfBoard(q), '?stage=bid');
+  assert.deepEqual(readBoardQuery({ stage: 'bid' }, KNOWN).notes, []);
+});
+
+test('the markup: the filter form and the sort carry only the code parameters, a card links to exactly /deals/<id>, and a move form has no way to say who moved it', () => {
+  const board = readFileSync(join(WEB, 'app/deals/board.jsx'), 'utf8');
+  const filters = board.slice(board.indexOf('function Filters'), board.indexOf('function Grade'));
+  assert.deepEqual([...new Set([...filters.matchAll(/\bname="([^"]+)"/g)].map((m) => m[1]))].sort(), ['dir', 'grade', 'metro', 'sort', 'stage', 'type']);
+  assert.match(filters, /<form method="get" action="\/deals"/);
+  assert.deepEqual([...board.matchAll(/\bhref=(\{[^}]*\}|"[^"]*")/g)].map((m) => m[1]).sort(), ['"/deals"', '{cardHref(card.id)}']);
+  assert.equal(cardHref('deal-0a1b2c3d4e'), '/deals/deal-0a1b2c3d4e');
+  assert.ok(!cardHref('deal-0a1b2c3d4e').includes('?'));
+  // Every option's value is a code the board knows, never text from a deal.
+  assert.doesNotMatch(filters, /value=\{[^}]*(title|name|street|city|id)\b/);
+  const mf = readFileSync(join(WEB, 'app/deals/move-forms.jsx'), 'utf8');
+  assert.deepEqual([...new Set([...mf.matchAll(/\bname=(?:"([^"]+)"|\{`([^`]+)`\})/g)].map((m) => m[1] ?? m[2].replace('${w.flag}', '*')))].sort(), ['back', 'expectFrom', 'flag:*', 'id', 'q', 'reason', 'seen', 'to']);
+});
+
+test('a deal whose stage history or record is damaged is a "could not be read" row, the deal page says so, and a move writes nothing and says why in plain words', async () => {
+  const w = await world();
+  const key = (id) => `deals/${id}.json`;
+  const damage = { 'a null move': { ...body(w.fake, w.full), stage: 'screened', moves: [null] }, 'moves that are not a list': { ...body(w.fake, w.full), moves: 'none' }, 'an unknown stage': { ...body(w.fake, w.full), stage: 'closed' } };
+  for (const [name, doc] of Object.entries(damage)) {
+    const keep = w.fake.docs.get(key(w.full)).body;
+    w.fake.docs.get(key(w.full)).body = doc;
+    const version = w.fake.docs.get(key(w.full)).version;
+    const b = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+    assert.deepEqual(b.groups.unreadable.map((c) => c.id), [w.full], name);
+    assert.ok(b.groups.open.flatMap((g) => g.cards).every((c) => c.id !== w.full), `${name}: not on a stage`);
+    assert.equal(b.groups.open[0].cards.length, 1, `${name}: the other deal is still there`);
+    const p = await ops.dealPage(w.client, w.full, { now: NOW, rest: w.rest });
+    assert.deepEqual([p.historyUnreadable, p.moves, p.moveOptions, p.stageLabel], ['The stage history of this deal could not be read.', [], [], null], name);
+    assert.ok(p.shown, `${name}: the rest of the deal is shown`);
+    await assert.rejects(ops.moveDealStage(w.client, { id: w.full, to: 'passed', expectFrom: 'found', seen: doc.updatedAt, by: 'Pat Example', now: NOW, rest: w.rest }), /^Error: The stage history of this deal could not be read\. It cannot be moved, and nothing was changed\.$/, name);
+    assert.equal(w.fake.docs.get(key(w.full)).version, version, `${name}: nothing written`);
+    w.fake.docs.get(key(w.full)).body = keep;
+  }
+  // A document stored as a list shows as a row under its own file's id, never "undefined", and its page cannot be opened as a deal.
+  w.fake.docs.get(key(w.thin)).body = [];
+  const b2 = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+  assert.deepEqual(b2.groups.unreadable.map((c) => c.id), [w.thin]);
+  assert.ok(b2.groups.unreadable.every((c) => c.id !== undefined && c.title));
+  await assert.rejects(ops.dealPage(w.client, w.thin, { now: NOW, rest: w.rest }), /could not be read/);
+  // A record whose own id is another deal's is not shown as that deal.
+  w.fake.docs.get(key(w.thin)).body = { ...body(w.fake, w.full), id: w.full };
+  const b3 = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+  assert.deepEqual(b3.groups.unreadable.map((c) => c.id), [w.thin]);
+});
+
+test('a bad board section: the grade still works, the board uses the defaults and says so in one line; unreadable grade rules say the same', async () => {
+  const w = await world();
+  const real = (await import('../../src/dealgrade.mjs')).loadGradeInputs();
+  const bad = () => ({ ...real, rules: { ...real.rules, board: { checks: { ...real.rules.board.checks, underwrittenNeedsRun: 'warn' } } } });
+  const ok = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+  assert.deepEqual([ok.boardDefaults, ok.gradeUnavailable], [false, false]);
+  const b = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest, loadGrade: bad });
+  assert.deepEqual([b.boardDefaults, b.gradeUnavailable], [true, false], 'the board section is bad; the grade is not');
+  assert.equal(b.groups.open[0].cards.find((c) => c.id === w.full).grade.parts.place.status, 'ok');
+  const broken = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest, loadGrade: () => { throw new Error('nope'); } });
+  assert.deepEqual([broken.boardDefaults, broken.gradeUnavailable], [true, true]);
+  // The board component says so in one plain line.
+  assert.match(readFileSync(join(WEB, 'app/deals/board.jsx'), 'utf8'), /The stage rules could not be read, so the built-in defaults are in use\./);
+  // A move with the bad section still works, under the defaults (a run is needed for underwritten: the default is hard).
+  await mv(w, w.full, 'screened', { loadGrade: bad }); await mv(w, w.full, 'researching', { loadGrade: bad });
+  await assert.rejects(mv(w, w.full, 'underwritten', { loadGrade: bad }), /needs a saved run/);
 });

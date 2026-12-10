@@ -15,7 +15,7 @@ import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare, buildComps, compsFor } from './comps.mjs';
 import { freezeGrade, loadGradeInputs } from './dealgrade.mjs';
-import { STAGES, STAGE_LABELS, MAX_MOVES, checkMove, checksOf, stageOf as stageOfDeal } from './dealstages.mjs';
+import { STAGES, STAGE_LABELS, MAX_MOVES, checkMove, checksOf, historyProblem, stageOf as stageOfDeal } from './dealstages.mjs';
 
 export const SCHEMA = 1;
 export const GRADE_UNAVAILABLE_MARKER = 'The grade rules could not be read when this run was saved.';
@@ -44,10 +44,17 @@ export function readRuns(dir, id) {
 // and sets updatedBy, as every change to a deal's inputs, assumptions, runs or text must, so an open page can tell the deal moved on; `null` writes the record
 // exactly as given. Only moveDeal passes null: a stage move changes nothing the calculator or the grade reads, and must not make a saved run look out of
 // date. `prev` is the record as stored before this write (for the strictly-forward stamp). Omitting the stamp is an error.
-export function writeDeal(dir, deal, { stamp, prev = null } = {}) {
+// `file` (a deletion request only) is the name of the file the record was read from: it is written back to that file whatever its body's `id` says. Without
+// it the record goes to the file its own id names, and a record whose id is not a deal's id is refused loudly rather than written somewhere else.
+// Only moveDeal holds this token (it is not exported), so a "no stamp" write cannot be made by any other function, however the null is passed.
+const STAGE_MOVE = Symbol('a stage move');
+export function writeDeal(dir, deal, { stamp, prev = null, file = null, move = null } = {}) {
+  if (stamp === null && move !== STAGE_MOVE) throw new Error('Only a stage move writes a deal without moving updatedAt.');
   if (stamp === undefined) throw new Error('A write of a deal says whether it moves updatedAt: pass a stamp, or null for a stage move.');
+  if (file !== null && !/^[A-Za-z0-9._-]+\.json$/.test(file)) throw new Error('That is not a deal file.');
+  if (file === null && !/^deal-[0-9a-f]{10}$/.test(String(deal?.id ?? ''))) throw new Error('A deal is written to the file its own id names, and this record has no valid id.');
   const out = stamp === null ? deal : { ...deal, updatedAt: nextStamp(prev?.updatedAt, stamp.at), updatedBy: stamp.by };
-  writeJson(dealPath(dir, out.id), out);
+  writeJson(file ? join(dir, 'deals', file) : dealPath(dir, out.id), out);
   return out;
 }
 // The stage a deal is in (found when it has none).
@@ -258,7 +265,7 @@ function fromCounty({ dir, rowId, today: t }) {
     out.sourced['loan.fdicCert'] = { value: String(Number(events[0].key.slice(5))), source: 'public_record', asOf: ymdOr(events[0].date, ymdOr(when, t)) };
     out.holderKind = 'bank';
     out.notCopied.push('The bank is the lender on the record, not confirmed as today\'s holder.');
-  } else out.notCopied.push('No single bank is matched to this notice, so no bank is copied.');
+  } else out.notCopied.push(events.length === 1 ? 'The lender on the record is not matched to an FDIC bank, so no bank is copied.' : 'No single bank is matched to this notice, so no bank is copied.');
   out.notCopied.push('The notice states no rate, maturity or income, so those are blank. No party\'s name is copied.');
   return out;
 }
@@ -359,6 +366,7 @@ export function moveDeal({ dir, id, to, reason = null, expectFrom, seen, flags =
   const who = need(by, 'Who moved the deal');
   const deal = readDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
+  if (historyProblem(deal)) throw new Error(`${historyProblem(deal)} It cannot be moved, and nothing was changed.`);
   const stage = stageOfDeal(deal);
   if (!STAGES.includes(to)) throw new Error('That is not a stage.');
   const moves = Array.isArray(deal.moves) ? deal.moves : [];
@@ -371,6 +379,6 @@ export function moveDeal({ dir, id, to, reason = null, expectFrom, seen, flags =
   const move = { at: now, by: who, from: stage, to, reason: reason || null, run: deal.latest?.n ?? null, flags: r.flags };
   const next = { ...deal, stage: to, moves: [...moves, move] };
   validateDeal(next, { catalogue: ASSUMPTIONS });
-  writeDeal(dir, next, { stamp: null });   // no stamp: a move is the one write that leaves updatedAt alone
+  writeDeal(dir, next, { stamp: null, move: STAGE_MOVE });   // no stamp: a move is the one write that leaves updatedAt alone
   return { id, moved: true, from: stage, to };
 }

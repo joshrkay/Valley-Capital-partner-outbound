@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { makeDir, put, account } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, covers } from '../src/uow.mjs';
@@ -77,7 +78,6 @@ test('with no deals the request is unchanged: no deals count, and an unreadable 
 });
 
 import { formDefaults, parseForm, saveInputs, STALE_WORDS } from '../src/deals.mjs';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
 
 test('a page drawn before a deletion request cannot save and give the name back: the deletion moves updatedAt, and the stale save is refused', () => {
   const { dir, ids } = seed();
@@ -113,11 +113,11 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
     const rel = f.slice(ROOT.length);
     const c = (text.match(/\bwriteDeal\(/g) ?? []).length;
     if (c) calls[rel] = c;
-    const d = (text.match(/writeJson\(dealPath\(/g) ?? []).length;
+    const d = (text.match(/writeJson\([^;\n]*dealPath\(/g) ?? []).length;
     if (d) direct[rel] = d;
     for (const m of text.matchAll(/stamp:\s*null/g)) noStamp.push([rel, m.index]);
     // No other file writes under deals/ by any route this scan can see: a path joined to 'deals', or a write of a deals path.
-    if (!/src\/(deals|forget)\.mjs$/.test(rel)) assert.doesNotMatch(text, /writeJson\([^)]*(dealPath|['"`]deals['"`/])/, `${rel} writes deals`);
+    if (!/src\/(deals|forget)\.mjs$/.test(rel)) assert.doesNotMatch(text, /(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync)\([^)]*(dealPath|\/deals\/|['"`]deals['"`])/, `${rel} writes deals`);
   }
   // The record is written by exactly one direct write, inside writeDeal; the writers call the helper: deals.mjs 5 times (create, start from a row, save
   // inputs, save a run, move) plus its definition, and forget.mjs once.
@@ -131,6 +131,19 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
   const next = deals.indexOf('\nexport ', start + 10);
   assert.ok(start > 0 && noStamp[0][1] > start && (next === -1 || noStamp[0][1] < next), 'in moveDeal');
   assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, {}), /pass a stamp, or null for a stage move/);
+  // A null that reaches the helper any other way (a variable, a spread, a wrong token) is refused by the helper itself: only moveDeal holds the token.
+  const none = null;
+  for (const opts of [{ stamp: none }, { ...{ stamp: none } }, { stamp: none, move: 'a stage move' }, { stamp: none, move: Symbol('a stage move') }]) assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, opts), /Only a stage move writes a deal without moving updatedAt/);
+  // The deals file has exactly two writes, and no other: the helper's own, and the saved run's file. Anything else that writes in it must go through the helper.
+  const writes = [...deals.matchAll(/\b(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync)\(([^;\n]*)/g)].map((m) => m[0]);
+  assert.equal(writes.length, 2, writes.join(' | '));
+  assert.match(writes[0], /^writeJson\(file \? join\(dir, 'deals', file\) : dealPath\(dir, out\.id\), out\)/);
+  assert.match(writes[1], /^writeJson\(file, run\)/);
+  // In the deletion request's loop over the deals, nothing is written but through the helper.
+  const fg = readFileSync(join(ROOT, 'src/forget.mjs'), 'utf8');
+  const loop = fg.slice(fg.indexOf('let dealsChanged = 0;'), fg.indexOf('if (dealsChanged) counts.deals'));
+  assert.ok(loop.includes('writeDeal(') && !/\b(writeJson|writeText|writeFileSync)\(/.test(loop), 'the deletion loop writes only through writeDeal');
+  assert.match(loop, /file: f\b/, 'back to the file it was read from');
   // And each of the writers of an existing deal moves updatedAt.
   const { dir, ids } = seed();
   const id = ids.clean;
@@ -172,4 +185,28 @@ test('a deletion request leaves stage and moves exactly as they were, still blan
   // A move after the deletion with a fresh page works and leaves the stamp the deletion made.
   moveDeal({ dir, id, to: 'researching', reason: 'reopened', expectFrom: 'passed', seen: after.updatedAt, by: BY, now: '2026-12-11T00:00:00.000Z' });
   assert.equal(readDeal(dir, id).updatedAt, after.updatedAt);
+});
+
+test('a deletion request writes back to the file it read, whatever the body\'s id says: the right file is blanked and counted, the other deal is byte for byte unchanged', () => {
+  for (const variant of ['another deal\'s id', 'no id', 'a malformed id', 'a number']) {
+    const { dir, ids } = seed();
+    const pa = join(dir, 'deals', `${ids.byName}.json`);
+    const pb = join(dir, 'deals', `${ids.clean}.json`);
+    const doc = JSON.parse(readFileSync(pa, 'utf8'));
+    if (variant === 'no id') delete doc.id; else doc.id = variant === 'another deal\'s id' ? ids.clean : variant === 'a number' ? 7 : 'deal-XYZ';
+    writeFileSync(pa, JSON.stringify(doc));
+    const otherBytes = readFileSync(pb, 'utf8');
+    const r = forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: CONFIRM, now: NOW });
+    const A = JSON.parse(readFileSync(pa, 'utf8'));
+    assert.equal(A.property.name, null, `${variant}: the name is blanked in the file it was read from`);
+    assert.equal(A.updatedBy, BY, variant);
+    assert.ok(A.updatedAt > doc.updatedAt, `${variant}: updatedAt moves`);
+    assert.equal(r.counts.deals, 2, `${variant}: and it is counted (the name one and the street one)`);
+    assert.equal(readFileSync(pb, 'utf8'), otherBytes, `${variant}: the other deal is byte for byte unchanged`);
+    assert.deepEqual(readdirSync(join(dir, 'deals')).filter((f) => f.endsWith('.json')).sort(), Object.values(ids).map((i) => `${i}.json`).sort(), `${variant}: no file was added`);
+  }
+  // The id-based form of the helper refuses loudly rather than write a record to a file that its id does not name.
+  assert.throws(() => writeDeal(makeDir(), { id: 'deal-XYZ' }, { stamp: { at, by: BY } }), /no valid id/);
+  assert.throws(() => writeDeal(makeDir(), { stamp: 1 }, { stamp: { at, by: BY } }), /no valid id/);
+  assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, { stamp: { at, by: BY }, file: '../escape.json' }), /not a deal file/);
 });

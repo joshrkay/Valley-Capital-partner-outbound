@@ -52,7 +52,6 @@ import { roleWordsOf } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
 import { writeDeal } from './deals.mjs';
-import { ID_RE } from './dealfields.mjs';
 import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
@@ -608,7 +607,7 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     // updatedAt moves, so a page drawn before the deletion (it carries the old one) cannot save and write the name or street back (src/deals.mjs saveInputs).
     // The actor is the principal who made the request, as in the audit line; never the person forgotten.
     // stage and moves are spread through untouched: a deletion request changes only the text that names the person, and stamps updatedAt.
-    if (touched && ID_RE.test(doc.id ?? '')) { writeDeal(dir, { ...doc, property }, { stamp: { at, by: who }, prev: doc }); dealsChanged++; }
+    if (touched) { writeDeal(dir, { ...doc, property }, { stamp: { at, by: who }, prev: doc, file: f }); dealsChanged++; }   // back to the file it was read from, whatever its id says
   }
   if (dealsChanged) counts.deals = dealsChanged;
 
