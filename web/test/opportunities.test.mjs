@@ -41,8 +41,34 @@ test('database access is still checked with the caller’s token', async () => {
 });
 test('the page mounts the principal-only data gate and banner', () => {
   const page=readFileSync(new URL('../app/opportunities/page.jsx',import.meta.url),'utf8');
-  assert.match(page,/opportunitiesData\(await requirePrincipal\(\)\)/);
+  assert.match(page,/opportunitiesData\(await requirePrincipal\(\),/);
   assert.match(page,/<ContextOnlyBanner\s*\/>/);
   assert.match(page,/row\.source\.period/);
   assert.match(page,/row\.unknowns/);
+});
+
+test('selected collateral review reads the exact linked deal only, then its area facts; no grade or loan status is copied', async () => {
+ const fake=fakePostgrest({principals:['pat@example.test']});
+ const client=platformClient({url:'https://example-project.supabase.test',key:'anon-key',accessToken:'user:pat@example.test',fetchImpl:fake.fetchImpl});
+ const key='cmbs:1111111:3', path='sources/edgar/loans.json';
+ const put=(path,body)=>fake.docs.set(path,{path,kind:'json',body,text:null,version:1});
+ put(path,{[key]:{key,cik:'1111111',assetNumber:'3',assetLevel:true,period:'2026-10-31',properties:[{name:'Invented Hotel',metro:{cbsa:'19740'},sector:'hospitality',state:'CO'}]}});
+ const list=await opportunitiesData({denied:false,client});
+ const id=list.d.rows[0].reviewId;
+ put(`deals/${id}.json`,{id,startedFrom:{kind:'cmbs',rowId:key},property:{zip:{value:'80202',source:'public_record',asOf:'2026-10-31'}},income:{noi:{value:1000000,source:'broker',asOf:'2026-10-31'}},grade:99,loan:{paymentStatus:'late_90_plus'}});
+ put('area/state.json',{acs5:{vintage:2024,period:'2020-2024'},cbp:{vintage:2023}});
+ put('area/acs/zcta/802.json',{vintage:2024,geos:{'80202':{B25064_001:[1850,124]}}});
+ fake.calls.length=0;
+ const review=(await opportunitiesData({denied:false,client},id)).d.review;
+ assert.equal(review.linkedDealId,id);
+ assert.equal(review.economics.find(f=>f.field==='income.noi').value,1000000);
+ assert.equal(review.area.facts.zip.find(f=>f.id==='B25064_001').value,1850);
+ assert.doesNotMatch(JSON.stringify(review),/late_90_plus|"grade":99/);
+ const reads=fake.calls.filter(c=>c.path==='documents').map(c=>c.query.or);
+ assert.equal(reads.length,3);
+ assert.ok(reads[1].includes(`deals/${id}.json`)&&!reads[1].includes('area/'));
+ assert.ok(reads[2].includes('area/')&&!reads[2].includes('deals/'));
+ fake.calls.length=0;
+ const denied=await opportunitiesData({denied:true,client},id);
+ assert.equal(denied.kind,'denied');assert.equal(fake.calls.length,0);
 });

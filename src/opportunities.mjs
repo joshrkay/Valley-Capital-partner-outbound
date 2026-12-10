@@ -5,6 +5,7 @@
 import { join } from 'node:path';
 import { readJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
+import { collateralFitGate, loadCollateralRubric, collateralReviewId } from './opportunities-collateral.mjs';
 
 export const CMBS_LOANS_REL = 'sources/edgar/loans.json';
 export const RESEARCH_LEAD = 'research-lead';
@@ -23,6 +24,13 @@ const rowId = (loan) => {
   if (!cik || !asset || !/^[A-Za-z0-9_-]{1,100}$/.test(asset)) return null;
   return loan.key === `cmbs:${loan.cik}:${asset}` ? loan.key : null;
 };
+const positiveSize = (v) => Number.isFinite(v) && v > 0 ? v : null;
+const countyFipsOf = (p, rules) => {
+  const m=rules.metros.metros.find(m=>m.cbsa===p.metro?.cbsa && m.state===p.state);
+  const normalize=(v)=>String(v??'').trim().toLowerCase().replace(/ county$/, '');
+  const matches=Object.entries(m?.counties??{}).filter(([,name])=>normalize(name)===normalize(p.county));
+  return matches.length===1?matches[0][0]:null;
+};
 function evidence(loan) {
   const src = loan._source;
   const match = src?.source === 'edgar' && /^ABS-EE (\d{10}-\d{2}-\d{6})(?: ([A-Za-z0-9][A-Za-z0-9_.-]{0,150}))?$/.exec(String(src?.endpoint ?? ''));
@@ -34,13 +42,14 @@ function evidence(loan) {
   };
 }
 
-export function discoverOpportunities({ loans, rules = loadRules() }) {
+export function discoverOpportunities({ loans, rules = loadRules(), rubric = loadCollateralRubric() }) {
   const targetMetros = new Set(rules.buybox.metros);
   const metros = new Map(rules.metros.metros.filter((m) => targetMetros.has(m.cbsa)).map((m) => [m.cbsa, m.label]));
   const sectors = new Set(rules.buybox.sectors.include);
   if (loans === null || loans === undefined) return { sourcePresent: false, rows: [] };
   if (typeof loans !== 'object' || Array.isArray(loans)) throw new Error('Stored CMBS loans are unreadable.');
   const rows = [];
+  const collateralFit = collateralFitGate(rubric);
   // Map keys are the EDGAR adapter's unique loan identifiers. A duplicate alias or malformed record is not another loan.
   for (const [key, loan] of Object.entries(loans)) {
     const id = rowId(loan);
@@ -51,10 +60,14 @@ export function discoverOpportunities({ loans, rules = loadRules() }) {
     const properties = props.map((p) => ({
       name: label(p.name), metro: p.metro.cbsa, metroLabel: metros.get(p.metro.cbsa),
       sector: label(p.sector), city: label(p.city), state: /^[A-Z]{2}$/.test(p.state ?? '') ? p.state : null,
+      zip: typeof p.zip === 'string' && /^\d{5}$/.test(p.zip) ? p.zip : null,
+      countyFips: countyFipsOf(p, rules),
+      yearBuilt: Number.isInteger(p.yearBuilt)&&p.yearBuilt>=1800&&p.yearBuilt<=2100?p.yearBuilt:null,
+      size: positiveSize(p.sector==='retail'?p.squareFeet:p.units),
     }));
     rows.push({
       id, status: RESEARCH_LEAD, properties, collateralCount: loan.properties.length,
-      source: evidence(loan), unknowns: [...UNKNOWN],
+      source: evidence(loan), unknowns: [...UNKNOWN], collateralFit, reviewId: collateralReviewId({id}),
     });
   }
   rows.sort((a,b) => a.id.localeCompare(b.id));

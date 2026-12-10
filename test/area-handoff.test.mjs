@@ -67,7 +67,7 @@ const THROUGH = /\bcreateRequire\b|\bengine\s*\(\s*[^'"`)\s]|\bimport\s*\(\s*[^'
 export const loaderProblems = (text) => THROUGH.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''));
 
 test('no source file outside the area modules, the unit of work, the command line and the worker names area/, the area lists or the area modules, in any quote form; the web names them only in the deals pages', () => {
-  const ALLOWED = new Set(['src/area.mjs', 'src/sources/area.mjs', 'src/uow.mjs', 'cli.mjs', 'src/platform/worker.mjs']);
+  const ALLOWED = new Set(['src/opportunities-collateral.mjs', 'src/area.mjs', 'src/sources/area.mjs', 'src/uow.mjs', 'cli.mjs', 'src/platform/worker.mjs']);
   const files = [...walk(join(ROOT, 'src')).filter((f) => f.endsWith('.mjs')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'web/lib')).filter((f) => f.endsWith('.mjs')), ...walk(join(ROOT, 'web/app')).filter((f) => /\.(m?js|jsx)$/.test(f))];
   const hits = [];
   for (const f of files) { const rel = relative(ROOT, f); if (namesArea(readFileSync(f, 'utf8'))) hits.push(rel); }
