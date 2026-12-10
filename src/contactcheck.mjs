@@ -21,7 +21,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // normalised without the look-alike fold (normaliseStored): the same text a person typed, without hidden characters.
 const LOOKALIKE = { а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', х: 'x', у: 'y', і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ο: 'o', ѡ: 'w', ϲ: 'c', ɡ: 'g', ӏ: 'l', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ɪ: 'i', ᴏ: 'o', ᴜ: 'u', ѵ: 'v', ј: 'j', А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X' };
 const LOOKALIKE_RE = new RegExp(`[${Object.keys(LOOKALIKE).join('')}]`, 'g');
-export const normaliseStored = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
+// Control characters (ESC, backspace, NUL, DEL, the C1 range) become a space; format characters (zero-width, soft hyphen) are removed.
+export const normaliseStored = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
 export const normalise = (text) => normaliseStored(text).replace(LOOKALIKE_RE, (ch) => LOOKALIKE[ch]);
 const foldMarks = (s) => String(s).normalize('NFKD').replace(/([A-Za-z])\p{M}+/gu, '$1').normalize('NFC');
 
@@ -74,6 +75,49 @@ export function contactDetail(text) {
   if (hasAddress(s)) return 'address';
   return null;
 }
+// ---- Contact details in an ITEM's text: two tiers -------------------------------------------------------------------------------------------
+// contactDetail (above) stays strict: it is used for the name fields and for the people directory. For the text of an item there are two tiers.
+//   Refused, flag or no flag: an email address in real syntax (after NFKC and after %40, &#64;, &#x40; and &commat; are read as @; the domain
+//   starts with a letter, so "note@85" is not one), and a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash is a
+//   separator): 10 to 15 digits in a run that is one long group, or starts with a plus, or has a bracketed area code, or is at most five groups
+//   ending in a group of four digits or more; or the seven-digit 3-4 form. "Branches 101 102 103 104 105 are closing" is not a phone number.
+//   Needs the flag, never refused: anything spelled out to get round that ("at ... dot ..."; digits as words), a street address or a PO box.
+//   That is a reminder, not a wall: what is spelled out is stored under the flag, with who and when.
+const digitValue = (c) => { const cp = c.codePointAt(0); let z = cp; while (/\p{Nd}/u.test(String.fromCodePoint(z - 1))) z--; return (cp - z) % 10; };
+const asciiDigits = (s) => s.replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : String(digitValue(c)))).replace(/\p{Pd}/gu, '-');
+const AT_CODES = /%40|&#0*64;|&#x0*40;|&commat;/gi;
+const REAL_EMAIL = /[^\s@<>()[\]]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*/;
+function realPhone(s) {
+  const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
+  if (SHORT_PHONE.test(t)) return true;
+  for (const m of t.matchAll(PHONE_RUN)) {
+    const run = m[0];
+    const groups = run.split(/\D+/).filter(Boolean);
+    const digits = groups.join('').length;
+    if (digits < 10 || digits > 15) continue;
+    if (groups.length > 1 && groups.every((g) => YEAR.test(g))) continue;
+    if (groups.length === 1 || run.startsWith('+') || /\(\d{2,4}\)/.test(run) || (groups.length <= 5 && groups.at(-1).length >= 4)) return true;
+  }
+  return false;
+}
+function streetAddress(s) {
+  for (const m of s.matchAll(STREET)) if (/^[A-Z]/.test(m[2]) && m[1].trim().split(/\s+/).every((w) => /^[A-Z0-9]/.test(w))) return true;   // capitalised words and suffix, for every street word
+  return false;
+}
+export function itemDetails(text) {
+  const s = asciiDigits(normalise(text).replace(AT_CODES, '@'));
+  if (REAL_EMAIL.test(s)) return { refuse: 'email' };
+  if (realPhone(s)) return { refuse: 'phone' };
+  if (EMAIL_SPACED.test(s) || EMAIL_SPELLED.test(s) || EMAIL_AT_DOMAIN.test(s) || DOT_DOMAIN.test(s)) return { flag: 'spelled out' };
+  if (DIGIT_WORDS.test(s)) return { flag: 'digits as words' };
+  if (PO_BOX.test(s) || streetAddress(s)) return { flag: 'street address' };
+  return {};
+}
+const FLAG_REASON = {
+  'spelled out': 'It spells out what looks like an email address ("at ... dot ..."). An address belongs on the account (outbound account), not in an item. If it is not a way to reach a person, add --not-personal; it is then stored with your name and the day.',
+  'digits as words': 'It writes numbers as words in a row, which can be a phone number. A phone number belongs on the account (outbound account). If it is not a way to reach a person, add --not-personal; it is then stored with your name and the day.',
+  'street address': 'It looks like a street address. A property\'s address is fine; where a person lives or works is not. If it is a property, add --not-personal; it is then stored with your name and the day. If it is a person\'s, leave it out.',
+};
 const DETAIL_REASON = {
   email: 'It contains an email address. An address belongs on the account (outbound account), not in an item.',
   phone: 'It contains a phone number, or a long run of digits. A phone number belongs on the account (outbound account); a loan, ticket or reference number does not belong in an item either: leave the number out.',
@@ -81,19 +125,19 @@ const DETAIL_REASON = {
 };
 
 // ---- A person's life: the words -----------------------------------------------------------------------------------------------------
-// Three outcomes, from three lists in contacts.json (knowledge):
-//   refuse          words and phrases about a person's life that no business use needs. Refused; no override.
-//   confirm         wording that is risky whatever surrounds it (surgery, mental health, treatment for, diagnosis, on leave for, had a baby, ...).
-//                   Not stored unless a principal says it is not about a person (notPersonal), which is recorded on the item.
-//   confirmWithCue  words that are usually business (hospital, church, funeral, rehab, child, son, daughter, mother, sick, ...). The same, but
-//                   only when the sentence has a personal cue: he, she, him, his, her, hers, they, them, their (personalCues), a title word
-//                   or "contact" (also personalCues), or when it opens with a bare verb with no subject (cueVerbs).
+// Two lists in contacts.json (knowledge), both stored only with the principal's flag (notPersonal), which is recorded on the item. There is no
+// list that refuses: what is refused is a contact detail (above).
+//   confirm         wording about a person's life wherever it is (surgery, mental health, treatment for, diagnosis, on leave for, had a baby, ...).
+//   confirmWithCue  words that are usually business (hospital, church, funeral, rehab, child, son, daughter, mother, sick, ...), flagged only when
+//                   the sentence, or the one before it, has a personal cue: he, she, him, his, her, hers, they, them, their (personalCues), a title
+//                   word or "contact" (also personalCues), or when it opens with a bare verb with no subject (cueVerbs).
 // ordinaryPhrases ("surgery center", "credit union", "funeral home", "child care", "family office") are taken out of the text before any of the
-// lists is looked at. A plural, "s" or "'s" after a word counts as it; a term ending in * matches any ending ("bereav*").
+// lists is looked at. A plural, "s" or "'s" after a word counts as it; a term ending in * matches any ending ("bereav*"); # in a term is any
+// number ("turns #").
 const termRe = (t) => {
   const raw = normalise(t);
   const star = raw.endsWith('*');
-  const body = escapeRe(star ? raw.slice(0, -1) : raw).replace(/ /g, '\\s+');
+  const body = escapeRe(star ? raw.slice(0, -1) : raw).replace(/ /g, '\\s+').replace(/#/g, '\\d+');   // # is any number ("turns 40")
   return new RegExp(`(?<![\\p{L}\\p{N}])${body}${star ? '[\\p{L}\\p{N}]*' : "(?:['’]?s|es)?"}(?![\\p{L}\\p{N}])`, 'iu');
 };
 const splitRe = (t) => {   // one space inside a long word ("husb and")
@@ -114,11 +158,10 @@ function hasCue(sentence, k) {
 }
 const termList = (v) => (Array.isArray(v) ? v : []).filter((t) => str(t));
 const tiers = (o) => Object.entries(o && typeof o === 'object' ? o : {}).map(([cat, terms]) => [cat, termList(terms)]);
-export function personalCheck(text, rules) {
+// The words only (no contact details): what personalCheck and itemTextCheck both end with.
+function personalWords(text, rules) {
   const s = normalise(text);
   const c = rules?.contacts && typeof rules.contacts === 'object' && !Array.isArray(rules.contacts) ? rules.contacts : rules;
-  const d = contactDetail(s);
-  if (d) return { ok: false, tier: 'refuse', category: d, reason: DETAIL_REASON[d] };
   const k = c?.knowledge ?? {};
   const hit = (tier, cat, m) => ({ ok: false, tier, needsConfirmation: true, category: cat, match: m[0],
     reason: `It contains "${m[0]}", which can be about a person (${cat}) and is not stored yet. If it is about a person, reword it: say what the bank does or decides, not who someone is. If it is about the bank's business, say so by adding --not-personal.` });
@@ -135,6 +178,20 @@ export function personalCheck(text, rules) {
     }
   }
   return { ok: true };
+}
+
+// The strict check (contact details by the strict patterns, then the words): the name fields' and the people directory's.
+export function personalCheck(text, rules) {
+  const d = contactDetail(normalise(text));
+  if (d) return { ok: false, tier: 'refuse', category: d, reason: DETAIL_REASON[d] };
+  return personalWords(text, rules);
+}
+// The check on the text of an item (and its quote): contact details in two tiers (above), then the words.
+export function itemTextCheck(text, rules) {
+  const d = itemDetails(text);
+  if (d.refuse) return { ok: false, tier: 'refuse', category: d.refuse, reason: DETAIL_REASON[d.refuse] };
+  if (d.flag) return { ok: false, tier: 'confirm', needsConfirmation: true, category: d.flag, reason: FLAG_REASON[d.flag] };
+  return personalWords(text, rules);
 }
 
 // ---- A person's name, or their words -----------------------------------------------------------------------------------------------
