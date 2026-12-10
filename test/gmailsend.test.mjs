@@ -761,6 +761,8 @@ test('src/sendgate.mjs imports nothing that can send or reach the network: no gm
   const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
   assert.deepEqual([...code.matchAll(/\bimport\b[^;\n]*/g)].map((m) => m[0]), [], 'it has no import statement at all');
   assert.doesNotMatch(code, /\brequire\s*\(|\bimport\s*\(|getBuiltinModule/, 'and no dynamic way in');
+  assert.doesNotMatch(code, /\bfrom\s*['"]/, 'and no re-export or other `from` clause');
+  assert.doesNotMatch(code, /\bexport\s*(?:\*|\{[^}]*\}\s*from)/, 'and no export-from');
   assert.doesNotMatch(code, /gmailsend|sources\/|mailbox|oauth|token|googleapis|\bfetch\b|node:https?|node:net/i);
   // The send module takes its two functions from it (one copy of the logic).
   const sender = readFileSync(join(REPO, 'src', 'gmailsend.mjs'), 'utf8');
@@ -793,6 +795,16 @@ test('the engine agrees with the decision: killSwitch "yes" refuses with KILL_SW
   assert.equal(yes.code, 'KILL_SWITCH');
   const offAndKilled = await press(dir, { rules: { ...ON, config: { ...ON.config, sending: { ...ON.config.sending, enabled: false }, killSwitch: true } }, env: { OUTBOUND_KILL: '1' }, fetchImpl: f });
   assert.equal(offAndKilled.code, 'SENDING_OFF');
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
+});
+
+test('a KILL file in the data folder refuses with KILL_SWITCH through the real sendDraft, with sending on, and Google is never called', async () => {
+  const dir = await world();
+  const f = fakeFetch(dir);
+  put(dir, 'KILL', 'stop');
+  const r = await press(dir, { fetchImpl: f });
+  assert.equal(r.code, 'KILL_SWITCH');
   assert.equal(f.calls.length, 0);
   assert.equal(draftOf(dir).status, 'approved');
 });

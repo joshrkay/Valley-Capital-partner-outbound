@@ -2,7 +2,7 @@
 // example addresses only. No network: the engine's send and settle are stubs here (test/gmailsend.test.mjs tests the real ones).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeDir, put, SENDER } from '../../test/kit.mjs';
@@ -375,4 +375,54 @@ test('with sending off and the kill switch on, the decision code is SENDING_OFF 
     assert.equal(sendingLine(o.kill, o.sendingOn).text, 'Sending is switched off.');
     assert.match(sendingLine(o.kill, o.sendingOn).detail, /kill switch is also on/);
   });
+});
+
+// ---- round 6: the scan covers every web source file, and no engine module a web page loads can reach the send module -------------------------------------
+const walkSource = (d, out = []) => {
+  for (const n of readdirSync(d)) {
+    if (['node_modules', '.next', 'test'].includes(n)) continue;
+    const p = join(d, n);
+    statSync(p).isDirectory() ? walkSource(p, out) : /\.(mjs|cjs|js|jsx|ts|tsx|json)$/.test(n) && out.push(p);
+  }
+  return out;
+};
+const ALLOWED_SEND_FILES = ['app/mail/google/callback/route.js', 'lib/send-ops.mjs'];
+const rel = (f) => relative(WEB, f).split('\\').join('/');
+
+test('every web source file (outside node_modules, .next and test, top-level files included) is scanned: only the Gmail callback route and web/lib/send-ops.mjs name gmailsend', () => {
+  const files = walkSource(WEB);
+  const names = files.map(rel);
+  assert.ok(names.includes('proxy.js') || names.some((n) => /^proxy\./.test(n)), 'the scan reaches the top-level proxy file');
+  assert.ok(names.some((n) => /^next\.config\./.test(n)), 'and the Next config');
+  assert.ok(names.includes('lib/send-ops.mjs') && !names.some((n) => n.startsWith('test/') || n.includes('node_modules')));
+  assert.deepEqual(files.filter((f) => /gmailsend/.test(src(f))).map(rel).sort(), ALLOWED_SEND_FILES);
+});
+
+test('closure: starting from every src/ module a web file loads (engine(\'src/...\') or a relative import of ../src/), following static imports inside src/, src/gmailsend.mjs is reached only from the two allowed web files', () => {
+  const SRC = join(REPO, 'src');
+  const importsOf = (file) => [...src(file).matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.{1,2}\/[^'"]+)['"]/g)].map((m) => resolve(dirname(file), m[1]));
+  const reach = (start) => {
+    const seen = new Set(); const stack = [start];
+    while (stack.length) {
+      const f = stack.pop();
+      if (seen.has(f) || !/\.(mjs|js)$/.test(f) || !existsSync(f)) continue;
+      seen.add(f);
+      stack.push(...importsOf(f));
+    }
+    return seen;
+  };
+  const entries = (file) => {
+    const text = src(file); const out = new Set();
+    for (const m of text.matchAll(/engine\(\s*['"`](src\/[^'"`]+)['"`]/g)) out.add(join(REPO, m[1]));
+    for (const m of text.matchAll(/['"`]((?:\.\.\/)+src\/[^'"`]+)['"`]/g)) out.add(resolve(dirname(file), m[1]));
+    return [...out];
+  };
+  const sender = join(SRC, 'gmailsend.mjs');
+  const files = walkSource(WEB).filter((f) => !ALLOWED_SEND_FILES.includes(rel(f)));
+  let starts = 0; const hits = [];
+  for (const f of files) for (const e of entries(f)) { starts++; if (reach(e).has(sender)) hits.push(`${rel(f)} -> ${relative(REPO, e)}`); }
+  assert.ok(starts > 20, `the walk started from the engine modules the web app loads (${starts})`);
+  assert.deepEqual(hits, []);
+  // The walk itself finds the sender where it is loaded on purpose: from the allowed files, and through a module that imports it.
+  assert.ok(ALLOWED_SEND_FILES.every((a) => entries(join(WEB, a)).some((e) => reach(e).has(sender))), 'the allowed files do reach the sender');
 });
