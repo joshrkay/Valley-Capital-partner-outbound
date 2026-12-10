@@ -279,13 +279,13 @@ test('the sparse deal says nothing could be graded, never that it rests on confi
   assert.deepEqual(p.grade.provisionalBecause, ['minShare']);
   const s = gradeStanding(p.grade);
   assert.equal(s.kind, 'none');
-  assert.equal(s.text, 'Nothing could be graded yet: no part has enough inputs. The minimum share of inputs a part needs is itself a placeholder value until a principal confirms it.');
+  assert.equal(s.text, 'Nothing could be graded yet. The minimum share of inputs a part needs is itself a placeholder value until a principal confirms it.');
   assert.equal(s.showReasons, true, 'the reasons are shown, so the Provisional chip and the text agree');
   assert.doesNotMatch(s.text, /confirmed values|too little data|no rule value to confirm/);
   // Confirming minShare does not turn "nothing graded" into "rests on confirmed values".
   assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).kind, 'none');
   assert.deepEqual(gradeStanding({ graded: true, provisional: false, provisionalBecause: [] }), { kind: 'confirmed', showReasons: false, text: 'This grade rests only on confirmed values.' });
-  assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).text, 'Nothing could be graded yet: no part has enough inputs.', 'no placeholder sentence once the minimum share is confirmed');
+  assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).text, 'Nothing could be graded yet.', 'no placeholder sentence once the minimum share is confirmed');
   assert.equal(gradeStanding({ graded: true, provisional: true, provisionalBecause: ['bands', 'minShare'] }).text, 'Why this grade is provisional (2)');
   assert.equal(gradeStanding({ unavailable: true }).text, GRADE_UNAVAILABLE);
   // The page file shows the confirmed sentence only through gradeStanding, and the neutral words when nothing was graded.
@@ -334,8 +334,8 @@ test('a sparse deal held by a trust, with a certificate typed, does not say ever
   assert.deepEqual(p.grade.provisionalBecause, ['minShare']);
   const st = gradeStanding(p.grade);
   assert.equal(st.kind, 'none');
-  assert.match(st.text, /^Nothing could be graded yet: no part has enough inputs\./);
-  assert.doesNotMatch(st.text, /every part|too little data/);
+  assert.match(st.text, /^Nothing could be graded yet\./);
+  assert.doesNotMatch(st.text, /every part|too little data|no part has enough inputs/, 'each part\'s own row says why, including a holder that is not applicable');
   assert.equal(st.showReasons, true);
   assert.equal(st.title, 'Why this is provisional (1)');
   assert.match(p.grade.parts.holder.note, /certificate on the deal is not used/);
@@ -361,4 +361,18 @@ test('each deal shows its own bank whatever order the rows come back in, and a f
       assert.equal(p.grade.parts.holder.points, points, `${name}: page`);
     }
   }
+});
+
+test('the list runs the calculator once per deal, however many places use its result', async () => {
+  const { fake, client, rest } = await world();
+  fake.candidates.set('fdic:11111', bank('11111'));
+  await makeDeal(client, fake, { 'v:loan.fdicCert': '11111' });
+  await makeDeal(client, fake, { 'v:loan.fdicCert': '11111' });
+  let calls = 0;
+  const { underwrite, loadUnderwriting } = await import('../../src/underwrite.mjs');
+  const l = await ops.dealsList(client, { now: NOW, rest, calculate: (args) => { calls += 1; return underwrite(args); } });
+  assert.equal(l.rows.length, 3);
+  assert.equal(calls, 3, 'one calculation per deal');
+  assert.ok(l.rows.every((r) => r.summary.baseValue > 0 && r.grade.parts.position.status === 'ok'));
+  void loadUnderwriting;
 });

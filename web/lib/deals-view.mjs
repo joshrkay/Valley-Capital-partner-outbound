@@ -131,7 +131,7 @@ export function gradeStanding(grade) {
   const showReasons = !!grade.provisional;
   if (!grade.graded) {
     const mark = (grade.provisionalBecause ?? []).includes('minShare') ? ' The minimum share of inputs a part needs is itself a placeholder value until a principal confirms it.' : '';
-    return { kind: 'none', showReasons, title: `Why this is provisional (${(grade.provisionalBecause ?? []).length})`, text: `Nothing could be graded yet: no part has enough inputs.${mark}` };
+    return { kind: 'none', showReasons, title: `Why this is provisional (${(grade.provisionalBecause ?? []).length})`, text: `Nothing could be graded yet.${mark}` };
   }
   if (grade.provisional) return { kind: 'provisional', showReasons, title: `Why this grade is provisional (${grade.provisionalBecause.length})`, text: `Why this grade is provisional (${grade.provisionalBecause.length})` };
   return { kind: 'confirmed', showReasons, text: 'This grade rests only on confirmed values.' };

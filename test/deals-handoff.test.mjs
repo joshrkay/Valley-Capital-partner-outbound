@@ -15,6 +15,10 @@
 //   - the deal modules and the deals pages import only an allow-list (static imports, dynamic imports written with a plain string, and the web's
 //     engine('src/...') loader), use no createRequire, node:module, eval or new Function, and the modules they import, followed in turn, reach no module
 //     that calls a model or sends (see the closure test);
+//   - the scan strips comments with a reader that knows strings and regular expressions, so a string such as '/*' cannot hide a later import;
+//   - in the deal-side modules and pages only the node: built-ins they use today are allowed (fs, path, crypto, url), and fetch(, new Worker, XMLHttpRequest,
+//     WebSocket, sendBeacon and new URL( are flagged (none is used there today), as is any other node: module (child_process, worker_threads, http, https,
+//     net, tls, dgram ...).
 //   KNOWN LIMIT of every source scan here: a loader alias with a computed path (`const E = engine; E(['src', 'x.mjs'].join('/'))`) is not caught by
 //   reading source. The load lists (a unit of work reads only what its list names) and the end-to-end test below are what protect the data then.
 //   - end to end: the briefer, the drafter and call prep, in a unit of work with exactly their load lists, cannot read a deal, and what they
@@ -243,18 +247,39 @@ const IMPORT_OK = new Set([
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
 ]);
 const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
+const NODE_OK = new Set(['node:fs', 'node:path', 'node:crypto', 'node:url']);   // the built-ins the deal-side files use today
+const FORBIDDEN_CALLS = /\bfetch\s*\(|\bnew\s+Worker\b|\bXMLHttpRequest\b|\bWebSocket\b|\bsendBeacon\b|\bnew\s+URL\s*\(/;
+
+// Source text without its comments, read the way JavaScript reads it: a quote opens a string (to the same quote, or the end of the line), a backtick a
+// template, and a slash where a value is expected a regular expression, so '/*' in a string or in a pattern does not open a comment.
+export function stripComments(text) {
+  let out = '', i = 0, prev = '';
+  const n = text.length;
+  const REGEX_AFTER = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
+  while (i < n) {
+    const c = text[i], d = text[i + 1];
+    if (c === '/' && d === '/') { while (i < n && text[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; out += ' '; continue; }
+    if (c === '"' || c === "'") { let j = i + 1; while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1; out += text.slice(i, j + 1); i = j + 1; prev = c; continue; }
+    if (c === '`') { let j = i + 1; while (j < n && text[j] !== '`') j += text[j] === '\\' ? 2 : 1; out += text.slice(i, j + 1); i = j + 1; prev = c; continue; }
+    if (c === '/' && REGEX_AFTER.has(prev)) { let j = i + 1, cls = false; while (j < n && text[j] !== '\n' && (cls || text[j] !== '/')) { if (text[j] === '\\') j++; else if (text[j] === '[') cls = true; else if (text[j] === ']') cls = false; j++; } out += text.slice(i, j + 1); i = j + 1; prev = '/'; continue; }
+    out += c; if (!/\s/.test(c)) prev = c; i++;
+  }
+  return out;
+}
 const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,
 // a `src/...mjs` path named anywhere that is not.
 export function importProblems(rel, text) {
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const code = stripComments(text);
   const out = [];
   const resolveRel = (spec) => { const parts = [...rel.split('/').slice(0, -1)]; for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); } return parts.join('/'); };
   const checkSpec = (spec, how) => {
     if (spec === 'node:module' || spec === 'module') { out.push(`${rel} imports node:module`); return; }
-    if (spec.startsWith('node:') || EXTERNAL_OK.has(spec)) return;
+    if (spec.startsWith('node:')) { if (!NODE_OK.has(spec)) out.push(`${rel} ${how} ${spec}, which no deal-side file uses today`); return; }
+    if (EXTERNAL_OK.has(spec)) return;
     if (!spec.startsWith('.')) { out.push(`${rel} ${how} the package ${spec}`); return; }
     const target = resolveRel(spec);
     if (!IMPORT_OK.has(target)) out.push(`${rel} ${how} ${target}`);
@@ -265,6 +290,7 @@ export function importProblems(rel, text) {
   for (const m of code.matchAll(/\brequire\s*\(/g)) out.push(`${rel} uses require`);
   for (const m of code.matchAll(/\bcreateRequire\b/g)) out.push(`${rel} uses createRequire`);
   for (const m of code.matchAll(/\beval\s*\(/g)) out.push(`${rel} uses eval`);
+  for (const m of code.matchAll(new RegExp(FORBIDDEN_CALLS.source, 'g'))) out.push(`${rel} uses ${m[0].trim()}`);
   for (const m of code.matchAll(/\bnew\s+Function\s*\(/g)) out.push(`${rel} uses new Function`);
   for (const m of code.matchAll(/\bengine\s*\(\s*([^)]*)\)/g)) { const a = m[1].trim(); if (!/^(['"])src\/[A-Za-z0-9_./-]+\1$/.test(a)) out.push(`${rel} calls engine() with ${a.slice(0, 30)}, not a plain src path`); }
   for (const m of code.matchAll(/['"`](src\/[A-Za-z0-9_./-]+\.mjs)['"`]/g)) if (!ENGINE_OK.has(m[1]) && !IMPORT_OK.has(m[1])) out.push(`${rel} names ${m[1]}`);
@@ -305,6 +331,23 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
     ['src/underwrite.mjs', "const f = eval('1 + 1');"],
     ['web/lib/deals-view.mjs', "const f = new Function('a', 'return a');"],
     ['web/app/deals/page.jsx', "const g = new   Function('return 1')();"],
+    ['src/deals.mjs', "const a = '/*';\nimport { send } from './gmailsend.mjs';\nconst b = '*/';"],                  // a string that holds /* cannot hide an import
+    ['src/deals.mjs', "const re = /\\/\\*/;\nimport { send } from './gmailsend.mjs';\nconst x = 1; // */"],
+    ['web/lib/deals-ops.mjs', "const a = `/*`;\nconst m = await import('../../src/model.mjs');\nconst b = `*/`;"],
+    ['src/deals.mjs', "import { exec } from 'node:child_process';"],
+    ['src/deals.mjs', "import { Worker } from 'node:worker_threads';"],
+    ['src/dealgrade.mjs', "import http from 'node:http';"],
+    ['src/dealgrade.mjs', "import https from 'node:https';"],
+    ['src/comps.mjs', "import net from 'node:net';"],
+    ['src/comps.mjs', "import tls from 'node:tls';"],
+    ['src/underwrite.mjs', "import dgram from 'node:dgram';"],
+    ['src/underwrite.mjs', "import os from 'node:os';"],
+    ['web/lib/deals-ops.mjs', "const r = await fetch('https://example.test/x');"],
+    ['web/lib/deals-view.mjs', "const w = new Worker('./x.js');"],
+    ['web/app/deals/page.jsx', "const x = new XMLHttpRequest();"],
+    ['web/app/deals/page.jsx', "const s = new WebSocket('wss://example.test');"],
+    ['web/app/deals/[id]/grade.jsx', "navigator.sendBeacon('/x', 'y');"],
+    ['src/dealfields.mjs', "const u = new URL('https://example.test');"],
   ];
   for (const [rel, text] of BAD) assert.notDeepEqual(importProblems(rel, text), [], `${rel}: ${text}`);
   // And ordinary imports are not flagged.
@@ -314,7 +357,7 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
 test('no file under src/ uses a dynamic import or require with an argument that is not a plain string, and it stays that way', () => {
   const found = [];
   for (const f of walk(join(ROOT, 'src')).filter((x) => x.endsWith('.mjs'))) {
-    const code = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const code = stripComments(readFileSync(f, 'utf8'));
     for (const m of code.matchAll(/\bimport\s*\(\s*([^)]*)\)/g)) found.push({ file: relative(ROOT, f), literal: /^(['"])[^'"]*\1\s*$/.test(m[1].trim()) });
     for (const m of code.matchAll(/\brequire\s*\(/g)) found.push({ file: relative(ROOT, f), literal: false });
   }
@@ -337,7 +380,7 @@ export function closureOf(seeds, read = (f) => (existsSync(join(ROOT, f)) ? read
     seen.set(f, from);
     const text = read(f);
     if (text === null) continue;
-    const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const code = stripComments(text);
     const specs = [...code.matchAll(/(?:^|[;\s])(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|(?:^|[;\s])import\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/gm)].map((m) => m[1] ?? m[2] ?? m[3]);
     for (const spec of specs.filter((x) => x.startsWith('.'))) {
       const parts = f.split('/').slice(0, -1); for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); }

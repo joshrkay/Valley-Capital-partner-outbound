@@ -43,7 +43,7 @@ export const GRADE_UNAVAILABLE = { unavailable: true, text: 'Grade unavailable: 
 const gradeInputs = (grade, loadGrade) => { try { return (loadGrade ?? grade.loadGradeInputs)(); } catch { return null; } };
 
 // ---- The list -----------------------------------------------------------------------------------------------------------------------
-export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null } = {}) {
+export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
   const snap = await client.load(uow.LOADS.dealShow);   // the deals and the stored CMBS loans the comparables are built from
   const rules = uw.loadUnderwriting();
@@ -64,7 +64,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   return {
     today: todayOf(now),
     // The calculator runs once per deal and its result is shared by the summary and the grade.
-    rows: rows.map((d) => { try { const result = uw.underwrite({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: fields.titleOf(d), summary: null, grade: null }; } }),
+    rows: rows.map((d) => { try { const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: fields.titleOf(d), summary: null, grade: null }; } }),
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label })),
   };
