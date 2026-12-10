@@ -42,6 +42,8 @@ export function lintDraft(input) {
   const factsHay = normText(digits(`${facts.map((f) => `${f.claim} ${f.quote} ${f.publisher}`).join(' ')} ${sender?.phone ?? ''}`));   // the sender's own callback number is allowed
 
   if (malformed) err('MALFORMED_MARKER', 'A {{...}} marker is malformed. Use {{claim:id}} or {{page:/path/}}.');
+  // The only opt-out wording in an email is the fixed sentence the code adds; what the model writes may not talk about it.
+  if (channel === 'email' && /unsubscribe|opt[\s-]?out|stop receiving/i.test(`${subject}\n${free}`)) err('OPTOUT_IN_BODY', 'Do not mention unsubscribing or opting out: the email carries one fixed opt-out sentence, added for you.');
   if (/<[a-z][^>]*>/i.test(looseText)) err('HTML', 'Plain text only: no HTML.');
   if (/\p{Extended_Pictographic}/u.test(looseText)) err('EMOJI', 'No emoji.');
   if (/!/.test(looseText)) err('EXCLAMATION', 'No exclamation marks.');

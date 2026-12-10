@@ -104,7 +104,7 @@ function fakeFetch(dir, answer = () => ({ status: 200, body: { id: 'msg-1', thre
   f.calls = calls;
   return f;
 }
-const press = (dir, over = {}) => sendDraft({ client: platform(dir), id: 'acme-bank', step: 2, principal: PAT, rules: ON, getAccessToken: goodToken, fetchImpl: fakeFetch(dir), now: NOW, env: {}, ...over });
+const press = (dir, over = {}) => sendDraft({ client: platform(dir), id: 'acme-bank', step: 2, principal: PAT, rules: ON, getAccessToken: goodToken, fetchImpl: fakeFetch(dir), now: NOW, clock: () => new Date(NOW), env: {}, ...over });
 const decode = (raw) => {
   const msg = Buffer.from(raw, 'base64url').toString('utf8');
   const [head, ...rest] = msg.split('\r\n\r\n');
@@ -531,7 +531,7 @@ test('FIX 4: an email draft records who it was written for; approval refuses if 
   assert.deepEqual([m.ok, m.errors.some((x) => x.code === 'DRAFTED_FOR_MISSING')], [false, true]);
   // a draft approved before this change is refused by the send check too
   const dir2 = await world(); const r2 = draftOf(dir2); const { draftedFor: gone, ...o2 } = r2; writeJson(join(dir2, DRAFT), o2);
-  assert.equal((await press(dir2)).code, 'CONTACT_CHANGED');
+  assert.equal((await press(dir2)).code, 'DRAFTED_FOR_MISSING');
   // and a deletion request leaves no copy of the new field
   const dir3 = await world({ approve: false });
   assert.ok(readFileSync(join(dir3, DRAFT), 'utf8').includes('jordan@acmebank.test'));
@@ -593,4 +593,93 @@ test('item 9: neither the worker nor the command line imports the send module, d
   for (const entry of ['cli.mjs', join('src', 'platform', 'worker.mjs')]) { assert.ok(existsSync(join(REPO, entry)), entry); walk(join(REPO, entry)); }
   assert.ok(seen.size > 10, 'the walk reached the engine');
   assert.deepEqual(hits, []);
+});
+
+// ---- round 3: the deadline is stamped when the claim is built, not when the button was pressed ---------------------------------------------
+import { MAX_SEND_TIMEOUT_MS, MIN_POST_WINDOW_MS } from '../src/gmailsend.mjs';
+import { lintDraft } from '../src/lint.mjs';
+
+test('ROUND 3 (1): a slow token cannot make the in-progress window end before the POST does', async () => {
+  const dir = await world(); const h = held();
+  let t = NOW.getTime(); const clock = () => new Date(t);
+  const slowToken = async () => { t += 45000; return goodToken(); };            // the token arrives 45 s after the press
+  const f = fakeFetch(dir, async () => { await h.gate; return { status: 200, body: { id: 'm', threadId: 't' } }; });
+  const first = press(dir, { fetchImpl: f, getAccessToken: slowToken, clock });
+  await wait();
+  const rec = draftOf(dir);
+  assert.equal(Date.parse(rec.send.deadline), NOW.getTime() + 45000 + SEND_TIMEOUT_MS, 'the deadline is stamped after the token is in hand');
+  const at61 = new Date(NOW.getTime() + 61000);
+  const r = await resolveBy(dir, 'not_sent', at61);
+  assert.deepEqual([r.ok, r.code], [false, 'IN_PROGRESS']);
+  assert.equal((await press(dir, { fetchImpl: f, clock })).code, 'ALREADY_SENDING');
+  assert.equal(f.calls.length, 1);
+  h.release(); await first;
+  assert.equal(f.calls.length, 1);
+});
+
+test('ROUND 3 (1): a caller\'s longer timeout is honored up to the maximum, and settling waits for it', async () => {
+  const dir = await world(); const h = held();
+  const clock = () => new Date(NOW);
+  const f = fakeFetch(dir, async () => { await h.gate; return { status: 200, body: { id: 'm', threadId: 't' } }; });
+  const first = press(dir, { fetchImpl: f, clock, timeoutMs: 50000 });
+  await wait();
+  assert.equal(Date.parse(draftOf(dir).send.deadline), NOW.getTime() + 50000);
+  assert.equal((await resolveBy(dir, 'not_sent', new Date(NOW.getTime() + 61000))).code, 'IN_PROGRESS');
+  assert.equal((await resolveBy(dir, 'not_sent', new Date(NOW.getTime() + 50000 + RESOLVE_MARGIN_MS + 1000))).ok, true);
+  h.release(); await first;
+  // above the maximum, the timeout is capped
+  const dir2 = await world(); const h2 = held();
+  const f2 = fakeFetch(dir2, async () => { await h2.gate; return { status: 200, body: {} }; });
+  const p2 = press(dir2, { fetchImpl: f2, clock, timeoutMs: 600000 });
+  await wait();
+  assert.equal(Date.parse(draftOf(dir2).send.deadline), NOW.getTime() + MAX_SEND_TIMEOUT_MS);
+  assert.equal(MAX_SEND_TIMEOUT_MS, 60000);
+  h2.release(); await p2;
+});
+
+test('ROUND 3 (1): a claim that commits too late posts nothing and leaves the draft approved', async () => {
+  const dir = await world(); const f = fakeFetch(dir);
+  let t = NOW.getTime(); const clock = () => new Date(t);
+  // the claim commits, then the clock jumps so that less than the minimum window is left
+  const p = platform(dir);
+  const orig = p.unitOfWork.bind(p); let units = 0;
+  p.unitOfWork = async (...args) => { const r = await orig(...args); if (++units === 1) t += SEND_TIMEOUT_MS - MIN_POST_WINDOW_MS + 1000; return r; };
+  const r = await press(dir, { client: p, fetchImpl: f, clock });
+  assert.deepEqual([r.ok, r.code, r.released], [false, 'TOO_SLOW', true]);
+  assert.equal(r.reason, 'Sending took too long to start. Press Send again.');
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
+  assert.equal(draftOf(dir).send, undefined);
+  assert.ok(MIN_POST_WINDOW_MS === 5000);
+});
+
+test('ROUND 3 (1): a deadline that is missing, malformed or far in the future can be settled at once; a normal send still works', async () => {
+  for (const deadline of [undefined, 'not a date', new Date(NOW.getTime() + MAX_SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS + 60000).toISOString()]) {
+    const dir = await world(); const rec = draftOf(dir);
+    writeJson(join(dir, DRAFT), { ...rec, status: 'sending', send: { state: 'sending', by: 'Pat Example', at: NOW.toISOString(), claimId: 'c1', ...(deadline === undefined ? {} : { deadline }) } });
+    assert.equal((await resolveBy(dir, 'not_sent', NOW)).ok, true, String(deadline));
+    assert.equal(draftOf(dir).status, 'approved');
+  }
+  const dir = await world(); const rec = draftOf(dir);
+  writeJson(join(dir, DRAFT), { ...rec, status: 'sending', send: { state: 'sending', by: 'Pat Example', at: NOW.toISOString(), claimId: 'c1', deadline: new Date(NOW.getTime() + 20000).toISOString() } });
+  assert.equal((await resolveBy(dir, 'not_sent', NOW)).code, 'IN_PROGRESS');
+  const d2 = await world();
+  const ok = await press(d2, { fetchImpl: fakeFetch(d2), clock: () => new Date(NOW) });
+  assert.deepEqual([ok.sent, ok.recorded], [true, true]);
+  assert.equal(draftOf(d2).send.state, 'sent');
+});
+
+test('ROUND 3 (2): a draft with no record of who it was written for gets its own refusal, not "contact changed"', async () => {
+  const dir = await world(); const rec = draftOf(dir); const { draftedFor, ...old } = rec;
+  writeJson(join(dir, DRAFT), old);
+  const r = await press(dir);
+  assert.deepEqual([r.code, r.reason], ['DRAFTED_FOR_MISSING', 'This draft does not record who it was written for. Draft it again.']);
+});
+
+test('ROUND 3 (3): the model-written body may not talk about opting out; only the fixed sentence does', () => {
+  const lintBody = (body, channel = 'email') => lintDraft({ channel, audience: 'bank', sector: 'hospitality', recipient: { name: A.person.name, title: A.person.title, institution: A.name, aliases: A.aliases }, sender: SENDER, facts: FACTS.filter((f) => f.use === 'draft'), contextFacts: [], claims: ON.claims, rules: ON, pages: ON.pages, subject: GOOD.subject, body, personalization: [P1] }).errors.map((e) => e.code);
+  assert.ok(!lintBody(BODY).includes('OPTOUT_IN_BODY'));
+  for (const phrase of ['You can unsubscribe at any time.', 'Please opt out if you like.', 'Use our opt-out link.', 'Tell us to stop receiving this.', 'UNSUBSCRIBE here.']) {
+    assert.ok(lintBody(`${BODY} ${phrase}`).includes('OPTOUT_IN_BODY'), phrase);
+  }
 });

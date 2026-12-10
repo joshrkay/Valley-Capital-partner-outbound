@@ -30,6 +30,10 @@ import { emailSyntaxOk } from './accounts.mjs';
 // The POST's own timeout (on a timeout the outcome is UNKNOWN), and the margin resolveSend adds before it will settle a draft left in "sending".
 export const SEND_TIMEOUT_MS = 30000;
 export const RESOLVE_MARGIN_MS = 30000;
+// A caller's timeout is capped here. The claim stamps a DEADLINE (when the write is built, after the token is in hand, plus the timeout used)
+// and the POST aborts at that deadline; if less than MIN_POST_WINDOW_MS is left once the claim has committed, nothing is posted.
+export const MAX_SEND_TIMEOUT_MS = 60000;
+export const MIN_POST_WINDOW_MS = 5000;
 export const SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 const refuse = (code, reason) => ({ ok: false, code, reason });
@@ -110,7 +114,8 @@ async function gate({ dir, rules, id, step, principal, getAccessToken, now, env 
   if (!mine) return refuse('NO_SENDER_FOR_YOU', 'No sender in senders.json has your sign-in address as its mailbox, so you cannot send as anyone.');
   if (mine.id !== rec.sender) return refuse('NOT_YOUR_DRAFT', 'This draft belongs to another sender. A principal sends only as themselves.');
   if (!rec.recipient || !rec.textHash) return refuse('NOT_SNAPSHOT', 'This draft was approved before the recipient and text were recorded at approval. Approve it again.');
-  if (!rec.draftedFor || lower(rec.draftedFor) !== lower(rec.recipient)) return refuse('CONTACT_CHANGED', 'The contact changed after this was drafted. Draft it again.');
+  if (!rec.draftedFor) return refuse('DRAFTED_FOR_MISSING', 'This draft does not record who it was written for. Draft it again.');
+  if (lower(rec.draftedFor) !== lower(rec.recipient)) return refuse('CONTACT_CHANGED', 'The contact changed after this was drafted. Draft it again.');
   if (lower(account.person?.email) !== lower(rec.recipient)) return refuse('ADDRESS_CHANGED', 'The contact\'s address changed after this draft was approved. Approve it again.');
   if (textHash(rec.text) !== rec.textHash) return refuse('TEXT_CHANGED', 'The text changed after this draft was approved. Approve it again.');
   const errors = recheckDraft({ dir, account, rec, ctx, rules, date: now.toISOString() });
@@ -139,8 +144,9 @@ function pin(dir, id) {
 // ---- Send --------------------------------------------------------------------------------------------------------------------------
 // client: the platform client (unitOfWork). principal: { email, name }, the signed-in principal. getAccessToken(principal) resolves
 // { accessToken, mailbox } and is the only way a token reaches this file (phase B2 builds the real one; tests inject a fake).
-export async function sendDraft({ client, id, step, principal, rules, getAccessToken, fetchImpl = fetch, now = new Date(), env = process.env, timeoutMs = SEND_TIMEOUT_MS }) {
+export async function sendDraft({ client, id, step, principal, rules, getAccessToken, fetchImpl = fetch, now = new Date(), env = process.env, timeoutMs = SEND_TIMEOUT_MS, clock = () => new Date() }) {
   if (!sendingEnabled(rules?.config)) return refuse('SENDING_OFF', 'Sending is switched off. Nothing sends until the owner turns it on.');   // before anything else
+  const timeout = Math.min(Math.max(Number(timeoutMs) || SEND_TIMEOUT_MS, 1), MAX_SEND_TIMEOUT_MS);
   let claim;
   try {
     const loads = sendLoads(id);
@@ -150,11 +156,14 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
       if (g.ok === false) { audit(dir, { type: 'send_refused', accountId: id, step: stepNo, code: g.code }); return g; }
       const claimId = randomBytes(12).toString('hex');
       g.rec.status = 'sending';
-      g.rec.send = { state: 'sending', by: String(principal.name ?? ''), at: now.toISOString(), claimId };
+      // The deadline is stamped NOW, after the checks and the token: the POST aborts at it, and nobody settles the draft before it has passed.
+      const stamp = clock();
+      const deadline = new Date(stamp.getTime() + timeout).toISOString();
+      g.rec.send = { state: 'sending', by: String(principal.name ?? ''), at: now.toISOString(), deadline, claimId };
       writeJson(g.file, g.rec);
       pin(dir, id);
       audit(dir, { type: 'send_claimed', accountId: id, channel: 'email', step: stepNo, sender: g.rec.sender });
-      return { claimId, token: g.token, raw: g.raw, step: stepNo };
+      return { claimId, token: g.token, raw: g.raw, step: stepNo, deadline };
     }, { retries: 0 });
     claim = result;
   } catch (e) {
@@ -164,9 +173,12 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
   if (claim.ok === false) return claim;
 
   // The only network call. Never repeated, whatever it answers.
-  const out = await post({ fetchImpl, token: claim.token, raw: claim.raw, timeoutMs });
-  claim.token = null; claim.raw = null;
   const file = (dir) => `${draftPath(dir, id, claim.step, 'email')}.json`;
+  const left = Date.parse(claim.deadline) - clock().getTime();
+  let out;
+  if (!(left >= MIN_POST_WINDOW_MS)) out = { kind: 'toolate' };   // too little time left to post safely: nothing is posted
+  else out = await post({ fetchImpl, token: claim.token, raw: claim.raw, timeoutMs: left });   // aborts at the stored deadline
+  claim.token = null; claim.raw = null;
 
   if (out.kind === 'sent') {
     let wrote = false;
@@ -200,10 +212,14 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
         if (!rec || rec.status !== 'sending' || rec.send?.claimId !== claim.claimId) return;
         mutate(rec);
         writeJson(file(dir), rec);
-        audit(dir, { type: out.kind === 'refused' ? 'send_released' : 'send_unknown', accountId: id, channel: 'email', step: rec.step, code: out.code });
+        audit(dir, { type: out.kind === 'refused' || out.kind === 'toolate' ? 'send_released' : 'send_unknown', accountId: id, channel: 'email', step: rec.step, code: out.code });
       }, { retries: 5 });
     } catch { /* the claim stays: the draft cannot be sent again */ }
   };
+  if (out.kind === 'toolate') {
+    await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: 'TOO_SLOW', at: now.toISOString() }; });
+    return { ...refuse('TOO_SLOW', 'Sending took too long to start. Press Send again.'), released: true };
+  }
   if (out.kind === 'refused') {
     await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: out.code, at: now.toISOString() }; });
     return { ...refuse(out.code, 'Gmail refused the message, so it was not sent. The draft is approved again; check your Gmail connection, then press Send once more.'), released: true };
@@ -240,9 +256,12 @@ export async function resolveSend({ client, draft, outcome, principal, rules, no
       const ctx = loadContext({ dir, config: rules.config, env });
       const mine = senderForPrincipal(ctx.senders, principal);
       if (!mine || mine.id !== rec.sender) return refuse('NOT_YOUR_DRAFT', 'Only the draft\'s own sender can settle it.');
-      // A send that may still be running (its POST cannot outlive the timeout) is not settled by hand: that could release it for a second press.
-      const startedAt = Date.parse(rec.send?.at ?? '');
-      if (rec.status === 'sending' && !(Number.isFinite(startedAt) && now.getTime() >= startedAt + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS)) return refuse('IN_PROGRESS', 'This send is still in progress. Try again in a minute.');
+      // A send that may still be running is not settled by hand: that could release it for a second press. Its POST cannot outlive the
+      // deadline the claim stamped. A deadline that is missing, not a date, or further off than the longest timeout plus the margin cannot be
+      // trusted to end, so such a draft is never stuck: it can be settled at once.
+      const deadline = Date.parse(rec.send?.deadline ?? '');
+      const trusted = Number.isFinite(deadline) && deadline <= now.getTime() + MAX_SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS;
+      if (rec.status === 'sending' && trusted && now.getTime() < deadline + RESOLVE_MARGIN_MS) return refuse('IN_PROGRESS', 'This send is still in progress. Try again in a minute.');
       if (outcome === 'sent') {
         const account = readJson(join(dir, 'accounts', `${id}.json`), null);
         if (!account) return refuse('NO_ACCOUNT', 'The account for this draft is gone.');
