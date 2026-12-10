@@ -38,4 +38,3 @@ Before considering the live reconciliation acceptance criterion complete, a prin
 2. Use the existing authorized EDGAR pull and read-only verification commands. Check `edgar.financials` counts and independently review the selected EX-102 against the opportunity card. Verify field basis, dates and units, not just presence.
 3. Independently review a sample of folded portfolios as well as single-property loans and nested portfolios, including current, delinquent and returned-to-master examples. Confirm the parent balance is shown once. Do not retain or publish live sample details in Git. Keep discrepancy evidence privately with source URL, dates and the approved reviewer.
 4. If any mismatch remains, mark the source unresolved; do not promote fields to verified facts or change qualification. This PR is tested only with invented filings. No observed live-field coverage is asserted.
-

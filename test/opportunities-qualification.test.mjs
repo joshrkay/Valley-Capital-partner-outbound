@@ -132,3 +132,26 @@ test('a stale form cannot overwrite a newer principal review of the same evidenc
   assert.throws(()=>qualification.reviewOpportunity({dir,id:reviewId,by:'Another Principal',input:reviewed,rubric:approved,now,expectedToken:token}),/changed/);
   assert.equal(detail(dir).latestReview.revision,1);
 });
+
+test('qualification refuses stale filing periods and validity extending beyond the conservative review/source limits',()=>{
+  const dir=setup();
+  const unbounded=submit(dir,{...reviewed,validThrough:'2099-12-31'});
+  assert.equal(unbounded.status,'research-lead');
+  assert.ok(unbounded.reasons.includes('review-validity-too-long'));
+  // A newly retrieved copy of an old statement is not newly reported loan evidence.
+  writeJson(join(dir,loansPath),{[key]:{...loan,period:'2026-10-01',_source:{...loan._source,fetchedAt:'2026-12-08T00:00:00Z'}}});
+  const stale=submit(dir);
+  assert.equal(stale.status,'research-lead');
+  assert.ok(stale.reasons.includes('filing-evidence-stale'));
+});
+
+test('private CLI refuses qualification input in the outbound snapshot tree', async()=>{
+ const dir=setup(),file=join(dir,'staged-review.json');
+ writeJson(file,reviewed);
+ const {spawnSync}=await import('node:child_process');
+ const result=spawnSync(process.execPath,['cli.mjs','opportunities','qualify','--id',reviewId,'--file',file,'--by','Reviewing Principal'],
+  {cwd:new URL('..',import.meta.url),env:{...process.env,OUTBOUND_DATA_DIR:dir},encoding:'utf8'});
+ assert.notEqual(result.status,0);
+ assert.match(result.stderr,/outside.*OUTBOUND_DATA_DIR/i);
+ assert.equal(readJson(join(dir,'opportunities','reviews',reviewId+'.json'),null),null);
+});

@@ -50,7 +50,7 @@ Start with `docs/prd-signal-pipeline.md` for the pipeline, and `docs/research-ag
 
 ## The data rule
 
-Prospect data (accounts, people, briefs, drafts, suppression and NDA lists, touch logs) **never goes in this repository.** This repository is private and kept separate from the public website repository for that reason, but Git history still cannot be fully erased and a repository can change hands or visibility. Everything lives in a private folder named by `OUTBOUND_DATA_DIR`. The code refuses a data directory that resolves inside the repo, including through a symlink; `.gitignore` is only a backstop, and a test fails if a data file is ever tracked. This repository holds code and rules only.
+Prospect data (accounts, people, briefs, drafts, suppression and NDA lists, touch logs) **never goes in this repository.** This code repository is kept separate from the website repository, but must be treated as public: Git history cannot be fully erased, and visibility can change. Everything lives in a private folder named by `OUTBOUND_DATA_DIR`. The code refuses a data directory that resolves inside the repo, including through a symlink; `.gitignore` is only a backstop, and a test fails if a data file is ever tracked. This repository holds code and rules only.
 
 ## Quick start
 
@@ -78,6 +78,18 @@ npm run outbound -- guard record --account acme-bank --channel letter --step 1 -
 ```
 
 `npm run outbound -- help` lists every command.
+
+### Property-first origination (principal-only, public-source-first)
+
+See [origination](docs/origination.md), the [source audit](docs/origination-source-audit.md), and the [open follow-up tickets](docs/origination-open-tickets.md). This is an internal acquisition-research workflow, not a data marketplace, a bank score, a current debt-holder guarantee or an outreach authorization.
+
+1. Privately read already-stored CMBS collateral and dated loan evidence under Market → Opportunities (or `npm run outbound -- opportunities list`). No external source request is made by that view. The existing SEC source still requires an approved contact and independent filing verification.
+2. Only after direct-custodian, commercial-purpose and counsel/principal clearance, use the separately gated **offline** [Maricopa assessor](docs/origination-maricopa.md) and [recorded debt](docs/origination-maricopa-recorder.md) imports; [Pinal](docs/origination-county-rollout.md) is a tentative adjacent candidate. Keep raw files, receipts, evidence documents, and draft review inputs outside both the repository **and** OUTBOUND_DATA_DIR, including symlink paths. Only normalized, approved private snapshots may enter the latter. Neither a recorded beneficiary nor a mortgage instrument proves a current first lien, balance, holder or delinquency.
+3. Review collateral using independently approved rubric and dated [market context](docs/origination.md); aggregate market benchmarks are not property-specific financials. Use [qualification](docs/origination-qualification.md) to record a documented, expiring principal review of a stored SEC loan and the exact matched existing special-servicer account. Unknowns remain research leads. The rubric ships unapproved; no account is created and no message is sent. Existing research pilot, guard and claims checks remain authoritative.
+4. Freeze an independently selected sample before starting the [four-week coverage pilot](docs/origination-pilot.md). Measure verified evidence and net-new loan opportunity yield on the same denominators before considering a paid data license. Property qualification yield is withheld until individually proven property-to-loan links exist; no measured live coverage or purchase has been established.
+5. Read `npm run outbound -- opportunities rollout-report` or County rollout readiness. Production rollout remains blocked; offline imports do not authorize live sources. A later verified rollout decision requires independent live reconciliation, separate source rights, measured incremental county cost and yield, and principal approval.
+
+Next work is tracked as [open follow-up ticket drafts](docs/origination-open-tickets.md): verified parcel-to-loan identity, bank-held debt and REO qualification routes, and the evidence-backed rollout gate. Do not claim those capabilities are completed.
 
 ### The signal pipeline: from public data to a researched account
 

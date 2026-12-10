@@ -40,10 +40,10 @@ Input is a **specified normalized interchange**, not a claim about the county's 
 
 A deed with multiple explicitly covered APNs provides `property.apns` (array of canonicalizable APNs); this remains one chain, not several loans. Other documents may omit APN only if they provide an exact original deed recording reference. Releases use explicit `releaseScope: "full"` or `"partial"` only if stated and verified in that record; otherwise scope unknown. Other recorded lifecycle events use existing county types; `modification` and `cancellation` are accepted here only as recorded evidence, not new watcher types.
 
-Receipt: schema 1, countyFips 04013, asOf (not before the assessor snapshot date), scope "pilot-sample", expectedRows from independent permitted source inventory, expectedSha256 of approved normalized file bytes, and assessorSha256 from the chosen assessor file. The importer independently checks the receipt and binds the normalized assessor frame too; if either changes, old routes are withheld until a new reconciliation. Max 10,000 documents, not a county-universe coverage claim.
+Receipt: schema 1, countyFips 04013, asOf (not before the assessor snapshot date), scope "pilot-sample", expectedRows from independent permitted source inventory, expectedSha256 of approved normalized file bytes, and assessorSha256 from the chosen assessor file. The importer independently checks the receipt and binds the normalized assessor frame too; if either changes, old routes are withheld until a new reconciliation. Max 10,000 documents, not a county-universe coverage claim. Raw data and receipt must be outside the repository and OUTBOUND_DATA_DIR; a platform transfer copies the latter. Keep raw recording images, names and input files in the separately approved private evidence store.
 
 ```sh
-OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities import-maricopa-debt --file /path/to/private-data/recordings.json --manifest /path/to/private-data/recordings-receipt.json
+OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities import-maricopa-debt --file /path/to/private-input/recordings.json --manifest /path/to/private-input/recordings-receipt.json
 OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities list
 ```
 

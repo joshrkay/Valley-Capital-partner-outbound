@@ -1,4 +1,5 @@
 import { requirePrincipal } from '../../lib/session.mjs';
+import { qualificationRowPresentation } from '../../lib/opportunity-qualification.mjs';
 import { opportunitiesData } from '../../lib/opportunities-pages.mjs';
 import MaricopaSection from './maricopa-section.jsx';
 import RecordedDebtSection from './recorded-debt-section.jsx';
@@ -27,7 +28,7 @@ export default async function Opportunities({searchParams}) {
           <h2 id="h-opportunities">CMBS collateral queue ({rows.length})</h2>
           <div className="scroll">
             <table className="plain loans"><thead><tr><th>Collateral</th><th>Status</th><th>Source</th><th>Unresolved</th></tr></thead>
-              <tbody>{rows.map((row) => <tr key={row.id}>
+              <tbody>{rows.map((row) => {const presentation=qualificationRowPresentation(row,qualificationStatuses?.[row.reviewId]); return <tr key={row.id}>
                 <td data-label="Collateral">
                   {row.properties.map((p, index) => <div key={index}>
                     <strong>{p.name ?? 'Property name unknown'}</strong>
@@ -36,10 +37,10 @@ export default async function Opportunities({searchParams}) {
                   </div>)}
                   <div className="small muted">{row.collateralCount} property record(s) in filing; {row.properties.length} in scope.</div>
                 </td>
-                <td data-label="Status">{qualificationStatuses?.[row.reviewId]==='qualified'?'Qualified opportunity':'Research lead'}<br/><span className="small muted">{qualificationStatuses?.[row.reviewId]==='qualified'?'Review existing route; no send approved':'Not yet qualified'}</span>
+                <td data-label="Status">{presentation.statusLabel}<br/><span className="small muted">{presentation.qualificationNote}</span>
                   {row.reviewId ? <div><a href={`/opportunities?review=${row.reviewId}`}>Review collateral</a>
                     <div><a href={`/opportunities/qualify/${row.reviewId}`}>Review qualification / existing route</a></div>
-                    <div className="small muted">{row.collateralFit.rubric.approved ? 'Principal review required' : 'Rubric approval pending'}</div></div> : null}
+                    <div className="small muted">{presentation.rubricNote}</div></div> : null}
                   <SecLoanEvidence row={row} />
                 </td>
                 <td data-label="Source">
@@ -48,8 +49,8 @@ export default async function Opportunities({searchParams}) {
                   <div className="small">Reporting period: {row.source.period ?? 'Unknown'}</div>
                   <div className="small muted">Retrieved: {row.source.retrievedAt ?? 'Unknown'}</div>
                 </td>
-                <td data-label="Unresolved" className="small">{row.unknowns.join(' · ')}</td>
-              </tr>)}</tbody>
+                <td data-label="Unresolved" className="small">{presentation.unresolvedText??row.unknowns.join(' · ')}</td>
+              </tr>;})}</tbody>
             </table>
           </div>
         </section>}

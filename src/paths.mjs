@@ -1,6 +1,6 @@
 // Where prospect data lives. The rule: never inside this repository (Git history cannot be fully erased, and a repo can change hands or visibility).
 // The data directory comes from OUTBOUND_DATA_DIR and is refused if it resolves to a place inside the repo, including through a symlink.
-import { resolve, join, relative, isAbsolute, dirname } from 'node:path';
+import { resolve, join, relative, isAbsolute, dirname, sep } from 'node:path';
 import { realpathSync, existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -21,8 +21,11 @@ function resolveReal(p) {
 }
 
 export function insideRepo(p, repo = REPO) {
-  const rel = relative(realpathSync(repo), resolveReal(p));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  const isInside = (rel) => rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+  // Refuse both a lexical child (including paths through links pointing out)
+  // and a resolved child reached via an outside symlink. '..data' is a child,
+  // not a parent traversal.
+  return isInside(relative(resolve(repo), resolve(p))) || isInside(relative(resolveReal(repo), resolveReal(p)));
 }
 
 export function dataDir(env = process.env, repo = REPO) {

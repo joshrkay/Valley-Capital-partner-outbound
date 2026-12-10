@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readJson,writeJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
 import { loadCollateralRubric,rubricApproval } from './opportunities-collateral.mjs';
-import { REVIEW_ID } from './opportunities-qualification.mjs';
+import { REVIEW_ID, qualificationValidityThrough } from './opportunities-qualification.mjs';
 
 export const PILOT_REL='origination-pilot/pilot.json';
 export const PROTOCOL='valley-origination-coverage-v1';
@@ -135,6 +135,10 @@ function normalWeek(input,manifest,{now,by}) {
   seen.add(k);
   if(o.status==='valid'&&(!text(o.verifiedBy,120)||!text(o.evidence)||!date(o.asOf)||o.asOf>input.observedOn))reject('A valid field requires independently verified dated evidence.');
   if(o.status==='valid'&&Object.hasOwn(basisFor,o.field)&&o.basis!==basisFor[o.field])reject('A valid field requires the explicit evidence basis, not an estimate or proxy.');
+  // A loan's accepted review is not proof that it encumbers an independently sampled parcel.
+  // Until the project has an independently verified canonical parcel↔loan relationship,
+  // withhold positive property-level qualification for BOTH public and vendor samples.
+  if(m.kind==='property'&&o.field==='qualifiedOpportunity'&&o.status==='valid')reject('A positive property qualification requires a verified property-to-loan link; record unknown while that link is unavailable.');
   if(o.field==='qualifiedOpportunity'&&o.status==='valid'&&!(o.principalAccepted===true&&text(o.principalAcceptedBy,120)&&o.verifiedRoute===true&&o.eligible===true&&text(o.qualificationRef)&&text(o.qualifiedLoanRef)&&text(o.qualificationRubricVersion,80)&&(m.kind!=='loan'||o.qualifiedLoanRef===m.assetReference)))reject('Qualified opportunity requires principal acceptance, verified route, eligibility and review evidence reference.');
   if(o.status==='valid'&&o.field==='actualNoi'&&(!date(o.periodStart)||!date(o.periodEnd)||o.periodEnd<o.periodStart||o.periodEnd>o.asOf))reject('Actual NOI requires a documented reporting period.');
   if(o.status==='valid'&&o.field==='executedLeaseRate'&&!['usd-per-unit-month','usd-per-sf-year'].includes(o.unit))reject('Executed lease coverage requires a documented comparable unit.');
@@ -166,7 +170,8 @@ function verifyQualificationObservations({dir,w,rubric}){
     history.reviews.filter(r=>typeof r?.at==='string'&&date(r.at.slice(0,10))&&r.at.slice(0,10)<=w.observedOn):[];
   const latest=candidates.at(-1);
   if(latest?.status!=='qualified'||latest.by!==o.principalAcceptedBy||latest.at.slice(0,10)!==w.observedOn||
-     !/^[a-f0-9]{64}$/.test(latest.basis??'')||!date(latest.input?.validThrough)||latest.input.validThrough<w.observedOn)
+     !/^[a-f0-9]{64}$/.test(latest.basis??'')||!date(latest.input?.validThrough)||latest.input.validThrough<w.observedOn||
+     !qualificationValidityThrough(w.observedOn,latest.loanReportedAsOf)||latest.input.validThrough>qualificationValidityThrough(w.observedOn,latest.loanReportedAsOf))
      reject('The public-source qualification observation is not supported by a same-day accepted engine review.');
  }
 }
@@ -205,7 +210,9 @@ function summarizeGroup(members,last) {
     else naReasons.independentlyDocumented++;
     const asOf=map.get(m.id+'|'+field)?.asOf;if((value==='valid'||value==='stale')&&date(asOf))dates.push(asOf);
   }
-  c.coverage=c.applicable?c.valid/c.applicable:null;
+  if(members[0].kind==='property'&&field==='qualifiedOpportunity'){
+    c.coverage=null;c.withheld='property-to-loan-link-unverified';
+  }else c.coverage=c.applicable?c.valid/c.applicable:null;
   dates.sort();c.vintage={earliest:dates[0]??null,latest:dates.at(-1)??null};c.notApplicableReasons=naReasons;
   metrics[field]=c;
  }
@@ -271,7 +278,7 @@ export function coveragePilotReport({dir,now=new Date().toISOString().slice(0,10
  return {status:!complete?'incomplete':blocked?'degraded':'complete',frame:manifest.frame,recorder:manifest.recorder,window:{start:manifest.start,end:manifest.end},
   frameCounts:manifest.frameCells.map(c=>({county:c.county,sector:c.sector,status:c.status,target:c.target,sampleN:c.sampleN,frameN:c.frameN,excludedCount:c.excludedCount,shortage:c.target-c.sampleN})),
   cohort:groups.map(g=>({stratum:g[0].stratum,kind:g[0].kind,sector:g[0].sector,county:g[0].county,count:g.length})),sources,comparisons,purchaseAuthorized:false,
-  notes:['Valid public qualification observations must reference the actual same-day principal-approved engine review. Vendor comparison qualification is separately principal-attested against approved rubric, not an activation or current qualification.', 'R representative property sample and E enriched known-loan sample are separate; loan denominator is distinct independently identified loans, not the unknown universe of all outstanding debt.',
+  notes:['Valid public qualification observations must reference the actual same-day principal-approved engine review. Vendor loan comparison qualification is separately principal-attested against approved rubric, not an activation or current qualification. Property qualification is withheld until a verified property-to-loan identity link is available.', 'R representative property sample and E enriched known-loan sample are separate; loan denominator is distinct independently identified loans, not the unknown universe of all outstanding debt.',
    'Valid/applicable includes unknown, stale, conflicted and unavailable fields in the denominator. No applicable member means no percentage.',
    'Recorder unavailable or blocked frame means degraded coverage; no complete county claim. Costs are observed sample costs, not projected annual lead yields. Any vendor purchase requires separate approval.']};
 }

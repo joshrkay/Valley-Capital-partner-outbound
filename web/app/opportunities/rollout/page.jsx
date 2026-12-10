@@ -24,7 +24,7 @@ export default async function RolloutPage(){
           <td>{c.name}, {c.state} · {c.metro}{c.fips===d.tentativeCounty&&<div className="small muted">Tentative offline candidate</div>}</td>
           <td>{n(c.eligibleFrameN)} / {n(c.representativeSampleN)}</td>
           <td>{p(c.parcelCoverage)} / {p(c.debtCoverage)} / {p(c.verifiedRouteCoverage)}</td>
-          <td>{p(c.qualifiedPropertyYield)} / {n(c.qualifiedLoanUnits.R)}, {n(c.qualifiedLoanUnits.E)}</td>
+          <td>{c.propertyQualificationWithheld?'Withheld':p(c.qualifiedPropertyYield)} / {n(c.qualifiedLoanUnits.R)}, {n(c.qualifiedLoanUnits.E)}</td>
           <td>{c.routeAccuracy.correct}/{c.routeAccuracy.checked}</td>
           <td>{c.costPerIncrementalLeadUsd===null?'Unknown':'$'+n(c.costPerIncrementalLeadUsd)}</td>
           <td>{c.blockers.join(' · ')}</td>

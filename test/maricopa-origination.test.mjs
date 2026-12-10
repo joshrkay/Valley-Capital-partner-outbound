@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -25,17 +25,18 @@ const fixture = [
   { apn:'66666666', classCode:'TEST2', units:4, parcelState:'active' },
 ];
 const setup = (rows = fixture) => {
-  const dir = mkdtempSync(join(tmpdir(),'maricopa-origination-test-'));
-  const file = join(dir,'import.json'), manifest = join(dir,'manifest.json');
+  const root = mkdtempSync(join(tmpdir(),'maricopa-origination-test-'));
+  const dir = join(root,'outbound-data'); mkdirSync(dir);
+  const file = join(root,'import.json'), manifest = join(root,'manifest.json');
   const bytes = JSON.stringify({schema:1,countyFips:'04013',rows});
   writeFileSync(file,bytes);
   const manifestData = {schema:1,countyFips:'04013',asOf:'2026-12-01',scope:'pilot-sample',
     expectedRows:rows.length, expectedSha256:createHash('sha256').update(bytes).digest('hex'),
     classMap:{TEST1:'hospitality',TEST2:'multifamily',TEST3:'retail'}, classMapReviewedOn:'2026-12-10'};
   writeFileSync(manifest,JSON.stringify(manifestData));
-  return {dir,file,manifest,manifestData};
+  return {root,dir,file,manifest,manifestData};
 };
-const cleanup = (x) => rmSync(x.dir,{recursive:true,force:true});
+const cleanup = (x) => rmSync(x.root,{recursive:true,force:true});
 
 test('authorized hand file import reconciles source receipt, deduplicates APN, and exposes distinct uncertain parcels for principal review only', () => {
   const x=setup();
@@ -104,4 +105,20 @@ test('assessor snapshot projection remains a principal-only read-only UOW', asyn
     assert.equal(result.assessor.rows.filter((r)=>r.status==='research-lead').length,2);
     assert.equal(plan.docs.length,0);
   } finally {cleanup(x);}
+});
+
+test('raw assessor input and receipt cannot enter the outbound snapshot tree, even with source approval',()=>{
+ const x=setup();
+ try{
+  const raw=join(x.dir,'..raw-assessor.json'),receipt=join(x.dir,'raw-receipt.json');
+  writeFileSync(raw,readFileSync(x.file));writeFileSync(receipt,readFileSync(x.manifest));
+  assert.throws(()=>importMaricopa({...x,file:raw,config}),/outside.*OUTBOUND_DATA_DIR/i);
+  assert.throws(()=>importMaricopa({...x,manifest:receipt,config}),/outside.*OUTBOUND_DATA_DIR/i);
+  const outsideAlias=join(x.root,'data-alias');symlinkSync(x.dir,outsideAlias);
+  assert.throws(()=>importMaricopa({...x,file:join(outsideAlias,'..raw-assessor.json'),config}),/outside.*OUTBOUND_DATA_DIR/i);
+  const insideAlias=join(x.dir,'external-alias');symlinkSync(x.root,insideAlias);
+  assert.throws(()=>importMaricopa({...x,file:join(insideAlias,'import.json'),config}),/outside.*OUTBOUND_DATA_DIR/i);
+  assert.equal(existsSync(join(x.dir,MARICOPA_SNAPSHOT_REL)),false);
+  assert.throws(()=>importMaricopa({...x,file:raw,config:loadRules().config}),/principal.*decision/i,'permission gate wins before any file is read');
+ }finally{cleanup(x);}
 });

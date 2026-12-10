@@ -31,7 +31,7 @@ const fixture=[
 ];
 const put=(dir,rel,x)=>{const path=join(dir,rel);mkdirSync(join(path,'..'),{recursive:true});writeFileSync(path,JSON.stringify(x));};
 function setup(documents=fixture){
-  const dir=mkdtempSync(join(tmpdir(),'recorded-debt-test-')),file=join(dir,'records.json'),manifest=join(dir,'receipt.json');
+  const root=mkdtempSync(join(tmpdir(),'recorded-debt-test-')),dir=join(root,'outbound-data'),file=join(root,'records.json'),manifest=join(root,'receipt.json');mkdirSync(dir);
   const assessorHash='a'.repeat(64);
   put(dir,MARICOPA_SNAPSHOT_REL,{schema:1,countyFips:'04013',asOf:'2026-12-01',scope:'pilot-sample',source:{sha256:assessorHash},
     reconciliation:{expectedRows:4,classMapReviewedOn:'2026-12-10',offlineVerified:true,liveVerified:false},rows:['11111111','22222222','33333333','44444444'].map(apn=>({id:`parcel:04013:${apn}`,apn,classCodes:['TEST1'],sector:'hospitality',status:'research-lead',reasons:[],units:null,parcelState:'active'}))});
@@ -39,9 +39,9 @@ function setup(documents=fixture){
   const bytes=JSON.stringify({schema:1,countyFips:'04013',documents});writeFileSync(file,bytes);
   const receipt={schema:1,countyFips:'04013',asOf:'2026-12-10',scope:'pilot-sample',expectedRows:documents.length,expectedSha256:digest(bytes),assessorSha256:assessorHash};
   writeFileSync(manifest,JSON.stringify(receipt));
-  return{dir,file,manifest,receipt};
+  return{root,dir,file,manifest,receipt};
 }
-const cleanup=x=>rmSync(x.dir,{recursive:true,force:true});
+const cleanup=x=>rmSync(x.root,{recursive:true,force:true});
 test('approved recorder file traces exact reference and APN, preserves dated role evidence, does not infer present balance/lien/holder',()=>{
   const x=setup();
   try{
@@ -122,4 +122,16 @@ test('a nominee is not a recorded holder, and a deed over two parcels is one unr
 test('only the opportunity projection reads the recorded debt snapshot',()=>{
   const readers=Object.entries(LOADS).filter(([,paths])=>paths.some(p=>covers(p,RECORDED_DEBT_REL))).map(([key])=>key);
   assert.deepEqual(readers,['opportunities']);
+});
+
+test('approved recorder imports refuse raw files and receipts within the outbound snapshot directory',()=>{
+ const x=setup();
+ try{
+  const raw=join(x.dir,'raw-recorder.json'),receipt=join(x.dir,'raw-receipt.json');
+  writeFileSync(raw,readFileSync(x.file));writeFileSync(receipt,readFileSync(x.manifest));
+  assert.throws(()=>importRecordedDebt({...x,file:raw,config}),/outside.*OUTBOUND_DATA_DIR/i);
+  assert.throws(()=>importRecordedDebt({...x,manifest:receipt,config}),/outside.*OUTBOUND_DATA_DIR/i);
+  assert.equal(existsSync(join(x.dir,RECORDED_DEBT_REL)),false);
+  assert.throws(()=>importRecordedDebt({...x,file:raw,config:loadRules().config}),/principal.*decision/i);
+ }finally{cleanup(x);}
 });

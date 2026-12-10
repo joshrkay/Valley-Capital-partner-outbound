@@ -575,8 +575,14 @@ async function main() {
     }
     if (sub === 'qualification') return out(readQualification({dir,id:need(flags,'id'),rules}));
     if (sub === 'qualify') {
+      const file=need(flags,'file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Review input must be outside both the repository and OUTBOUND_DATA_DIR.');
       let input;
-      try { input=JSON.parse(readFileSync(need(flags,'file'),'utf8')); } catch { throw new Error('An approved private JSON review file is required.'); }
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>1024*1024)throw new Error('file size/type');
+        input=JSON.parse(readFileSync(file,'utf8'));
+      } catch { throw new Error('An approved private regular JSON review file no larger than 1 MiB is required.'); }
       const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }

@@ -45,7 +45,7 @@ function countyMetrics(pilot,fips){
     correct=sum(r.map(g=>positiveInt(g.routeAccuracy?.correct)?g.routeAccuracy.correct:0));
   return {eligibleFrameN:frame?sum(frame.map(c=>c.frameN)):null,representativeSampleN:frame?sum(frame.map(c=>c.sampleN)):null,
     parcelCoverage:weighted(frame,r,'parcelRecord'),debtCoverage:weighted(frame,r,'debtRecord'),verifiedRouteCoverage:weighted(frame,r,'currentRoute'),
-    qualifiedPropertyYield:weighted(frame,r,'qualifiedOpportunity'),qualifiedLoanUnits:{R:qualifiedLoans(groups,'R'),E:qualifiedLoans(groups,'E')},
+    qualifiedPropertyYield:null,propertyQualificationWithheld:'property-to-loan-link-unverified',qualifiedLoanUnits:{R:qualifiedLoans(groups,'R'),E:qualifiedLoans(groups,'E')},
     routeAccuracy:{checked,correct,rate:checked?correct/checked:null},
     // The four-week report reports total costs across both counties; do not allocate
     // equally or divide by county leads to produce a misleading marginal rate.
@@ -60,6 +60,7 @@ export function summarizeCountyRollout({pilot,rules=loadRules(),snapshots={}}){
     if(metrics.eligibleFrameN===null||metrics.parcelCoverage===null)b.push('eligible-property-coverage-unavailable');
     if(metrics.debtCoverage===null||metrics.verifiedRouteCoverage===null)b.push('debt-route-coverage-unavailable');
     if(metrics.qualifiedLoanUnits.R===null||!metrics.routeAccuracy.checked)b.push('verified-opportunity-yield-unavailable');
+    if(metrics.qualifiedPropertyYield===null)b.push('property-qualification-linkage-unavailable');
     if(adapter){
       if(!canUse(rules.config,adapter.assessor))b.push('assessor-source-rights-pending');
       if(!canUse(rules.config,adapter.recorder))b.push('recorder-source-rights-pending');

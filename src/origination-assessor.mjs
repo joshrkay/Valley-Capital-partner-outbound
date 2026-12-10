@@ -97,6 +97,7 @@ function importCounty({dir,file,manifest,config},county) {
   const gate=sourceGate(config,county);
   if(!gate.allowed) throw new Error(gate.reason);
   if(insideRepo(dir) || insideRepo(join(dir,county.rel))) throw new Error('Assessor snapshot must be stored outside the repository.');
+  if([file,manifest].some(p=>typeof p!=='string'||insideRepo(p)||insideRepo(p,dir))) throw new Error('Assessor raw input and receipt must be outside both the repository and OUTBOUND_DATA_DIR.');
   const m=readPrivateFile(manifest,128*1024).value;
   checkManifest(m,county);
   const {bytes,value}=readPrivateFile(file,MAX_FILE);
