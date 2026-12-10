@@ -83,10 +83,12 @@ test('no source file outside the Denver modules, the unit of work, the command l
   assert.deepEqual(hits.filter((r) => !ok(r)), [], 'a file that names Denver\'s documents outside the allowed places');
   assert.ok(hits.includes('src/uow.mjs'), 'the scan sees what it looks for');
   // Any quoted place/ text, anywhere but the places that may hold one.
-  const PLACE_OK = (rel) => ok(rel) || rel === 'src/austin.mjs' || rel === 'src/sources/austin.mjs' || rel === 'src/origination-assessor.mjs';
+  const PLACE_OK = (rel) => ok(rel) || rel === 'src/austin.mjs' || rel === 'src/sources/austin.mjs' || rel === 'src/origination-assessor.mjs' || rel === 'src/origination-recorded-debt.mjs';
   // The Maricopa module names only its own exact snapshot, never the Denver or Austin trees.
   const maricopa = readFileSync(join(ROOT, 'src/origination-assessor.mjs'), 'utf8');
   assert.deepEqual([...maricopa.matchAll(/['"`](place\/[^'"`]+)['"`]/g)].map((m) => m[1]), ['place/maricopa-origination/snapshot.json']);
+  const recorder=readFileSync(join(ROOT, 'src/origination-recorded-debt.mjs'), 'utf8');
+  assert.deepEqual([...recorder.matchAll(/['"`](place\/[^'"`]+)['"`]/g)].map(m=>m[1]), ['place/maricopa-origination/recorded-debt.json']);
   const anyHits = files.map((f) => relative(ROOT, f)).filter((rel) => namesAnyPlace(readFileSync(join(ROOT, rel), 'utf8')));
   assert.deepEqual(anyHits.filter((r) => !PLACE_OK(r)), [], 'a file that builds a place/ path outside the allowed places');
   assert.ok(anyHits.includes('src/austin.mjs'));
