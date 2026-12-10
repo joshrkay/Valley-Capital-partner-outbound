@@ -8,6 +8,7 @@ import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from 
 import { saveRunAction } from '../actions.js';
 import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
+import AreaPanel from './area-panel.jsx';
 import Outputs from './outputs.jsx';
 import Grade from './grade.jsx';
 import StagePanel from './stage-panel.jsx';
@@ -41,6 +42,7 @@ export default async function Deal({ params, searchParams }) {
           <>
             <InputsForm d={d} />
             <CompsPanel d={d} />
+            <AreaPanel d={d} />
           </>
         )}
         <StagePanel d={d} id={id} />

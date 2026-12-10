@@ -83,6 +83,7 @@ export default function Board({ d }) {
       {d.notes.length ? <Note tone="info" role="note"><span>{d.notes.join(' ')}</span></Note> : null}
       {d.gradeUnavailable ? <Note tone="info" role="note"><span>Grade unavailable: the grade rules could not be read. Deals can still be moved; a move to Bid counts as having an incomplete grade.</span></Note> : null}
       {d.boardDefaults ? <Note tone="info" role="note"><span>The stage rules could not be read, so the built-in defaults are in use.</span></Note> : null}
+      {d.areaFailed ? <Note tone="info" role="note"><span>The area facts could not be read, so the three area components of the grade read as not loaded on every card.</span></Note> : null}
       <Filters d={d} />
       <p className="small muted">{d.shown} of {d.total} deals shown. {GRADE_WORDS} The three parts are always shown together; the overall figure only beside them. A part with data on less than all of its inputs says so.</p>
       {d.anyDeals ? null : <p className="muted">No deals yet. Start one below.</p>}

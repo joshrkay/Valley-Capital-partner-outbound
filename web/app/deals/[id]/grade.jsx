@@ -2,6 +2,7 @@
 // and an overall figure only ever beside them. Words only. A part with too little data says so and shows no points; a part that cannot apply says why.
 // "on N% of inputs" always stands beside a band when a part had data on less than all of its inputs. Grade under these assumptions. Not advice.
 import { gradeStanding, BAND_WORD, BAND_CHIP, PART_TITLE, PART_ABOUT, BASIS_WORDS, GRADE_WORDS, NOT_ENOUGH, NOT_APPLICABLE, TIER_WORDS, coverageWords, componentValue, sourceWords, dateWords } from '../../../lib/deals-view.mjs';
+import { SAVED_RUN_LINE } from '../../../lib/deals-area.mjs';
 import { Chip, Note, Disclosure } from '../../ui.jsx';
 
 const SOURCE_WORDS = { public_record: 'Public record', bank_tape: 'Bank\'s tape', broker: 'Broker', cmbs_filing: 'CMBS filing', sba_504: 'SBA 504 file', principal_estimate: 'Principal\'s estimate' };
@@ -63,6 +64,7 @@ export default function Grade({ d }) {
       <h2 id="h-grade">Grade {g.provisional ? <Chip kind="new">Provisional</Chip> : null}</h2>
       <p className="muted small">{GRADE_WORDS} Three parts, side by side, each with its own weight on data. The overall figure is never shown without them.</p>
       {d.chosen ? <Note tone="info" role="note"><span>Place and position are frozen with saved run {d.chosen.n}, made under grade rules <code>{g.rulesHash ?? 'unknown'}</code>. The holder part is live.</span></Note> : null}
+      {d.chosen ? <p className="small muted">{SAVED_RUN_LINE}</p> : null}
       {g.rulesChanged ? <Note tone="warn" role="note"><span><b>The grade rules have changed since this run was saved.</b> The place and position below are as they were then, with the bands they had then; the holder is read today under today&apos;s rules. There is no overall for this saved run: <a href={`/deals/${d.deal.id}`}>see the current grade on the deal&apos;s page</a>.</span></Note> : null}
       <div className="grid2">
         {['place', 'position', 'holder'].map((p) => <Part key={p} name={p} part={g.parts[p]} d={d} />)}

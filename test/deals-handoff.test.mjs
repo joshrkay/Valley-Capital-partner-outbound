@@ -249,12 +249,12 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs'];
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
-  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs',   // the web side
+  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs',   // the web side
   'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
-  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx',
+  'web/app/deals/board.jsx', 'web/app/deals/move-forms.jsx', 'web/app/deals/[id]/stage-panel.jsx', 'web/app/deals/[id]/area-panel.jsx',
 ]);
 const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
 const NODE_OK = new Set(['node:fs', 'node:path', 'node:crypto', 'node:url']);   // the built-ins the deal-side files use today
@@ -279,7 +279,7 @@ export function stripComments(text, blank = false) {
   }
   return out;
 }
-const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+const ENGINE_OK = new Set(['src/area.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,
@@ -363,6 +363,9 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
     ['web/app/deals/page.jsx', "const s = new WebSocket('wss://example.test');"],
     ['web/app/deals/[id]/grade.jsx', "navigator.sendBeacon('/x', 'y');"],
     ['src/dealfields.mjs', "const u = new URL('https://example.test');"],
+    ['web/lib/deals-ops.mjs', "import { runArea } from '../../src/sources/area.mjs';"],
+    ['web/lib/deals-area.mjs', "import { planArea } from '../../src/sources/area.mjs';"],
+    ['web/app/deals/[id]/area-panel.jsx', "const m = await engine('src/sources/area.mjs');"],
     ['src/deals.mjs', "const m = process.getBuiltinModule('node:child_process');"],
     ['src/deals.mjs', "const b = process.binding('tcp_wrap');"],
     ['web/lib/deals-view.mjs', "const s = new EventSource('/x');"],
@@ -394,7 +397,7 @@ test('no file under src/ uses a dynamic import or require with an argument that 
 // ---- What the deal-side modules pull in, followed in turn ---------------------------------------------------------------------------------------------------
 // The closure of static imports, plain-string dynamic imports and engine('src/...') paths, starting from the deal-side modules and pages. None of the modules
 // that call a model, send, draft, research, or run a model-facing action may be in it.
-const DENY = ['src/gmailsend.mjs', 'src/model.mjs', 'src/draft.mjs', 'src/research.mjs', 'src/mailbox.mjs', 'src/calls.mjs', 'src/sweep.mjs', 'src/triage.mjs', 'src/score.mjs', 'src/routes.mjs', 'src/people.mjs', 'src/contactbook.mjs', 'src/senders.mjs'];
+const DENY = ['src/gmailsend.mjs', 'src/model.mjs', 'src/draft.mjs', 'src/research.mjs', 'src/mailbox.mjs', 'src/calls.mjs', 'src/sweep.mjs', 'src/triage.mjs', 'src/score.mjs', 'src/routes.mjs', 'src/people.mjs', 'src/contactbook.mjs', 'src/senders.mjs', 'src/sources/area.mjs'];   // the area fetcher: the deal-side pages may import src/area.mjs (pure) and never this one
 export function closureOf(seeds, read = (f) => (existsSync(join(ROOT, f)) ? readFileSync(join(ROOT, f), 'utf8') : null)) {
   const seen = new Map();   // file -> the file that first imported it
   const queue = seeds.map((f) => [f, null]);
@@ -425,6 +428,11 @@ test('followed in turn, what the deal-side modules and pages import reaches no m
   const fake = closureOf(['src/deals.mjs'], (f) => tree[f] ?? null);
   assert.ok(fake.has('src/gmailsend.mjs'));
   assert.equal(fake.get('src/gmailsend.mjs'), 'src/helper.mjs');
+  // The area fetcher is denied too: a deal-side file that reached src/sources/area.mjs (it makes outbound requests) is caught, with the path that pulled it in.
+  const viaArea = closureOf(['web/lib/deals-ops.mjs'], (f) => ({ 'web/lib/deals-ops.mjs': "import { x } from '../../src/area.mjs'; await engine('src/sources/area.mjs');" }[f] ?? null));
+  assert.ok(viaArea.has('src/sources/area.mjs') && DENY.includes('src/sources/area.mjs'));
+  assert.ok(!closure.has('src/sources/area.mjs'), 'the real closure never reaches the area fetcher');
+  assert.ok(closure.has('src/area.mjs'), 'the pure area module is in the closure, and allowed');
   const viaEngine = closureOf(['web/lib/deals-ops.mjs'], (f) => ({ 'web/lib/deals-ops.mjs': "await engine('src/model.mjs');" }[f] ?? null));
   assert.ok(viaEngine.has('src/model.mjs'));
   // Known and not asserted either way here: src/loans.mjs (for loadDocuments, documentDate and loanParcelsRel) pulls in src/candidates.mjs (loadAliases),
