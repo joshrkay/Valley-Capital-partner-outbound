@@ -27,7 +27,7 @@ The queue has an independent collateral-fit gate. The rubric in `origination-rub
 
 Follow `docs/submarket-data-sources.md` manual-report route first. No broker, tourism or licensed vendor is contacted by this feature, and no source is approved implicitly. A principal verifies the publisher's internal retention and use rights, reads the report by hand, and records only permitted aggregate figures. A vendor license, private report or published PDF does not by itself grant rights. Do not use reports with unclear rights. All numbers and names below are invented test examples.
 
-Prepare a JSON array in a private folder outside the repository, one record per metric (never copy entire source documents, individual lease terms, property financials, borrower details or marketing commentary):
+Prepare a JSON array in a private folder outside both the repository and OUTBOUND_DATA_DIR (the platform snapshot copies every private data-folder document), one record per metric (never copy entire source documents, individual lease terms, property financials, borrower details or marketing commentary):
 
 ```json
 [
@@ -51,7 +51,7 @@ Prepare a JSON array in a private folder outside the repository, one record per 
 ]
 ```
 
-Then privately import: `outbound opportunities market-import --from-file /private/path/approved-benchmarks.json --by "Approving Principal"`. The importer validates every record before writing. It refuses missing approval, unsupported sector/metro/scope/metric, wrong units, invalid dates/future periods, and conflicting values at the same source identity. It emits counts only. Reimporting unchanged records is idempotent. Keep the data in `OUTBOUND_DATA_DIR/market-evidence/benchmarks.json`; never commit it. For the private dashboard, transfer the authorized data through the existing principal platform snapshot workflow.
+Then privately import: `outbound opportunities market-import --from-file /private/path/approved-benchmarks.json --by "Approving Principal"`. The importer accepts only a regular JSON file no larger than 2 MiB and validates every record before writing. It refuses missing approval, unsupported sector/metro/scope/metric, wrong units, invalid dates/future periods, and conflicting values at the same source identity. It emits counts only. Reimporting unchanged records is idempotent. Keep the data in `OUTBOUND_DATA_DIR/market-evidence/benchmarks.json`; never commit it. For the private dashboard, transfer the authorized data through the existing principal platform snapshot workflow.
 
 Supported scope:
 - `metro`: code exactly the stated CBSA.

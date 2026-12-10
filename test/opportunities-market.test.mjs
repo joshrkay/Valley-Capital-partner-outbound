@@ -58,12 +58,16 @@ test('private CLI imports a permitted synthetic report and selected collateral r
  const {mkdirSync,writeFileSync}=await import('node:fs');
  const {execFileSync}=await import('node:child_process');
  const dir=mkdtempSync(join(tmpdir(),'market-cli-'));
+ const inputDir=mkdtempSync(join(tmpdir(),'market-cli-input-'));
  try {
-  const file=join(dir,'approved-input.json');
+  const file=join(inputDir,'approved-input.json');
   writeFileSync(file,JSON.stringify([metric()]));
   const env={...process.env,OUTBOUND_DATA_DIR:dir};
   const run=(...args)=>JSON.parse(execFileSync(process.execPath,['cli.mjs','opportunities',...args],{cwd:new URL('..',import.meta.url),env,encoding:'utf8'}));
   assert.equal(run('market-import','--from-file',file,'--by','Example Principal').added,1);
+  const colocated=join(dir,'raw-input.json');
+  writeFileSync(colocated,JSON.stringify([metric()]));
+  assert.throws(()=>run('market-import','--from-file',colocated,'--by','Example Principal'),/outside both/);
   mkdirSync(join(dir,'sources/edgar'),{recursive:true});
   const key='cmbs:2222222:1';
   writeFileSync(join(dir,'sources/edgar/loans.json'),JSON.stringify({[key]:{key,cik:'2222222',assetNumber:'1',assetLevel:true,period:'2026-09-30',
@@ -72,7 +76,7 @@ test('private CLI imports a permitted synthetic report and selected collateral r
   assert.equal(detail.benchmarks.properties[0].benchmarks[0].value,150);
   assert.equal(detail.marketLiquidity.status,'unknown');
   assert.equal(detail.fit.rubric.approved,false);
- } finally {rmSync(dir,{recursive:true,force:true});}
+ } finally {rmSync(dir,{recursive:true,force:true});rmSync(inputDir,{recursive:true,force:true});}
 });
 test('conflicting values from the same source and period are rejected instead of overwritten',()=>{
  const dir=mkdtempSync(join(tmpdir(),'market-conflict-'));
