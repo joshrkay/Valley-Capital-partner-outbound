@@ -88,10 +88,11 @@ export const NOT_APPLICABLE = 'Not applicable';
 // "on 75% of inputs": always beside a band when the part had data on less than all of its inputs.
 export const coverageWords = (part) => (part && part.coveragePercent !== null && part.coveragePercent !== undefined && part.coveragePercent < 100 ? `on ${part.coveragePercent}% of inputs` : '');
 // A part in one line: "Strong 90.8, on 75% of inputs" / "Not enough data" / "Not applicable".
+export const GRADE_UNAVAILABLE = 'Grade unavailable: the grade rules could not be read';
 export function partLine(part) {
   if (!part) return NA;
   if (part.status === 'not_applicable') return NOT_APPLICABLE;
-  if (part.status === 'not_enough_data') return NOT_ENOUGH;
+  if (part.status === 'not_enough_data') return part.readFailed ? `${NOT_ENOUGH} (the bank score could not be read)` : NOT_ENOUGH;
   return [`${BAND_WORD[part.band]} ${part.points.toFixed(1)}`, coverageWords(part)].filter(Boolean).join(', ');
 }
 // What a component's value looks like, in words and units.
@@ -114,11 +115,20 @@ export function componentValue(c, d = {}) {
 }
 // The list's three parts and the overall beside them, as text a cell shows.
 export function gradeCells(grade) {
-  if (!grade) return null;
+  if (!grade || grade.unavailable) return null;
   const o = grade.overall;
   return {
     parts: ['place', 'position', 'holder'].map((p) => ({ key: p, title: PART_TITLE[p], text: partLine(grade.parts[p]), status: grade.parts[p].status, band: grade.parts[p].band ?? null })),
     overall: o?.status === 'ok' ? `Overall ${BAND_WORD[o.band].toLowerCase()} ${o.points.toFixed(1)}${o.coveragePercent < 100 ? `, on ${o.coveragePercent}% of inputs` : ''}, beside the three parts` : 'Overall: not enough data',
     provisional: !!grade.provisional,
   };
+}
+
+// What the grade says about how firm it is, in plain words. The "rests only on confirmed values" sentence appears only when at least one part has a grade
+// and every rule value it used is confirmed; a grade where nothing could be graded never claims it.
+export function gradeStanding(grade) {
+  if (!grade || grade.unavailable) return { kind: 'unavailable', text: GRADE_UNAVAILABLE };
+  if (!grade.graded) return { kind: 'none', text: 'Nothing could be graded yet: every part has too little data, so there is no grade and no rule value to confirm for it.' };
+  if (grade.provisional) return { kind: 'provisional', text: `Why this grade is provisional (${grade.provisionalBecause.length})` };
+  return { kind: 'confirmed', text: 'This grade rests only on confirmed values.' };
 }

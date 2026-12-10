@@ -27,7 +27,8 @@ const plain = (errors) => errors.join(' ');
 // holder part says "not enough data" while the page still renders.
 export const BANK_COLUMNS = 'key,tier,score,distress,fit,timing,provisional,period,filtered';
 export async function bankRows(rest, certs, { withName = false } = {}) {
-  const keys = [...new Set((certs ?? []).map(String).filter((c) => /^\d{1,6}$/.test(c)).map((c) => `fdic:${c}`))];
+  const { grade } = await mods();
+  const keys = [...new Set((certs ?? []).map((c) => grade.certKey(c)).filter(Boolean))];   // a certificate is a number: 012345 is fdic:12345
   if (!keys.length) return { rows: new Map(), error: false };
   if (!rest?.get) return { rows: new Map(), error: true };
   try {
@@ -36,9 +37,13 @@ export async function bankRows(rest, certs, { withName = false } = {}) {
   } catch { return { rows: new Map(), error: true }; }
 }
 const certOf = (deal) => deal?.loan?.fdicCert?.value ?? null;
+// The grade rules, or null when the file cannot be read or is not valid: the pages then say "Grade unavailable" and the calculator carries on. Nothing of the
+// file or of the error is passed on. `loadGrade` is a test's way to hand in a broken loader.
+export const GRADE_UNAVAILABLE = { unavailable: true, text: 'Grade unavailable: the grade rules could not be read' };
+const gradeInputs = (grade, loadGrade) => { try { return (loadGrade ?? grade.loadGradeInputs)(); } catch { return null; } };
 
 // ---- The list -----------------------------------------------------------------------------------------------------------------------
-export async function dealsList(client, { now = new Date(), rest = null } = {}) {
+export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
   const snap = await client.load(uow.LOADS.dealShow);   // the deals and the stored CMBS loans the comparables are built from
   const rules = uw.loadUnderwriting();
@@ -47,18 +52,19 @@ export async function dealsList(client, { now = new Date(), rest = null } = {}) 
     .map(([, d]) => d)
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
   const t = todayOf(now);
-  const gi = grade.loadGradeInputs();
+  const gi = gradeInputs(grade, loadGrade);
   const c = comps.buildComps({ loans: snap.docs['sources/edgar/loans.json'] ?? {}, rules: rules.comps, now: t });
   const banks = await bankRows(rest, rows.map(certOf));
-  const gradeOf = (d) => {
-    const result = uw.underwrite({ deal: d, rules, now: t });
+  const gradeOf = (d, result) => {
+    if (!gi) return GRADE_UNAVAILABLE;
     const group = d.property?.metro && d.property?.type ? comps.compsFor(c, d.property.metro, d.property.type) : null;
     const cert = certOf(d);
-    return grade.gradeDeal({ deal: d, result: result.ok === false ? null : result, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount, bank: cert ? banks.rows.get(`fdic:${cert}`) ?? null : null, bankError: banks.error, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t });
+    return grade.gradeDeal({ deal: d, result: result.ok === false ? null : result, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount, bank: cert ? banks.rows.get(grade.certKey(cert)) ?? null : null, bankError: banks.error, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t });
   };
   return {
     today: todayOf(now),
-    rows: rows.map((d) => { try { return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t }), grade: gradeOf(d) }; } catch { return { ok: false, deal: d, title: fields.titleOf(d), summary: null, grade: null }; } }),
+    // The calculator runs once per deal and its result is shared by the summary and the grade.
+    rows: rows.map((d) => { try { const result = uw.underwrite({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: fields.titleOf(d), summary: null, grade: null }; } }),
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label })),
   };
@@ -66,7 +72,7 @@ export async function dealsList(client, { now = new Date(), rest = null } = {}) 
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null } = {}) {
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null } = {}) {
   const { uow, deals, fields, uw, comps, grade } = await mods();
   idOf(id);
   const snap = await client.load(uow.dealShowLoads(id));
@@ -81,17 +87,18 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const group = deal.property?.metro && deal.property?.type ? comps.compsFor(c, deal.property.metro, deal.property.type) : null;
   // The grade: today's, from the deal, today's run, the comparables and the bank row read through the principal's own reader; or, for a saved run, its
   // frozen place and position parts with the holder part read live now. Recomputed on every read; stored nowhere on the deal.
-  const gi = grade.loadGradeInputs();
+  const gi = gradeInputs(grade, loadGrade);
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
-  const bank = cert ? banks.rows.get(`fdic:${cert}`) ?? null : null;
-  const common = { deal, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t, bank, bankError: banks.error };
-  const gradeShown = chosen?.grade
-    ? grade.gradeFromRun({ frozen: chosen.grade, ...common })
-    : chosen ? null
-      : grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount });
+  const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
+  const common = gi && { deal, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: t, bank, bankError: banks.error };
+  const gradeShown = chosen && !chosen.grade
+    ? { unavailable: true, text: chosen.gradeUnavailable ? 'Grade unavailable: the grade rules could not be read when this run was saved' : 'This saved run has no grade stored with it' }
+    : !gi ? GRADE_UNAVAILABLE
+      : chosen ? grade.gradeFromRun({ frozen: chosen.grade, ...common, rulesHash: gi.rulesHash })
+        : grade.gradeDeal({ ...common, result: live.ok === false ? null : live, comps: group, compsConfirmed: uw.compsConfirmed(rules), minCount: rules.comps.minCount });
   return {
-    today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi.rulesHash, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
@@ -136,12 +143,12 @@ export async function saveDealInputs(client, { id, get, by }) {
   return result;
 }
 
-export async function saveDealRun(client, { id, by }) {
+export async function saveDealRun(client, { id, by, loadGrade = null }) {
   const { uow, deals } = await mods();
   const store = await engine('src/store.mjs');
   idOf(id);
   const who = need(by, 'Who saved the run');
   // The unit of work loads the deal, its runs and the stored CMBS loans (dealShowLoads): the loans give the comparables the frozen grade reads.
-  const { result } = await client.unitOfWork(uow.dealShowLoads(id), (dir) => deals.saveRun({ dir, id, by: who, now: new Date().toISOString(), loans: store.readJson(join(dir, 'sources', 'edgar', 'loans.json'), null) }), { retries: 0 });
+  const { result } = await client.unitOfWork(uow.dealShowLoads(id), (dir) => deals.saveRun({ dir, id, by: who, now: new Date().toISOString(), loans: store.readJson(join(dir, 'sources', 'edgar', 'loans.json'), null), ...(loadGrade ? { loadGrade } : {}) }), { retries: 0 });
   return result;
 }

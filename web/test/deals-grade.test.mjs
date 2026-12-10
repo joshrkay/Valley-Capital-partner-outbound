@@ -99,7 +99,7 @@ test('a bank row that cannot be read gives "not enough data" for the holder and 
   const broken = { get: async () => { throw new Error('the database is down'); } };
   const p = await ops.dealPage(client, id, { now: NOW, rest: broken });
   assert.equal(p.grade.parts.holder.status, 'not_enough_data');
-  assert.match(p.grade.parts.holder.reason, /could not be read just now/);
+  assert.match(p.grade.parts.holder.reason, /^The bank score could not be read\.$/);
   assert.equal(p.grade.parts.place.status, 'ok');
   assert.equal(p.grade.overall.status, 'ok');
   assert.deepEqual(p.grade.overall.basis, ['place', 'position']);
@@ -189,4 +189,132 @@ test('the pages say "Grade under these assumptions. Not advice.", show the cover
   const view = readFileSync(join(WEB, 'lib/deals-view.mjs'), 'utf8');
   assert.match(view, /Strong[^\n]*Fair[^\n]*Weak/);
   assert.doesNotMatch(view.slice(view.indexOf('The grade (src/dealgrade.mjs)')), /recommend|should bid|good deal/i);
+});
+
+// ---- Fix round 1 ---------------------------------------------------------------------------------------------------------------------------------------------
+import { gradeStanding, GRADE_UNAVAILABLE } from '../lib/deals-view.mjs';
+
+const makeDeal = async (client, fake, over = {}) => {
+  const { id } = await ops.createDeal(client, { get: getter({ type: 'hospitality', metro: '12420' }), by: 'Pat Example' });
+  await ops.saveDealInputs(client, { id, get: getter({ ...src(id, over), ...stale(fake, id) }), by: 'Pat Example' });
+  return id;
+};
+const bank = (cert, over = {}) => ({ ...BANK, key: `fdic:${cert}`, name: `Example Bank ${cert}`, metros: ['12420'], sectors: [], item: {}, card: null, run_id: 'r', updated_at: 'x', ...over });
+
+test('two deals with two banks: each gets its own bank on the list and on the deal page, and a row for another bank is ignored; a certificate typed with a leading zero is the same bank', async () => {
+  const { fake, client, rest } = await world();
+  fake.candidates.set('fdic:11111', bank('11111', { distress: 0, timing: 0, tier: 'A', score: 80 }));
+  const second = await makeDeal(client, fake, { 'v:loan.fdicCert': '011111' });
+  assert.equal(fake.docs.get(`deals/${second}.json`).body.loan.fdicCert.value, '11111', 'stored as a number');
+  const l = await ops.dealsList(client, { now: NOW, rest });
+  const byCert = Object.fromEntries(l.rows.map((r) => [r.deal.loan.fdicCert.value, r.grade.parts.holder]));
+  assert.equal(byCert['99999'].bank.key, 'fdic:99999');
+  assert.equal(byCert['11111'].bank.key, 'fdic:11111');
+  assert.equal(byCert['99999'].points, 68.9);
+  assert.notEqual(byCert['11111'].points, 68.9);
+  const last = fake.calls.filter((c) => c.path === 'candidates').at(-1).query.key;
+  assert.deepEqual(last.slice(4, -1).split(',').sort(), ['fdic:11111', 'fdic:99999'], 'one request for both');
+  const p2 = await ops.dealPage(client, second, { now: NOW, rest });
+  assert.equal(p2.grade.parts.holder.bank.name, 'Example Bank 11111');
+  // A reader that hands back the wrong bank's row (or a longer number) gives no row.
+  const wrong = { get: async () => [bank('99999'), bank('111110')] };
+  assert.equal((await ops.dealPage(client, second, { now: NOW, rest: wrong })).grade.parts.holder.status, 'not_enough_data');
+  const l2 = await ops.dealsList(client, { now: NOW, rest: wrong });
+  const h = Object.fromEntries(l2.rows.map((r) => [r.deal.loan.fdicCert.value, r.grade.parts.holder.status]));
+  assert.deepEqual(h, { 99999: 'ok', 11111: 'not_enough_data' });
+});
+
+test('a failed bank read says it failed on the list and on the deal page, apart from a bank with no row, and the overall still shows its coverage', async () => {
+  const { fake, client, rest, id } = await world();
+  const broken = { get: async () => { throw new Error('down'); } };
+  const l = await ops.dealsList(client, { now: NOW, rest: broken });
+  const cells = gradeCells(l.rows[0].grade);
+  assert.equal(cells.parts[2].text, 'Not enough data (the bank score could not be read)');
+  assert.match(cells.overall, /^Overall (strong|fair|weak) \d+\.\d, on 75% of inputs, beside the three parts$/);
+  const p = await ops.dealPage(client, id, { now: NOW, rest: broken });
+  assert.equal(p.grade.parts.holder.reason, 'The bank score could not be read.');
+  // A bank with no row says something else.
+  fake.candidates.delete('fdic:99999');
+  const none = await ops.dealPage(client, id, { now: NOW, rest });
+  assert.match(none.grade.parts.holder.reason, /No stored bank score was found/);
+  assert.equal(gradeCells((await ops.dealsList(client, { now: NOW, rest })).rows[0].grade).parts[2].text, 'Not enough data');
+});
+
+test('a bad dealgrade.json does not stop the calculator: the list and the deal page render with "Grade unavailable", and a run still saves without a frozen grade', async () => {
+  const { fake, client, rest, id } = await world();
+  const bad = () => { throw new Error('SHOULD NOT APPEAR: the file said { "secret": 1 }'); };
+  const l = await ops.dealsList(client, { now: NOW, rest, loadGrade: bad });
+  assert.equal(l.rows.length, 1);
+  assert.deepEqual(l.rows[0].grade, ops.GRADE_UNAVAILABLE);
+  assert.equal(l.rows[0].grade.text, 'Grade unavailable: the grade rules could not be read');
+  assert.equal(gradeCells(l.rows[0].grade), null);
+  assert.ok(l.rows[0].summary.baseValue > 0, 'the calculator\'s own figures are unaffected');
+  const p = await ops.dealPage(client, id, { now: NOW, rest, loadGrade: bad });
+  assert.equal(p.grade.unavailable, true);
+  assert.ok(p.live.exits.foreclose.ok, 'and so are the outputs');
+  assert.doesNotMatch(JSON.stringify(p.grade), /SHOULD NOT APPEAR|secret/);
+  const r = await pages.dealData({ denied: false, client, rest, principal: { name: 'Pat Example' } }, id, undefined);
+  assert.equal(r.kind, 'ok');
+  // Saving a run still works, with the short marker.
+  const saved = await ops.saveDealRun(client, { id, by: 'Pat Example', loadGrade: bad });
+  assert.equal(saved.n, 1);
+  const run = fake.docs.get(`deals/${id}/run-0001.json`).body;
+  assert.equal(run.grade, undefined);
+  assert.equal(run.gradeUnavailable, 'The grade rules could not be read when this run was saved.');
+  assert.doesNotMatch(JSON.stringify(run), /SHOULD NOT APPEAR|secret/);
+  assert.ok(run.result.exits.foreclose.ok);
+  const view = await ops.dealPage(client, id, { now: NOW, rest, run: '1' });
+  assert.equal(view.grade.unavailable, true);
+  assert.match(view.grade.text, /could not be read when this run was saved/);
+  // The unit of work that saved it wrote the deal and its run file and nothing else.
+  assert.deepEqual([...fake.docs.keys()].filter((k) => !k.startsWith('deals/') && k !== 'sources/edgar/loans.json'), []);
+  assert.equal(fake.docs.get('sources/edgar/loans.json').version, 1, 'the stored CMBS loans were loaded, not written');
+});
+
+test('the sparse deal says nothing could be graded, never that it rests on confirmed values; the confirmed sentence needs a graded part and every used path confirmed', async () => {
+  const { client, rest } = setup();
+  const { id } = await ops.createDeal(client, { get: getter({ type: 'retail', metro: '38060' }), by: 'Pat Example' });
+  const p = await ops.dealPage(client, id, { now: NOW, rest });
+  assert.equal(p.grade.graded, false);
+  assert.deepEqual(p.grade.provisionalBecause, ['minShare']);
+  const s = gradeStanding(p.grade);
+  assert.equal(s.kind, 'none');
+  assert.match(s.text, /^Nothing could be graded yet: every part has too little data/);
+  assert.doesNotMatch(s.text, /confirmed values/);
+  // Confirming minShare does not turn "nothing graded" into "rests on confirmed values".
+  assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).kind, 'none');
+  assert.deepEqual(gradeStanding({ graded: true, provisional: false, provisionalBecause: [] }), { kind: 'confirmed', text: 'This grade rests only on confirmed values.' });
+  assert.equal(gradeStanding({ graded: true, provisional: true, provisionalBecause: ['bands', 'minShare'] }).text, 'Why this grade is provisional (2)');
+  assert.equal(gradeStanding({ unavailable: true }).text, GRADE_UNAVAILABLE);
+  // The page file shows the confirmed sentence only through gradeStanding, and the neutral words when nothing was graded.
+  const jsx = readFileSync(join(WEB, 'app/deals/[id]/grade.jsx'), 'utf8');
+  assert.match(jsx, /standing\.kind === 'confirmed'/);
+  assert.match(jsx, /standing\.kind === 'none'/);
+  assert.doesNotMatch(jsx, /rests only on confirmed values/, 'the sentence lives in one place, behind the check');
+});
+
+test('a saved run read under changed grade rules shows the frozen parts and a notice, and no overall; under the same rules, as before', async () => {
+  const { client, rest, id } = await world();
+  await ops.saveDealRun(client, { id, by: 'Pat Example' });
+  const same = await ops.dealPage(client, id, { now: NOW, rest, run: '1' });
+  assert.equal(same.grade.rulesChanged, false);
+  assert.equal(same.grade.overall.status, 'ok');
+  const real = (await import('../../src/dealgrade.mjs')).loadGradeInputs();
+  const changed = await ops.dealPage(client, id, { now: NOW, rest, run: '1', loadGrade: () => ({ ...real, rulesHash: '0123456789abcdef', rules: { ...real.rules, bands: { ...real.rules.bands, fairFrom: 55, strongFrom: 60 } } }) });
+  assert.equal(changed.grade.rulesChanged, true);
+  assert.equal(changed.grade.overall, null);
+  assert.deepEqual([changed.grade.parts.place.band, changed.grade.parts.position.band], [same.grade.parts.place.band, same.grade.parts.position.band], 'the bands they had then');
+  const jsx = readFileSync(join(WEB, 'app/deals/[id]/grade.jsx'), 'utf8');
+  assert.match(jsx, /The grade rules have changed since this run was saved\./);
+  assert.match(jsx, /No overall for this saved run, because the grade rules have changed since it was saved\./);
+  assert.match(jsx, /part\.status === 'ok' \? <p className="small muted">Live:/, 'the live note is only for a holder that has a grade');
+});
+
+test('a holder that is not a bank says why, and says the typed certificate is not used', async () => {
+  const { fake, client, rest } = setup();
+  const id = await makeDeal(client, fake, { holderKind: 'other' });
+  const p = await ops.dealPage(client, id, { now: NOW, rest });
+  assert.equal(p.grade.parts.holder.reason, 'The bank score covers banks only, so a holder that is not a bank cannot be graded on it.');
+  assert.equal(p.grade.parts.holder.note, 'The FDIC certificate on the deal is not used, because the holder is not a bank.');
+  assert.match(readFileSync(join(WEB, 'app/deals/[id]/grade.jsx'), 'utf8'), /\{part\.note \? /);
 });

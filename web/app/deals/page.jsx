@@ -45,6 +45,7 @@ export default async function Deals() {
                       <td>{x.ranOn ? <>{dateWords(x.ranOn)} {x.notWorked ? <span className="muted small">{NOT_WORKED_OUT}</span> : <Chip kind={x.provisional ? 'new' : 'done'}>{x.provisional ? 'Provisional' : 'Final'}</Chip>}</> : <span className="muted">None saved</span>}</td>
                       <td className="small">{(() => {
                         const g = gradeCells(r.grade);
+                        if (r.grade?.unavailable) return <span className="muted">{r.grade.text}</span>;
                         return g ? (
                           <>
                             {g.parts.map((p) => <div key={p.key}>{p.title}: <b>{p.text}</b></div>)}
