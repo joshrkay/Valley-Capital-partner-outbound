@@ -144,10 +144,13 @@ items; no model-facing action can load the book (`LOADS`, `src/uow.mjs`).
 **Refused, no override: contact details in item text, in two tiers.** Real-syntax addresses and phone-shaped numbers are refused; anything spelled out to
 get round that is a reminder only, stored under the flag with who and when.
 - *Refused, flag or no flag:* an email address in real syntax (after NFKC, and after `%40`, `&#64;`, `&#x40;` and `&commat;` are read as an at sign;
-  the domain starts with a letter, so "note@85" is not one); a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash
+  a domain with a dot may start with a letter or a digit ("jordan@53.com"), one with no dot must start with a letter, so "note@85" is not one; an
+  address in brackets such as "jordan@[192.0.2.1]", and "jordan @ samplebank.com" with spaces around the at sign and a real domain, are refused too); a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash
   as a separator): 10 to 15 digits in a run that is one long group, starts with a plus, has a bracketed area code, or is at most five groups ending in a
   group of four digits or more, or the seven-digit 3-4 form. "Branches 101 102 103 104 105 are closing" is not a phone number.
-- *Needs the flag, never refused:* "at ... dot ..." forms, digits written as words, a street address (a number, capitalised words and a capitalised
+- *Needs the flag, never refused:* "at ... dot ..." forms, digits written as words, ten to fifteen digits in groups of four or fewer that are not
+  phone-shaped ("555 867 53 09", "5 5 5 8 6 7 5 3 0 9"; a space, `_ · − ~ : | \ ・` and the usual marks all count as separators; the message says it looks
+  like a phone number written out; "Branches 101 102 103 104 105 are closing" is stored with the flag), a street address (a number, capitalised words and a capitalised
   street word) and a PO box. "They own 3 strip centers on Main Street" stores freely; "the hotel at 450 Main Street" needs the flag. A property's
   address is fine; where a person lives is not.
 - The strict check (`contactDetail`) stays for the name fields (`--by`) and the people directory. The message says a business address or number
@@ -262,10 +265,15 @@ those phases need, so the document does not change again for them.
 - A rule file that is not valid JSON stops every command at `loadRules()`; the message names the file.
 - Two writes at the same moment can lose one (`saveBook` is a plain write); two single-kind items observed on the same day are ordered by when
   they were recorded.
-- A deletion request looks for an initial with the surname ("j-sample", "sample_j", "jsample") only inside a page address (an http or https
-  address in a text or a field), on each path segment, never in free text. When an initial and a surname spell a word ("lender"), a page address
-  whose segment is exactly that word is removed too. A request typed with one spelling also finds the other spellings of the same person already on
-  file (account, contacts, network, people records); a middle name, "J. Sample" in free text and full-width text are not looked for.
+- A deletion request looks for the first initial (or the first name) with the last word of the name only inside a page address (an http or https
+  address in a text or a field), on each path segment, never in free text. With a separator ("j-sample", "sample_j", "j.sample") it counts anywhere
+  in the address; with none ("jsample", "samplej") only when the segment sits directly under a people section (team, people, staff, leadership,
+  board, bios, profile, authors, lenders, about, ...), so "/wealth/trust" stays when "Tim Rust" is forgotten and "/team/trust" does not.
+  Trailing marks (`. , ; : ! ? ) ] } ' "`) are not read as part of the address. The pair is the first and last word as typed: the surname's initial
+  with the first name ("s-jordan") is never read, and a request typed surname-first relies on the natural spelling being on file. A request typed with one spelling also finds the other spellings of the same person already on
+  file (account, contacts, network, people records) when every word of that spelling is already a word of the typed name (accents, order and a comma do
+  not matter; a second-script part, a middle name or any extra word makes it someone else); a middle name, "J. Sample" in free text and full-width text are not looked for.
+- Only double and typographic quotation marks are recognised as a quotation; a single-quoted quotation is not.
 - English only.
 
 ## Decisions for a principal and counsel

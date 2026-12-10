@@ -35,7 +35,7 @@ const EMAIL_AT_DOMAIN = new RegExp(`[\\w.+-]+\\s*[[({<]?\\s*\\bat\\b\\s*[\\])}>]
 const DOT_DOMAIN = new RegExp(`\\b[\\w-]{2,}\\s*(?:[[({<]\\s*dot\\s*[\\])}>]|\\bdot\\b)\\s*${TLD}\\b`, 'i');                       // acmebank dot test
 const DATE_FORMS = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g;
 const MONEY = /\$\s?[\d,.]+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g;
-const PHONE_RUN = /\+?\(?\d[\d\s().\/-]{4,}\d/g;                                                                               // digits with any of the usual separators between them
+const PHONE_RUN = /\+?\(?\d[\d\s().\/_·−~:|\\・-]{4,}\d/g;                                                                               // digits with any of the usual separators between them
 const SHORT_PHONE = /(?<![\d$,.-])\d{3}[\s.-]\d{4}(?!\d)/;                                                                     // 555 0100
 const DIGIT_WORDS = /(?:\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b[\s,.-]*){7,}/i;                            // five five five, zero one zero ...
 const YEAR = /^(?:19|20)\d\d$/;
@@ -77,16 +77,20 @@ export function contactDetail(text) {
 }
 // ---- Contact details in an ITEM's text: two tiers -------------------------------------------------------------------------------------------
 // contactDetail (above) stays strict: it is used for the name fields and for the people directory. For the text of an item there are two tiers.
-//   Refused, flag or no flag: an email address in real syntax (after NFKC and after %40, &#64;, &#x40; and &commat; are read as @; the domain
-//   starts with a letter, so "note@85" is not one), and a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash is a
+//   Refused, flag or no flag: an email address in real syntax (after NFKC and after %40, &#64;, &#x40; and &commat; are read as @; a domain with
+//   a dot may start with a letter or a digit ("jordan@53.com"), one without a dot must start with a letter, so "note@85" is not one; an address in
+//   brackets ("jordan@[192.0.2.1]") and "jordan @ samplebank.com" with spaces around the @ and a real domain count too), and a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash is a
 //   separator): 10 to 15 digits in a run that is one long group, or starts with a plus, or has a bracketed area code, or is at most five groups
 //   ending in a group of four digits or more; or the seven-digit 3-4 form. "Branches 101 102 103 104 105 are closing" is not a phone number.
+//   Needs the flag, never refused: ten to fifteen digits in groups of four or fewer that are not phone-shaped ("555 867 53 09", "5 5 5 8 6 7 5 3 0 9"),
+//   with a space, _ · − ~ : | \ ・ or the usual marks between the digits; "Branches 101 102 103 104 105 are closing" is stored under the flag.
 //   Needs the flag, never refused: anything spelled out to get round that ("at ... dot ..."; digits as words), a street address or a PO box.
 //   That is a reminder, not a wall: what is spelled out is stored under the flag, with who and when.
 const digitValue = (c) => { const cp = c.codePointAt(0); let z = cp; while (/\p{Nd}/u.test(String.fromCodePoint(z - 1))) z--; return (cp - z) % 10; };
 const asciiDigits = (s) => s.replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : String(digitValue(c)))).replace(/\p{Pd}/gu, '-');
 const AT_CODES = /%40|&#0*64;|&#x0*40;|&commat;/gi;
-const REAL_EMAIL = /[^\s@<>()[\]]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*/;
+const REAL_EMAIL = /[^\s@<>()[\]]+@(?:[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*|[0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+|\[[0-9A-Fa-f.:]+\])/;
+const SPACED_REAL_EMAIL = /[A-Za-z0-9][\w.+-]*\s*@\s*[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+(?![\w-])/;   // jordan @ samplebank.com (spaces around the @, the domain written with real dots)
 function realPhone(s) {
   const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
   if (SHORT_PHONE.test(t)) return true;
@@ -100,22 +104,35 @@ function realPhone(s) {
   }
   return false;
 }
+function writtenOutNumber(s) {
+  const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
+  for (const m of t.matchAll(PHONE_RUN)) {
+    const groups = m[0].split(/\D+/).filter(Boolean);
+    const digits = groups.join('').length;
+    if (digits < 10 || digits > 15 || groups.some((g) => g.length > 4)) continue;
+    if (groups.length > 1 && groups.every((g) => YEAR.test(g))) continue;
+    return true;
+  }
+  return false;
+}
 function streetAddress(s) {
   for (const m of s.matchAll(STREET)) if (/^[A-Z]/.test(m[2]) && m[1].trim().split(/\s+/).every((w) => /^[A-Z0-9]/.test(w))) return true;   // capitalised words and suffix, for every street word
   return false;
 }
 export function itemDetails(text) {
   const s = asciiDigits(normalise(text).replace(AT_CODES, '@'));
-  if (REAL_EMAIL.test(s)) return { refuse: 'email' };
+  if (REAL_EMAIL.test(s) || SPACED_REAL_EMAIL.test(s)) return { refuse: 'email' };
   if (realPhone(s)) return { refuse: 'phone' };
   if (EMAIL_SPACED.test(s) || EMAIL_SPELLED.test(s) || EMAIL_AT_DOMAIN.test(s) || DOT_DOMAIN.test(s)) return { flag: 'spelled out' };
   if (DIGIT_WORDS.test(s)) return { flag: 'digits as words' };
+  if (writtenOutNumber(s)) return { flag: 'number written out' };
   if (PO_BOX.test(s) || streetAddress(s)) return { flag: 'street address' };
   return {};
 }
 const FLAG_REASON = {
   'spelled out': 'It spells out what looks like an email address ("at ... dot ..."). An address belongs on the account (outbound account), not in an item. If it is not a way to reach a person, add --not-personal; it is then stored with your name and the day.',
   'digits as words': 'It writes numbers as words in a row, which can be a phone number. A phone number belongs on the account (outbound account). If it is not a way to reach a person, add --not-personal; it is then stored with your name and the day.',
+  'number written out': 'It has a run of digits (ten or more, in small groups) that looks like a phone number written out. A phone number belongs on the account (outbound account). If it is not a way to reach a person, add --not-personal; it is then stored with your name and the day.',
   'street address': 'It looks like a street address. A property\'s address is fine; where a person lives or works is not. If it is a property, add --not-personal; it is then stored with your name and the day. If it is a person\'s, leave it out.',
 };
 const DETAIL_REASON = {

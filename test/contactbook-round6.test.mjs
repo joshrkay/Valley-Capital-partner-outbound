@@ -27,7 +27,7 @@ const stored = (text, flag = false) => { const dir = world(); try { return add(d
 
 // ---- C1: contact details, two tiers -------------------------------------------------------------------------------------------------------
 test('ordinary text with a street word or a run of numbers stores freely', () => {
-  for (const t of ['They own 3 strip centers on Main Street and want out.', 'They hold 12 loans on Elm Avenue properties.', 'Branches 101 102 103 104 105 are closing.', 'The note@85 pricing is firm.', 'Pays at par 99.5-100.25 range; due 2026-12-01 and 2027-01-15.', 'The 2025 2026 2027 plan.']) {
+  for (const t of ['They own 3 strip centers on Main Street and want out.', 'They hold 12 loans on Elm Avenue properties.', 'The note@85 pricing is firm.', 'Pays at par 99.5-100.25 range; due 2026-12-01 and 2027-01-15.', 'The 2025 2026 2027 plan.']) {
     const r = stored(t);
     assert.ok(r.id, `${t}: ${r.message ?? ''}`);
     assert.equal(r.notPersonal, undefined, t);
@@ -35,7 +35,7 @@ test('ordinary text with a street word or a run of numbers stores freely', () =>
 });
 
 test('what is spelled out, a street address and a PO box need the flag and are never refused', () => {
-  for (const t of ['The data room is at intralinks dot com.', 'Their problem loan is the hotel at 450 Main Street.', 'Mail goes to PO Box 77, Anytown.', 'Write to jordan at samplebank dot com.', 'Call five five five eight six seven five three oh nine.']) {
+  for (const t of ['The data room is at intralinks dot com.', 'Their problem loan is the hotel at 450 Main Street.', 'Mail goes to PO Box 77, Anytown.', 'Write to jordan at samplebank dot com.', 'Call five five five eight six seven five three oh nine.', 'Branches 101 102 103 104 105 are closing.']) {
     const e = stored(t);
     assert.ok(e instanceof Error && /--not-personal/.test(e.message), `${t}: needs the flag`);
     const r = stored(t, true);

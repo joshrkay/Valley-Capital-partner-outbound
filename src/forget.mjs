@@ -89,7 +89,7 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
       if (l.length >= 2) {
         names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
         names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
-        pairs.push([l[0], l.at(-1)], [l.at(-1), l[0]]);
+        pairs.push([l[0], l.at(-1)]);   // first word, last word, as typed; `segmentHits` checks both orders
       } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
     }
     single.push(...toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`));
@@ -102,26 +102,32 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
   };
   const tests = Object.fromEntries(Object.entries(sets).map(([k, rs]) => [k, rs.map((r) => new RegExp(r.source, r.flags.replace('g', '')))]));
 
-  // A page address (an http:// or https:// token) names the person when one of its path segments spells the initial and the surname, in either
-  // order: as an initial that is its own token next to the surname ("j-sample", "sample_j", "j.sample"), or as one token ("jsample", "samplej")
-  // that is not a word of the institution's own name. Only inside a page address, never in free text, never in a name or alias. Known limit: when
-  // an initial and a surname spell a word ("lender"), a page address whose segment is exactly that word is removed too.
+  // A page address (an http:// or https:// token) names the person when one of its path segments spells the initial (or the first name) and the
+  // last word of the name, in either order: as separate tokens ("j-sample", "sample_j", "j.sample", "jordan-sample"), or, with no separator
+  // ("jsample", "samplej"), only when the segment sits directly under a people section ("/team/jsample") and is not a word of the institution's
+  // own name. Only inside a page address, never in free text, never in a name or alias. The pair is the first and the last word as typed, so a
+  // request typed surname-first ("Sample Jordan") relies on the natural spelling being on file too. Known limit: with a separator, an initial
+  // and a surname that spell two words ("a-sample") are removed too, and a people section not in the list below is not recognised.
+  const PEOPLE_SECTIONS = new Set(['team', 'teams', 'our-team', 'people', 'our-people', 'staff', 'leadership', 'leaders', 'management', 'executives', 'officers', 'directors', 'board', 'bios', 'bio', 'profile', 'profiles', 'authors', 'author', 'lenders', 'bankers', 'advisors', 'experts', 'employees', 'about', 'about-us', 'who-we-are']);
   const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+  const TRAIL = /[.,;:!?)\]}'"]+$/;
   const decode = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
-  const segmentHits = (seg) => {
-    const stem = foldText(decode(seg)).replace(/\.(?:html?|php|aspx?|jsp|shtml|xhtml|cfm|pdf)$/, '');
-    const parts = stem.split(/[-_.+~]+/).filter(Boolean);
-    return pairs.some(([X, Y]) => {
-      return [[...X][0], X].some((i) => (parts.length === 1
-        ? !instToks.has(parts[0]) && (parts[0] === i + Y || parts[0] === Y + i)
-        : parts.some((t, k) => (t === i && parts[k + 1] === Y) || (t === Y && parts[k + 1] === i))));   // the initial, or the whole first name, with the surname
-    });
+  const stemOf = (seg) => foldText(decode(seg)).replace(/\.(?:html?|php|aspx?|jsp|shtml|xhtml|cfm|pdf)$/, '');
+  const segmentHits = (seg, parent = '') => {
+    const parts = stemOf(seg).split(/[-_.+~]+/).filter(Boolean);
+    const under = PEOPLE_SECTIONS.has(stemOf(parent));
+    return pairs.some(([X, Y]) => [[...X][0], X].some((i) => (parts.length === 1
+      ? !instToks.has(parts[0]) && (i === X || under) && (parts[0] === i + Y || parts[0] === Y + i)   // the first name with the surname: anywhere; the initial with it: only under a people section
+      : parts.some((t, k) => (t === i && parts[k + 1] === Y) || (t === Y && parts[k + 1] === i)))));
   };
-  const redactUrl = (u) => {
-    const parts = u.split('/');
-    return parts.map((part, k) => { if (k < 3) return part; const mm = /^([^?#]*)(.*)$/.exec(part); return mm[1] && segmentHits(mm[1]) ? REDACTED + mm[2] : part; }).join('/');
+  // The segments of a page address as [segment, parent segment]; the address, the query and the fragment are left as they are.
+  const segs = (u) => u.split('/').map((part, k) => { const mm = /^([^?#]*)(.*)$/.exec(part); return { k, seg: mm[1], rest: mm[2] }; });
+  const redactUrl = (raw) => {
+    const tail = TRAIL.exec(raw)?.[0] ?? '';
+    const u = tail ? raw.slice(0, -tail.length) : raw;
+    return segs(u).map(({ k, seg, rest }, i, all) => (k < 3 || !seg || !segmentHits(seg, all[i - 1]?.k >= 3 ? all[i - 1].seg : '') ? seg + rest : REDACTED + rest)).join('/') + tail;
   };
-  const urlMentions = (text) => [...String(text).matchAll(URL_RE)].some((mm) => mm[0].split('/').some((part, k) => k >= 3 && /^([^?#]*)/.exec(part)[1] && segmentHits(/^([^?#]*)/.exec(part)[1])));
+  const urlMentions = (text) => [...String(text).matchAll(URL_RE)].some((mm) => { const u = mm[0].replace(TRAIL, ''); const all = segs(u); return all.some(({ k, seg }, i) => k >= 3 && seg && segmentHits(seg, all[i - 1]?.k >= 3 ? all[i - 1].seg : '')); });
   const full = normName(name);
   return {
     redact: (text, level) => {
@@ -205,9 +211,12 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const instSet = new Set(instNames.map(norm));
   // Every spelling of the person that is already on file (the account's person, a known contact, the network, a people record) is searched for
   // too, so a request typed "Jose Garcia" also finds "José García" in their own notes. Only a record `sameName` identifies as them counts.
+  // Another spelling counts only when every word of it is already a word of the typed name (after the guard's folding: accents, order and a
+  // comma do not matter). A second-script part, a middle name or any extra word makes it someone else ("Jordan Sample (王伟)" is not "Jordan Sample").
+  const sameWords = (n, t) => { const have = new Set(nameTokens(t)); const ws = nameTokens(n); return ws.length > 0 && ws.every((w) => have.has(w)); };
   const alsoNames = (() => {
     const out = new Set();
-    const take = (n) => { if (typeof n === 'string' && n.trim() && target.name && n.trim() !== target.name && sameName(n, target.name)) out.add(n.trim()); };
+    const take = (n) => { if (typeof n === 'string' && n.trim() && target.name && n.trim() !== target.name && sameName(n, target.name) && sameWords(n, target.name)) out.add(n.trim()); };
     const safe = (f) => { try { return f(); } catch { return null; } };
     const walk = (x, depth = 0) => { if (depth > 6 || !x || typeof x !== 'object') return; if (Array.isArray(x)) { x.forEach((e) => walk(e, depth + 1)); return; } take(x.name); (Array.isArray(x.aliases) ? x.aliases : []).forEach(take); Object.values(x).forEach((v) => walk(v, depth + 1)); };
     for (const f of listFiles(join(dir, 'accounts'), '.json')) take(safe(() => readJson(join(dir, 'accounts', f), null))?.person?.name);

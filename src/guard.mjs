@@ -381,20 +381,23 @@ const MULTI = Object.entries(LETTER_FOLD).filter(([, v]) => v.length > 1).map(([
 export function namePattern(token, mode = 'lower') {
   const chars = [...String(token)];
   let out = '';
+  const letter = (c, upper) => {
+    const alts = [...(VARIANTS[c.toLowerCase()] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
+    return alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+  };
   for (let i = 0; i < chars.length;) {
     const upper = mode === 'upper' || (mode === 'cap' && i === 0);
     const rest = chars.slice(i).join('');
     const multi = MULTI.find(([v]) => rest.startsWith(v));
     if (multi) {
       const [v, ch] = multi;
-      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)})`;
+      // The ligature, the two letters as written, or the two letters each with its accents ("Chloé" is c-h-l-o-é, not c-h-l-œ).
+      const byLetter = [...v].map((x, k) => letter(x, mode === 'upper' || (mode === 'cap' && i + k === 0))).join('');
+      out += `(?:${reEsc(upper ? (mode === 'upper' ? v.toUpperCase() : v[0].toUpperCase() + v.slice(1)) : v)}|${reEsc(upper ? ch.toUpperCase() : ch)}|${byLetter})`;
       i += v.length;
       continue;
     }
-    const c = chars[i];
-    const lc = c.toLowerCase();
-    const alts = [...(VARIANTS[lc] ?? [])].filter((x) => (x === x.toUpperCase() && x !== x.toLowerCase()) === upper);
-    out += alts.length ? `[${reEsc(upper ? c.toUpperCase() : c)}${alts.map(reEsc).join('')}]` : reEsc(upper ? c.toUpperCase() : c);
+    out += letter(chars[i], upper);
     i++;
   }
   return out;

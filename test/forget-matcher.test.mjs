@@ -88,13 +88,17 @@ test('page addresses: the forms of round five still match, and "/trust" at a ban
   for (const t of ['https://acme.test/team/jordan-sample', 'https://acme.test/people/jsample', 'https://acme.test/people/j-sample', 'https://acme.test/people/j.sample', 'https://acme.test/people/sample_jordan', 'https://acme.test/people/samplej', 'https://acme.test/people/sample-j', 'https://acme.test/team/Sample%5Fj/', 'https://acme.test/people/j.sample.html?x=1'])
     assert.equal(m.mentions(t, 'strong'), true, t);
   assert.equal(m.redact('see https://acme.test/people/j.sample.html?x=1 and https://acme.test/people/sample', 'strong'), 'see https://acme.test/people/[removed]?x=1 and https://acme.test/people/sample', 'the segment only; the surname alone does not count');
-  // A request typed "SAMPLE, Jordan" also finds a segment with two people in it.
-  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, {}).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
+  // A segment with two people in it. The pair is the first and last word as typed: a request typed surname-first ("SAMPLE, Jordan") finds it only
+  // when the natural spelling is on file too (the stated limit), so that "s-jordan" (a colleague, Sam Jordan) is never read.
+  assert.equal(m.mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
+  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, {}).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), false);
+  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, { alsoNames: ['Jordan Sample'] }).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
   const trust = personMatcher({ name: 'Tim Rust' }, { institutionNames: ['Sample Bank & Trust'] });
   assert.equal(trust.mentions('https://samplebanktrust.test/trust', 'strong'), false);
   assert.equal(trust.mentions('https://samplebanktrust.test/trust-services', 'strong'), false);
   const bare = personMatcher({ name: 'Tim Rust' }, {});
-  assert.equal(bare.mentions('https://elsewhere.test/trust', 'strong'), true, 'a segment that is exactly initial+surname is removed: the stated limit');
+  assert.equal(bare.mentions('https://elsewhere.test/trust', 'strong'), false, 'initial+surname with no separator counts only directly under a people section');
+  assert.equal(bare.mentions('https://elsewhere.test/team/trust', 'strong'), true, 'under a people section it is removed: the stated limit');
   assert.equal(bare.mentions('https://elsewhere.test/t-rust', 'strong'), true);
 });
 
