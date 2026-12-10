@@ -330,7 +330,7 @@ test('mail sign-in attempt: one live attempt per principal, spent once, only by 
 
 // ---- the job kinds: read only from each migration's constraint text, never from its comments --------------------------------------------------
 // The list of kinds the jobs table accepts TODAY. Adding a job kind means adding it here too, which is a reviewed change to this test.
-const CURRENT_KINDS = ['call.extract', 'call.prep', 'draft.run', 'loans.watch', 'people.build', 'research.run', 'score.run', 'sources.edgar', 'sources.enforcement', 'sources.fdic', 'sources.fdicsales', 'sources.filings', 'sources.mergerapps', 'sources.sba504', 'sweep.run', 'triage.run'];
+const CURRENT_KINDS = ['call.extract', 'call.prep', 'draft.run', 'loans.watch', 'people.build', 'research.run', 'score.run', 'sources.area', 'sources.edgar', 'sources.enforcement', 'sources.fdic', 'sources.fdicsales', 'sources.filings', 'sources.mergerapps', 'sources.sba504', 'sweep.run', 'triage.run'];
 const sqlWithoutComments = (sql) => sql.replace(/--[^\n]*/g, '');
 // The kinds a jobs migration's `add constraint jobs_kind_check check (kind in (...))` lists, or null when it has no such statement.
 function constraintKinds(sql) {
@@ -352,7 +352,7 @@ const jobMigrations = () => readdirSync(join(REPO, 'supabase', 'migrations')).fi
 
 test('job kinds: no jobs migration drops a kind an earlier one added, reading only the constraint text', () => {
   const ms = jobMigrations();
-  assert.ok(ms.length >= 11);
+  assert.ok(ms.length >= 12);
   assert.deepEqual(chainProblems(ms), []);
   assert.deepEqual([...constraintKinds(ms.at(-1).sql)].sort(), CURRENT_KINDS, 'the newest migration lists exactly the current kinds');
   assert.deepEqual(CURRENT_KINDS.filter((k) => /send/.test(k)), [], 'no kind that sends');
