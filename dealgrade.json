@@ -17,15 +17,23 @@
     "holder": 0.25,
     "mustHave": ["place", "position"]
   },
+  "areaMargins": {
+    "_note": "[CONFIRM] How much imprecision an area figure may carry (its margin of error as a share of the figure): up to wideFrom it is normal; above it the figure counts but is imprecise; from unusableFrom it is not used. area.json holds the Census-side copy for the page.",
+    "wideFrom": 0.3,
+    "unusableFrom": 1.0
+  },
   "place": {
     "_note": "[CONFIRM] The property and its market. Comparable depth is not scored (how many comparables exist says how much to trust a figure, not how good the property is); the count is shown among the inputs and decides only whether marketOccupancy is missing.",
     "components": {
-      "occupancy": { "weight": 25, "worst": 0.6, "best": 0.92, "appliesTo": ["hospitality", "multifamily", "retail"] },
-      "marketOccupancy": { "weight": 25, "worst": 0.7, "best": 0.9, "appliesTo": ["hospitality", "multifamily", "retail"] },
-      "incomeSupport": { "weight": 20, "worst": 0.6, "best": 1.0, "appliesTo": ["hospitality", "multifamily", "retail"] },
-      "age": { "weight": 10, "worst": 60, "best": 10, "appliesTo": ["hospitality", "multifamily", "retail"] },
-      "metro": { "weight": 5, "appliesTo": ["hospitality", "multifamily", "retail"] },
-      "size": { "weight": 15, "worst": { "hospitality": 30, "multifamily": 30, "retail": 15000 }, "best": { "hospitality": 120, "multifamily": 150, "retail": 80000 }, "appliesTo": ["hospitality", "multifamily", "retail"] }
+      "occupancy": { "weight": 17.5, "worst": 0.6, "best": 0.92, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "marketOccupancy": { "weight": 17.5, "worst": 0.7, "best": 0.9, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "incomeSupport": { "weight": 14, "worst": 0.6, "best": 1.0, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "age": { "weight": 7, "worst": 60, "best": 10, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "metro": { "weight": 3.5, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "size": { "weight": 10.5, "worst": { "hospitality": 30, "multifamily": 30, "retail": 15000 }, "best": { "hospitality": 120, "multifamily": 150, "retail": 80000 }, "appliesTo": ["hospitality", "multifamily", "retail"] },
+      "areaRentalTightness": { "_note": "[CONFIRM] Evidence of how hard it is to keep rental homes let in the ZIP area (the building's own occupancy is its own component): the share of rental homes that are for rent, lower is better. A survey estimate for the whole ZIP area, with a margin of error.", "weight": 12, "worst": 0.1, "best": 0.04, "appliesTo": ["multifamily"] },
+      "areaIncome": { "_note": "[CONFIRM] Rent-paying capacity (apartments) and spending power (retail) of the households around the property: the ZIP area's median household income over its county's.", "weight": 8, "worst": 0.6, "best": 1.2, "appliesTo": ["multifamily", "retail"] },
+      "areaJobBase": { "_note": "[CONFIRM] The size of the working economy around the property: County Business Patterns jobs over the county's residents. Free data says little about a hotel, so a principal may prefer a hotel with no area component.", "weight": 10, "worst": 0.25, "best": 0.55, "appliesTo": ["hospitality", "multifamily", "retail"] }
     },
     "pending": ["submarket supply pipeline", "population and job trend", "rent or room-rate trend", "flood and insurance exposure", "crime and traffic counts", "competitive set and brand (hotels)", "tenant mix and lease rollover (retail)", "property condition"]
   },

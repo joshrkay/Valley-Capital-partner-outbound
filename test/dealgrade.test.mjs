@@ -22,17 +22,21 @@ test('the rule file is valid, every number is a placeholder marked [CONFIRM], no
   assert.deepEqual(G.rules.confirmed, []);
   for (const k of ['bands', 'minShare', 'overall', 'place', 'position', 'holder']) assert.match(G.rules[k]._note, /\[CONFIRM\]/, k);
   assert.match(G.rules._note, /PLACEHOLDER \[CONFIRM\]/);
-  assert.deepEqual(Object.fromEntries(Object.entries(G.rules.place.components).map(([k, v]) => [k, v.weight])), { occupancy: 25, marketOccupancy: 25, incomeSupport: 20, age: 10, metro: 5, size: 15 });
+  assert.deepEqual(Object.fromEntries(Object.entries(G.rules.place.components).map(([k, v]) => [k, v.weight])), { occupancy: 17.5, marketOccupancy: 17.5, incomeSupport: 14, age: 7, metro: 3.5, size: 10.5, areaRentalTightness: 12, areaIncome: 8, areaJobBase: 10 });
   assert.ok(!('comparableDepth' in G.rules.place.components));
   assert.deepEqual(Object.keys(G.rules.board.checks), ['underwrittenNeedsRun', 'wonLostFromBidOnly', 'bidOnProvisionalRun', 'bidWithIncompleteGrade', 'underwrittenStale']); assert.match(G.rules.board._note, /\[CONFIRM\]/);
   for (const part of PARTS) assert.equal(Object.values(G.rules[part].components).reduce((a, c) => a + c.weight, 0), 100);
-  for (const part of PARTS) for (const c of Object.values(G.rules[part].components)) assert.deepEqual(c.appliesTo, ['hospitality', 'multifamily', 'retail']);
+  const AREA_APPLIES = { areaRentalTightness: ['multifamily'], areaIncome: ['multifamily', 'retail'] };
+  for (const part of PARTS) for (const [id, c] of Object.entries(G.rules[part].components)) assert.deepEqual(c.appliesTo, AREA_APPLIES[id] ?? ['hospitality', 'multifamily', 'retail'], id);
+  assert.deepEqual(G.rules.areaMargins.wideFrom < G.rules.areaMargins.unusableFrom, true);
   assert.match(G.rulesHash, /^[0-9a-f]{16}$/);
 });
 
 test('a bad rule file is refused in plain words: weights not 100, worst equal to best, an unknown confirmed path, a component with no reader, no appliesTo', () => {
   const bad = (mutate, re) => { const r = clone(G.rules); mutate(r); assert.throws(() => validateDealGrade(r), re); };
-  bad((r) => { r.place.components.occupancy.weight = 30; }, /the place component weights add up to 105, not 100/);
+  bad((r) => { r.place.components.occupancy.weight = 22.5; }, /the place component weights add up to 105, not 100/);
+  bad((r) => { r.areaMargins.wideFrom = 2; }, /areaMargins/);
+  bad((r) => { delete r.areaMargins; }, /areaMargins/);
   bad((r) => { r.position.components.ltv.best = r.position.components.ltv.worst; }, /position\.ltv: worst and best are the same number/);
   bad((r) => { r.place.components.size.best.retail = r.place.components.size.worst.retail; }, /place\.size: worst and best are the same number for retail/);
   bad((r) => { r.confirmed = ['place.nothing']; }, /"place\.nothing" in "confirmed" is not a value in the rule file/);
@@ -65,11 +69,12 @@ test('lin: both directions, clamped at both ends, exact at the anchors', () => {
 
 test('hotel worked example: every component, the three parts, the overall and the confidence shares are the hand figures', () => {
   const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
-  // Place: 6.25 + 5.00 + 20 + 6.40 + 5 + 11.667 = 54.317 of 100.
-  const place = { occupancy: 6.25, marketOccupancy: 5, incomeSupport: 20, age: 6.4, metro: 5, size: 11.67 };
+  // Place, with no area facts loaded (the three area components do not apply): 4.375 + 3.5 + 14 + 4.48 + 3.5 + 8.167 = 38.022 of 70, which is 54.317 of 100.
+  const place = { occupancy: 4.38, marketOccupancy: 3.5, incomeSupport: 14, age: 4.48, metro: 3.5, size: 8.17 };
   for (const [id, pts] of Object.entries(place)) near(comp(g, 'place', id).points, pts, 0.005, id);
   near(comp(g, 'place', 'size').value, 100, 0); near(comp(g, 'place', 'age').value, 28, 0); near(comp(g, 'place', 'marketOccupancy').value, 0.74, 0);
-  assert.deepEqual([g.parts.place.earned, g.parts.place.available, g.parts.place.points, g.parts.place.band, g.parts.place.coveragePercent], [54.317, 100, 54.3, 'fair', 100]);
+  assert.deepEqual([g.parts.place.earned, g.parts.place.available, g.parts.place.points, g.parts.place.band, g.parts.place.coveragePercent], [38.022, 70, 54.3, 'fair', 100]);
+  assert.equal(g.parts.place.exact, 54.316667, 'the same figure as before the area components existed');
   // Position: 7.35 + 15 + 10 + 23.108 + 10 + 5 + 10 + 10 = 90.458.
   const pos = { ltv: 7.35, dscr: 15, debtYield: 10, bidRoom: 23.11, lien: 10, buyBoxSize: 5, status: 10, maturity: 10 };
   for (const [id, pts] of Object.entries(pos)) near(comp(g, 'position', id).points, pts, 0.005, id);
@@ -94,11 +99,11 @@ test('apartment worked example: market occupancy is missing (4 comparables), pla
   const mo = comp(g, 'place', 'marketOccupancy');
   assert.equal(mo.status, 'missing');
   assert.match(mo.missing, /Fewer than 5 comparable properties with a usable occupancy \(4\)/);
-  assert.equal(mo.weight, 25);
+  assert.equal(mo.weight, 17.5);
   assert.ok(mo.inputs.some((i) => /Comparable properties in the group: 4/.test(i.note)), 'the comparables count is shown among the inputs');
-  const place = { occupancy: 24.22, incomeSupport: 20, age: 7.6, metro: 5, size: 11.25 };
+  const place = { occupancy: 16.95, incomeSupport: 14, age: 5.32, metro: 3.5, size: 7.88 };
   for (const [id, pts] of Object.entries(place)) near(comp(g, 'place', id).points, pts, 0.005, id);
-  assert.deepEqual([g.parts.place.earned, g.parts.place.available, g.parts.place.total, g.parts.place.coveragePercent, g.parts.place.points, g.parts.place.band], [68.069, 75, 100, 75, 90.8, 'strong']);
+  assert.deepEqual([g.parts.place.earned, g.parts.place.available, g.parts.place.total, g.parts.place.coveragePercent, g.parts.place.points, g.parts.place.band], [47.648, 52.5, 70, 75, 90.8, 'strong']);
   assert.deepEqual(g.parts.place.confidence, { sourced: 73.33, estimate: 0, imprecise: 0, rule: 26.67 });
   assert.deepEqual([g.parts.position.earned, g.parts.position.points, g.parts.position.band], [85.274, 85.3, 'strong']);
   assert.deepEqual(g.parts.position.confidence, { sourced: 35, estimate: 10, imprecise: 0, rule: 55 });
@@ -142,17 +147,18 @@ test('a missing input is listed with its reason and its weight, and is out of th
   const d = gradeHotel(); delete d.income.occupancy;
   const g = grade(d, { comps: gradeHotelComps(), bank: gradeHotelBank() });
   const c = comp(g, 'place', 'occupancy');
-  assert.deepEqual([c.status, c.weight, c.missing], ['missing', 25, 'Occupancy is not on the deal.']);
+  assert.deepEqual([c.status, c.weight, c.missing], ['missing', 17.5, 'Occupancy is not on the deal.']);
   assert.equal(c.points, undefined);
-  assert.deepEqual([g.parts.place.available, g.parts.place.total, g.parts.place.coveragePercent], [75, 100, 75]);
-  // The part's points are over what has data: 29.317 of 75.
-  near(g.parts.place.earned, 54.317 - 6.25, 0.0005);
+  assert.deepEqual([g.parts.place.available, g.parts.place.total, g.parts.place.coveragePercent], [52.5, 70, 75]);
+  // The part's points are over what has data: 33.647 of 52.5.
+  near(g.parts.place.earned, 38.0217 - 4.375, 0.0005);
   near(g.parts.place.exact, (54.317 - 6.25) / 75 * 100, 0.001);
 });
 
 test('every scored component lists the inputs it read, with path, value, source and date, or a note in the grade\'s own words', () => {
   const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
   for (const part of PARTS) for (const c of g.parts[part].components) {
+    if (c.status === 'not_applicable') { assert.match(c.reason, /^(Area facts are not loaded\.|Does not apply to )/); continue; }
     assert.equal(c.status, 'scored');
     assert.ok(c.inputs.length >= 1, `${part}.${c.id} lists inputs`);
     for (const i of c.inputs) assert.ok(i.note || (i.path && 'value' in i && i.source && i.asOf && 'rowId' in i), `${part}.${c.id}: ${JSON.stringify(i)}`);
@@ -174,7 +180,7 @@ test('a component that does not apply to the property type is "not applicable": 
   const g = grade(shop, { comps: gradeHotelComps(), bank: gradeHotelBank(), rules });
   const age = comp(g, 'place', 'age');
   assert.deepEqual([age.status, age.reason], ['not_applicable', 'Does not apply to retail properties.']);
-  assert.deepEqual([g.parts.place.total, g.parts.place.available, g.parts.place.coveragePercent], [90, 90, 100], 'its 10 are out of the total and out of the coverage');
+  assert.deepEqual([g.parts.place.total, g.parts.place.available, g.parts.place.coveragePercent], [63, 63, 100], 'its 7 are out of the total and out of the coverage');
   assert.equal(g.parts.place.confidence.sourced + g.parts.place.confidence.estimate + g.parts.place.confidence.rule + g.parts.place.confidence.imprecise, 100);
   assert.ok(d);
 });
@@ -310,7 +316,8 @@ test('a saved run freezes the place and position parts with the rule file\'s has
   const d = gradeHotel();
   const r = run(d);
   const fz = freezeGrade({ deal: d, result: r, comps: gradeHotelComps(), compsConfirmed: false, minCount: 5, rules: G.rules, buybox: G.buybox, scoring: G.scoring, now: NOW, rulesHash: G.rulesHash });
-  assert.deepEqual(Object.keys(fz).sort(), ['asOf', 'holder', 'place', 'position', 'provisional', 'provisionalBecause', 'rulesHash', 'schema']);
+  assert.deepEqual(Object.keys(fz).sort(), ['area', 'asOf', 'holder', 'place', 'position', 'provisional', 'provisionalBecause', 'rulesHash', 'schema']);
+  assert.equal(fz.area, 'not_included', 'a saved run says its place grade has no area facts');
   assert.deepEqual([fz.holder, fz.rulesHash, fz.provisional, fz.place.points, fz.position.points], ['live', G.rulesHash, true, 54.3, 90.5]);
   const text = JSON.stringify(fz);
   for (const leak of ['Zephyr', '100 Example Street', 'Testville', 'Example', 'fdic']) assert.ok(!text.includes(leak), `the frozen grade holds "${leak}"`);

@@ -9,7 +9,7 @@
 //     deal's property type is "not applicable": out of the available weight and out of the coverage.
 //   - Words only: strong, fair, weak. Never letters (bank tiers are A and B).
 //   - Confidence: each scored component has one basis, the weakest of what it rests on: sourced, estimate (a principal's estimate or an override),
-//     imprecise (always zero in this phase: it is for area figures that are not about this property), or rule (a placeholder value no principal has
+//     imprecise (an area figure with a wide margin of error: sourced, but about the whole ZIP area or county), or rule (a placeholder value no principal has
 //     confirmed). A part's confidence is each basis's share of the weight that had data.
 //   - Grade under these assumptions. Not advice.
 //   - Rounding: components are unrounded until shown (points to 2 places); part points and the overall to 1 place, each rounded once from unrounded sums,
@@ -34,6 +34,7 @@ const LABELS = Object.freeze({
   occupancy: 'Occupancy', marketOccupancy: 'Occupancy of comparable properties', incomeSupport: 'Income value against per-unit value', age: 'Age of the property', metro: 'In a target metro', size: 'Size',
   ltv: 'Loan to value', dscr: 'Debt service coverage', debtYield: 'Debt yield (income over unpaid balance)', bidRoom: 'Best highest bid, as a share of what is owed', lien: 'Lien position', buyBoxSize: 'Inside the buy box size range', status: 'Payment status', maturity: 'Time to maturity',
   distress: 'Bank distress points', timing: 'Bank timing points', tier: 'Bank priority',
+  areaRentalTightness: 'Rental homes for rent in the ZIP area (share)', areaIncome: 'ZIP area household income against its county', areaJobBase: 'Jobs per resident in the county',
 });
 
 // ---- Loading and checking the rule file ----------------------------------------------------------------------------------------------------------
@@ -53,6 +54,7 @@ export function gradeRulesHash(rules) {
     minShare: rules.minShare?.value ?? null,
     overall: { ...Object.fromEntries(PARTS.map((p) => [p, rules.overall?.[p] ?? null])), mustHave: [...(rules.overall?.mustHave ?? [])].sort() },
     holderAxisFullShare: rules.holder?.axisFullShare ?? null,
+    areaMargins: { wideFrom: rules.areaMargins?.wideFrom ?? null, unusableFrom: rules.areaMargins?.unusableFrom ?? null },
     components: Object.fromEntries(PARTS.map((p) => [p, Object.fromEntries(Object.entries(rules[p]?.components ?? {}).map(([id, c]) => [id, {
       weight: c.weight ?? null, worst: c.worst ?? null, best: c.best ?? null, points: c.points ?? null, appliesTo: [...(c.appliesTo ?? [])].sort(),
     }]))])),
@@ -81,7 +83,7 @@ export function axisMaxima(scoring) {
   for (const c of scoring?.components ?? []) if (c.axis in out && Number.isFinite(c.weight)) out[c.axis] += c.weight;
   return out;
 }
-export const confirmablePaths = (rules) => new Set(['bands', 'minShare', 'overall', 'holder.axisFullShare', ...PARTS.flatMap((p) => Object.keys(rules[p]?.components ?? {}).map((id) => `${p}.${id}`))]);
+export const confirmablePaths = (rules) => new Set(['bands', 'minShare', 'overall', 'holder.axisFullShare', 'areaMargins', ...PARTS.flatMap((p) => Object.keys(rules[p]?.components ?? {}).map((id) => `${p}.${id}`))]);
 export function validateDealGrade(rules) {
   const bad = (m) => { throw new Error(`dealgrade.json is not valid: ${m}`); };
   if (!Array.isArray(rules.confirmed)) bad('"confirmed" must be a list.');
@@ -111,6 +113,8 @@ export function validateDealGrade(rules) {
     }
   }
   if (!(rules.holder.axisFullShare > 0 && rules.holder.axisFullShare <= 1)) bad('holder.axisFullShare must be above 0 and at most 1.');
+  const am = rules.areaMargins;
+  if (!(am && am.wideFrom > 0 && am.unusableFrom > am.wideFrom)) bad('areaMargins: wideFrom must be above 0 and below unusableFrom.');
   const known = confirmablePaths(rules);
   for (const c of rules.confirmed) if (!known.has(c)) bad(`"${c}" in "confirmed" is not a value in the rule file. Use a path such as "place.occupancy", "bands" or "holder.axisFullShare".`);
   return rules;
@@ -133,6 +137,20 @@ const inp = (deal, path) => { const s = getPath(deal, path); return s ? { path, 
 const need = (deal, path, what) => { const s = getPath(deal, path); return s && s.value !== undefined && s.value !== null ? s : { missing: `${what} is not on the deal.` }; };
 const lookup = (def, key) => (Object.hasOwn(def.points, key) ? def.points[key] : null);
 
+// An area figure (src/area.mjs): the value and margin come from the stored Census tables, and the two thresholds that judge the margin are this rule file's own
+// copy (areaMargins), so this module stays pure. A figure with a margin as large as itself is missing; a wide one counts but is `imprecise`.
+function areaReader(c, def, key, paths, what) {
+  const m = c.area?.measures?.[key];
+  if (!m) return { missing: 'Area tables not stored yet.' };
+  const inputs = paths.map((p) => inp(c.deal, p)).filter(Boolean);
+  if (!Number.isFinite(m.value) || !Number.isFinite(m.margin)) return { missing: `${(m.reason ?? 'area tables not stored yet').replace(/^./, (x) => x.toUpperCase())}.`, inputs };
+  const am = c.rules.areaMargins;
+  const rel = m.value === 0 ? (m.margin === 0 ? 0 : Infinity) : m.margin / Math.abs(m.value);
+  if (rel >= am.unusableFrom) return { missing: 'The margin of error is as large as the figure.', inputs };
+  const wide = rel > am.wideFrom;
+  return { value: m.value, fraction: lin(m.value, def.worst, def.best), inputs: [...inputs, { note: `${what}: ${r4(m.value)}, margin of error ${r4(m.margin)} (${Math.round(rel * 100)} percent of the figure)${wide ? ', a wide margin' : ''}. Census survey estimate for the whole area, not this building.` }], kind: 'area', paths, wide };
+}
+const AREA_COMPONENTS = new Set(['areaRentalTightness', 'areaIncome', 'areaJobBase']);
 const READERS = {
   place: {
     occupancy(c, def) {
@@ -164,6 +182,9 @@ const READERS = {
       if (p.state) return { value: 0, fraction: 0, inputs: [{ note: 'Only a state is given: not in one of the six target metros.' }], kind: 'metro', paths: [] };
       return { missing: 'Neither a metro nor a state is on the deal.' };
     },
+    areaRentalTightness: (c, def) => areaReader(c, def, 'rentalVacancy', ['property.zip'], 'Rental vacancy in the ZIP area'),
+    areaIncome: (c, def) => areaReader(c, def, 'incomeRatio', ['property.zip', 'property.county'], 'Median household income, ZIP area over county'),
+    areaJobBase: (c, def) => areaReader(c, def, 'jobsPerResident', ['property.county'], 'Jobs per resident in the county'),
     size(c, def) {
       if (!c.type) return { missing: 'The kind of property is not on the deal.' };
       const s = need(c.deal, 'property.size', 'The size'); if (s.missing) return s;
@@ -246,10 +267,13 @@ function basisOf(r, c) {
     case 'metro': return c.deal.startedFrom ? 'sourced' : 'estimate';   // a metro copied from a row is sourced; one typed is the principal's
     case 'run': return c.result?.provisional ? 'rule' : (Object.keys(c.deal.overrides ?? {}).length || estimateIn(r.paths)) ? 'estimate' : 'sourced';
     case 'comps': return c.compsConfirmed ? 'sourced' : 'rule';
+    case 'area': return estimateIn(r.paths) ? 'estimate' : r.wide ? 'imprecise' : 'sourced';   // the weaker of a principal's estimate of where the property is, and a wide margin
     case 'bank': return c.scoring?._calibration && c.bank && !c.bank.provisional ? 'sourced' : 'rule';
     default: return 'rule';
   }
 }
+// Did an area component earn points? Then the two margin thresholds decided something, and count as used.
+const kindsUsedArea = (parts, only) => only.some((p) => parts[p]?.status === 'ok' && parts[p].components.some((x) => x.status === 'scored' && AREA_COMPONENTS.has(x.id)));
 const emptyShares = () => ({ sourced: 0, estimate: 0, imprecise: 0, rule: 0 });
 // Shares in percent, rounded to 2 places by the largest remainder so the displayed shares add up to exactly 100.00 (in hundredths: 10000).
 export function roundShares(exact) {
@@ -270,6 +294,7 @@ function buildPart(part, c) {
   for (const [id, def] of Object.entries(defs)) {
     const base = { id, label: LABELS[id] ?? id, weight: def.weight, appliesTo: def.appliesTo };
     if (c.type && !def.appliesTo.includes(c.type)) { components.push({ ...base, status: 'not_applicable', reason: `Does not apply to ${TYPES[c.type].label.toLowerCase()} properties.` }); continue; }
+    if (AREA_COMPONENTS.has(id) && !c.area) { components.push({ ...base, status: 'not_applicable', reason: 'Area facts are not loaded.' }); continue; }
     let r = READERS[part][id](c, def);
     // A value or a fraction that is not a finite number (a bank figure that is null, absent, a string or NaN) is missing, never 0 and never NaN.
     if (!r.missing && ((typeof r.value === 'number' && !Number.isFinite(r.value)) || !Number.isFinite(r.fraction))) r = { missing: 'The figure is missing or is not a number.', inputs: [] };
@@ -346,9 +371,9 @@ export function combineParts(parts, rules) {
 // deal: the stored record. result: underwrite() for today (or null). comps: the comparables group for the deal's metro and type (or null), with
 // compsConfirmed (are the three comparables values confirmed) and minCount. bank: one stored bank-score row, or null; bankError: the read failed.
 // only: which parts to compute (the saved run freezes place and position). Returns the grade; nothing is stored.
-export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = false, minCount = 5, bank = null, bankError = false, rules, buybox, scoring, now, only = PARTS }) {
+export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = false, minCount = 5, bank = null, bankError = false, area = null, rules, buybox, scoring, now, only = PARTS }) {
   if (!validYmd(now)) throw new Error('A grade needs today\'s date as year-month-day.');
-  const c = { deal, result, comps, compsConfirmed, minCount, bank, bankError, rules, buybox, scoring, now, type: deal.property?.type ?? null };
+  const c = { deal, result, comps, compsConfirmed, minCount, bank, bankError, area, rules, buybox, scoring, now, type: deal.property?.type ?? null };
   const parts = {};
   for (const p of only) parts[p] = p === 'holder' ? holderPart(c) : buildPart(p, c);
   const scored = (p) => (parts[p]?.status === 'ok' ? (parts[p].kinds ?? parts[p].components.filter((x) => x.status === 'scored').map((x) => ({ id: x.id, kind: p === 'holder' ? 'bank' : null }))) : []);
@@ -360,6 +385,7 @@ export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = 
   if (only.includes('holder') && parts.holder?.status === 'ok') usedPaths.add('holder.axisFullShare');
   const anyGraded = only.some((p) => parts[p].status === 'ok');
   if (anyGraded) { usedPaths.add('bands'); usedPaths.add('minShare'); }
+  if (kindsUsedArea(parts, only)) usedPaths.add('areaMargins');
   // A part that reads "not enough data" was decided by the minimum share, so that value counts as used, even when nothing at all was graded.
   if (only.some((p) => parts[p].status === 'not_enough_data')) usedPaths.add('minShare');
   const overall = combineParts(parts, rules);
@@ -378,8 +404,8 @@ export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = 
 // components list inputs by path, value, source, date and row id, and notes in the grade's own words. The holder part is not frozen: it reads a live
 // bank score outside the deal.
 export function freezeGrade(args) {
-  const g = gradeDeal({ ...args, only: ['place', 'position'], bank: null });
-  return { schema: g.schema, asOf: g.asOf, rulesHash: args.rulesHash ?? null, provisional: g.provisional, provisionalBecause: g.provisionalBecause, place: g.parts.place, position: g.parts.position, holder: 'live' };
+  const g = gradeDeal({ ...args, only: ['place', 'position'], bank: null, area: null });   // area facts are not frozen into a saved run (docs/area.md)
+  return { schema: g.schema, asOf: g.asOf, rulesHash: args.rulesHash ?? null, area: 'not_included', provisional: g.provisional, provisionalBecause: g.provisionalBecause, place: g.parts.place, position: g.parts.position, holder: 'live' };
 }
 
 // The grade as a saved run shows it. The place and position parts are the frozen ones, with the bands they had when the run was saved. The holder part is

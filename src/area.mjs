@@ -287,9 +287,10 @@ export const REASONS = Object.freeze({
 // (or a zero figure with a margin) it is not used.
 export function judge(value, margin, m) {
   if (!Number.isFinite(value) || !Number.isFinite(margin) || margin < 0) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin' };
-  if (value === 0) return margin === 0 ? { ok: true, value, margin, rel: 0, wide: false } : { ok: false, reason: REASONS.marginAsLarge, why: 'margin' };
+  // A figure that fails the rule still carries its value and margin, so the grade (which keeps its own copy of the two thresholds) can judge it itself.
+  if (value === 0) return margin === 0 ? { ok: true, value, margin, rel: 0, wide: false } : { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin };
   const rel = margin / Math.abs(value);
-  if (rel >= m.unusableFrom) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin', rel };
+  if (rel >= m.unusableFrom) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin, rel };
   return { ok: true, value, margin, rel, wide: rel > m.wideFrom };
 }
 const cellOk = (c) => Array.isArray(c) && c[0] !== null && c[0] !== undefined && c[2] !== 'open';
