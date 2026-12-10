@@ -177,7 +177,17 @@ export const LOADS = Object.freeze({
   // typed text: it blanks one that names the person.
   deals: ['deals/'],
   dealShow: ['deals/', 'sources/edgar/loans.json'],
+  // Property-first opportunity projection; principal-only, no model or job reads the derived rows.
+  opportunities: ['sources/edgar/loans.json', 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json','place/pinal-origination/snapshot.json','place/pinal-origination/recorded-debt.json'],
 });
+
+// One opportunity review, with source evidence and existing institutional accounts
+// and guard state. Only the review document and append-only audit are written.
+// No model-facing action or scoring load list may read opportunities/reviews/.
+export function opportunityQualificationLoads(id) {
+  if (!/^deal-[0-9a-f]{10}$/.test(String(id ?? ''))) throw new Error('Invalid opportunity review id.');
+  return ['sources/edgar/loans.json', `deals/${id}.json`, 'accounts/', ...GUARD, `opportunities/reviews/${id}.json`];
+}
 
 // One deal's own documents: the record and its saved runs. The id is checked before it becomes part of a path.
 export function dealLoads(id) {

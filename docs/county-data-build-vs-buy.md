@@ -9,7 +9,7 @@ Research is from November 17, 2026. The development environment could not open c
 - **Unconfirmed**: a secondary source, or memory.
 - **[verify]**: a gap to close before money or code depends on it.
 
-No prospect data is in this file: no borrower, owner or lender names.
+No prospect data is in this file: no borrower, owner or lender names. The [2026-12-10 property-first source audit](origination-source-audit.md) supersedes the older 18-county count for scope (21 counties in metros.json) and identifies Pinal's previously unconfirmed commercial CD/FTP recorder product.
 
 ## 1. The short answer
 
