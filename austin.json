@@ -44,7 +44,8 @@
     "maxWords": 5,
     "businessWords": ["LLC", "INC", "LTD", "CORP", "CO", "LP", "LLP", "PLLC", "SONS", "HOLDINGS", "TRUST", "GROUP", "PARTNERS", "PLUMBING", "ELECTRIC", "CONSTRUCTION", "BUILDERS", "HOMES", "SERVICES", "COMPANY", "ENTERPRISES", "PROPERTIES", "INVESTMENTS", "REALTY", "MANAGEMENT", "CONTRACTORS", "ROOFING"],
     "roadWords": ["RANCH", "FARM", "MARKET", "TO", "ROAD", "RD", "RM", "RR", "FM", "HIGHWAY", "HWY", "HIWAY", "HIWY", "STATE", "COUNTY", "CR", "SH", "US", "INTERSTATE", "IH", "I", "SR", "ROUTE", "RTE", "TX", "TEXAS", "LOOP", "SPUR", "FREEWAY", "FWY", "EXPRESSWAY", "EXPY"],
-    "_roadNote": "[CONFIRM] Road words. A street name made only of these (after the number and the direction) is not a street name on its own: a number the reader took for a unit is joined to it, and with no number the street cannot be read.",
+    "roadTypes": ["RD", "HWY", "LOOP", "SPUR", "FWY", "EXPY", "FREEWAY", "EXPRESSWAY"],
+    "_roadNote": "[CONFIRM] Road words. The rule applies only when the street type is empty or one of roadTypes (a road's own type): MARKET ST, STATE ST and TEXAS AVE are ordinary streets. A street name made only of these (after the number and the direction) is not a street name on its own: a number the reader took for a unit is joined to it, and with no number the street cannot be read.",
     "unitWords": ["STE", "SUITE", "UNIT", "UNT", "APT", "APARTMENT", "BLDG", "BUILDING", "FL", "FLOOR", "RM", "ROOM", "SPC", "SPACE", "LOT", "#"],
     "_note": "[CONFIRM] A guard on the stored street name, not a proof: a name of more than maxWords words, or one that holds a business word or a unit word, is not stored and its row is dropped as an unreadable address. A real street with one of these words in its name is dropped the same way (a missed permit, never a wrong one)."
   },

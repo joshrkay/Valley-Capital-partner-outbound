@@ -141,12 +141,12 @@ test('dates, numbers, permit numbers, class codes and addresses are read strictl
   assert.equal(readClassCode('C-12'), NOT_ON_LIST);
   assert.equal(readClassCode(''), null);
   assert.equal(readClassCode(5), UNREADABLE);
-  const a = parseAddress('4417 E QUILLON WAY STE 200');
+  const a = parseAddress('4417 E QUILLON WAY STE 200', rules);
   assert.deepEqual(a, { ok: true, parts: { n: 4417, ns: null, pre: 'E', name: 'QUILLON', type: 'WAY', post: null, unit: '200' } });
-  assert.equal(parseAddress('88 Sample St').parts.name, 'SAMPLE');
-  assert.equal(parseAddress('100 IH 917 SVRD').ok, true);
+  assert.equal(parseAddress('88 Sample St', rules).parts.name, 'SAMPLE');
+  assert.equal(parseAddress('100 IH 917 SVRD', rules).ok, true);
   for (const [bad, reason] of [['CALL 512-555-0100 NOW', 'unreadable'], ['4417 E QUILLON WAY me@example.test', 'unreadable'], ['MAIN STREET', 'no_number'], ['', 'blank'], [null, 'blank'], [5, 'unreadable'], ['9'.repeat(200), 'unreadable'], ['100 ' + 'A'.repeat(60) + ' ST', 'unreadable']]) {
-    assert.deepEqual(parseAddress(bad), { ok: false, reason }, String(bad));
+    assert.deepEqual(parseAddress(bad, rules), { ok: false, reason }, String(bad));
   }
 });
 

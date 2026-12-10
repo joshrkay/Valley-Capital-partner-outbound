@@ -280,10 +280,10 @@ test('a Texas road word and its number are one name: a different number is never
     assert.match(row.site[3], /\d{3}$/, 'the road number is in the stored name');
     assert.equal(row.row[10], null, 'the road number is not a unit');
   }
-  assert.deepEqual(parseAddress('100 N RM 920').parts, { n: 100, ns: null, pre: 'N', name: 'RM-920', type: null, post: null, unit: null });
-  assert.deepEqual([parseAddress('100 W RM 920 RD').parts.name, parseAddress('100 W RM 920 RD').parts.type, parseAddress('100 W RM 920 RD').parts.pre], ['RM-920', 'RD', 'W']);
-  assert.equal(parseAddress('100 RANCH ROAD 920').parts.name, 'RANCH-ROAD-920');
-  assert.equal(parseAddress('100 RANCH ROAD 920').parts.unit, null);
+  assert.deepEqual(parseAddress('100 N RM 920', rules).parts, { n: 100, ns: null, pre: 'N', name: 'RM-920', type: null, post: null, unit: null });
+  assert.deepEqual([parseAddress('100 W RM 920 RD', rules).parts.name, parseAddress('100 W RM 920 RD', rules).parts.type, parseAddress('100 W RM 920 RD', rules).parts.pre], ['RM-920', 'RD', 'W']);
+  assert.equal(parseAddress('100 RANCH ROAD 920', rules).parts.name, 'RANCH-ROAD-920');
+  assert.equal(parseAddress('100 RANCH ROAD 920', rules).parts.unit, null);
   // Two spellings of one road are two names: a missed match is acceptable, a wrong one is not.
   assert.equal(one('100 RM 920', '100 RANCH ROAD 920').status, 'no_match');
   assert.equal(one('100 RANCH ROAD 920', '100 RM 920').status, 'no_match');
@@ -291,8 +291,8 @@ test('a Texas road word and its number are one name: a different number is never
   const loose = one('100 N RM 920 RD', '100 RM 920 RD');
   assert.deepEqual([loose.status, loose.sites[0].tier], ['several', 'loose']);
   // A room after a street type is still a unit, and a unit after a road is still a unit.
-  assert.deepEqual([parseAddress('100 QUILLON ST RM 915').parts.name, parseAddress('100 QUILLON ST RM 915').parts.unit], ['QUILLON', '915']);
-  assert.equal(parseAddress('100 RM 920 STE 4').parts.unit, '4');
+  assert.deepEqual([parseAddress('100 QUILLON ST RM 915', rules).parts.name, parseAddress('100 QUILLON ST RM 915', rules).parts.unit], ['QUILLON', '915']);
+  assert.equal(parseAddress('100 RM 920 STE 4', rules).parts.unit, '4');
   assert.equal(joinRoadWords('100 N RM 920'), '100 N RM-920');
   assert.equal(joinRoadWords('QUILLON WAY'), 'QUILLON WAY');
 });
@@ -306,16 +306,16 @@ test('a name that is empty or only a direction is never a match; an unreadable t
   const at = (street) => austinFor({ county: '48453', street, zip: '78701' }, read, rules, { now: NOW }).permits;
   for (const street of ['100 N', '100 E', '100 STE 4']) assert.deepEqual([at(street).status, at(street).sites.length], ['unreadable_street', 0], street);
   assert.equal(at('Quillon Way').status, 'no_number');
-  assert.equal(parseAddress('100 N').ok, false);
-  assert.equal(readStreet('100 RM 920 RD').ok, true);
+  assert.equal(parseAddress('100 N', rules).ok, false);
+  assert.equal(readStreet('100 RM 920 RD', rules).ok, true);
 });
 
 const manyRowsFor = (n) => Array.from({ length: n }, (_, i) => rowAttrs({ project_id: String(9100000 + i), permit_number: `9${String(i).padStart(3, '0')}-${String(i + 1).padStart(6, '0')} BP`, original_address1: `${200 + i} QUILLON WAY` }));
 test('the stored street name is a guarded shape, not a proof: free text, a business word, an ampersand, too many words or a unit word left in the name drops the row as an address, and the text is never stored', () => {
   for (const bad of ['100 ACME PLUMBING LLC', '100 QUILLON & SONS WAY', '100 SAMPLE HOLDINGS ST', '100 QUILLON ONE TWO THREE FOUR FIVE WAY', '100 QUILLON WAY UNIT', '100 PAT EXAMPLE CONSTRUCTION', '100 QUILLON BLDG WAY', '100 TESTVILLE CO ST', '100 ZEPHYR RM WAY']) {
-    assert.equal(parseAddress(bad).ok, false, bad);
+    assert.equal(parseAddress(bad, rules).ok, false, bad);
   }
-  for (const good of ['100 QUILLON WAY', '100 N SAMPLE ST', '100 MARIGOLD TESTVILLE ANYTOWN BORROWDALE AVE', '100 ZEPHYR RM 920 RD']) assert.equal(parseAddress(good).ok, true, good);
+  for (const good of ['100 QUILLON WAY', '100 N SAMPLE ST', '100 MARIGOLD TESTVILLE ANYTOWN BORROWDALE AVE', '100 ZEPHYR RM 920 RD']) assert.equal(parseAddress(good, rules).ok, true, good);
   const rows = [...manyRowsFor(50), rowAttrs({ project_id: '9000999', permit_number: '9026-000999 BP', original_address1: '100 ACME PLUMBING LLC' })];
   const b = buildDocuments({ permits: rows, rules, pullId: 'p', now: NOW });
   assert.equal(b.ok, true);
@@ -374,8 +374,8 @@ test('the state record is written last, in Austin\'s write and in Denver\'s', ()
 });
 
 test('a stored site whose name is empty or only a direction is skipped; an ampersand in a name is refused; the RR form is stored and matched', () => {
-  assert.equal(parseAddress('100 QUILLON & MARIGOLD WAY').ok, false, 'an ampersand is refused');
-  assert.equal(parseAddress('100 QUILLON AND MARIGOLD WAY').ok, true);
+  assert.equal(parseAddress('100 QUILLON & MARIGOLD WAY', rules).ok, false, 'an ampersand is refused');
+  assert.equal(parseAddress('100 QUILLON AND MARIGOLD WAY', rules).ok, true);
   const b = buildDocuments({ permits: [rowAttrs(), rowAttrs({ project_id: '9000002', permit_number: '9026-000002 BP', original_address1: '100 RR 920' })], rules, pullId: 'p', now: NOW });
   const path = permitShardPath(shardOf('QUILLON'));
   const shard = b.docs[path];

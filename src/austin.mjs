@@ -57,7 +57,7 @@ export function validateAustinRules(rules) {
   if (!P.statusCodes || !Object.entries(P.statusCodes).every(([k, v]) => SAFE_VALUE.test(k) && /^[A-Z]$/.test(v)) || !P.statusLabels || !Object.keys(P.statusLabels).every((k) => Object.values(P.statusCodes).includes(k))) bad('permits.statusCodes must map the City\'s words to one letter, and statusLabels the letters to words.');
   if (!P.limits || !['maxUnits', 'maxSqft', 'maxValuation'].every((k) => Number.isFinite(P.limits[k]) && P.limits[k] > 0) || !Array.isArray(P.certificate)) bad('permits.limits and permits.certificate are needed.');
   const SN = rules.streetName;
-  if (!SN || !(Number.isInteger(SN.maxWords) && SN.maxWords >= 1 && SN.maxWords <= 10) || !['businessWords', 'unitWords', 'roadWords'].every((k) => Array.isArray(SN[k]) && SN[k].length && SN[k].every((w) => /^[A-Z#]{1,20}$/.test(w)))) bad('streetName needs maxWords, businessWords, unitWords and roadWords.');
+  if (!SN || !(Number.isInteger(SN.maxWords) && SN.maxWords >= 1 && SN.maxWords <= 10) || !['businessWords', 'unitWords', 'roadWords', 'roadTypes'].every((k) => Array.isArray(SN[k]) && SN[k].length && SN[k].every((w) => /^[A-Z#]{1,20}$/.test(w)))) bad('streetName needs maxWords, businessWords, unitWords, roadWords and roadTypes.');
   const S = rules.supply;
   if (!S || !SAFE_VALUE.test(S.workClass ?? '') || !Array.isArray(S.excludeStatuses) || !S.excludeStatuses.every((x) => SAFE_VALUE.test(x)) || !Array.isArray(S.excludeStatusPrefixes) || !S.excludeStatusPrefixes.every((x) => /^[A-Za-z]{3,20}$/.test(x))) bad('supply needs a work class and the statuses it leaves out.');
   if (!(S.maxUnitsPerPermit > 0 && S.maxSqftPerPermit > 0 && Number.isInteger(S.yearsShown) && S.yearsShown >= 1 && S.coverageWarnShare > 0 && S.coverageWarnShare <= 1)) bad('supply needs its caps, yearsShown and coverageWarnShare.');
@@ -198,16 +198,26 @@ export function joinRoadWords(text) {
   }
   return norm;
 }
-let defaultRules = null;
-const rulesOf = (rules) => rules ?? (defaultRules ??= loadAustinRules());
-// The general safety net: a name made ONLY of road words (RANCH, RD, RM, HIGHWAY ... : `streetName.roadWords`) is not a street name on its own. A number the shared reader took for a unit
-// belongs to the name and is joined to it; with no number the street cannot be read, so it is never a match and a stored row at it is dropped. This does not depend on a list of spellings.
+// The rules are always passed in: there is no fallback that loads austin.json behind a caller's back.
+const needRules = (rules) => { if (!rules || typeof rules !== 'object' || !rules.streetName) throw new Error('The Austin rules are needed to read a street.'); return rules; };
+// The general safety net: a name made ONLY of road words (RANCH, RD, RM, HIGHWAY ... : `streetName.roadWords`), with no street type or a street type that is itself a road word (`streetName.roadTypes`:
+// RD, HWY, LOOP ...), is not a street name on its own. A number the shared reader took for a unit belongs to the name and is joined to it; but a number that follows a unit marker (STE, SUITE, UNIT,
+// APT, #, BLDG ...) is a unit and never a road number. With no number the street cannot be read, so it is never a match and a stored row at it is dropped. Ordinary streets whose name is one road
+// word and an ordinary type (MARKET ST, STATE ST, TEXAS AVE, LOOP DR) are read as they are. None of this depends on a list of spellings.
 export const ROAD_ONLY = 'The street name is only road words.';
-export function readStreet(text, rules = null) {
-  const st = parseStreet(joinRoadWords(text));
+export function readStreet(text, rules) {
+  const SN = needRules(rules).streetName;
+  const joined = joinRoadWords(text);
+  const st = parseStreet(joined);
   if (!st.ok) return st;
-  const RW = rulesOf(rules).streetName.roadWords;
-  if (st.core.split(' ').every((w) => RW.includes(w))) return st.unit ? { ...st, core: `${st.core}-${st.unit}`, unit: null } : { ok: false, reason: ROAD_ONLY };
+  const roadType = st.suffix === null || SN.roadTypes.includes(st.suffix);
+  if (roadType && st.core.split(' ').every((w) => SN.roadWords.includes(w))) {
+    if (!st.unit) return { ok: false, reason: ROAD_ONLY };
+    const toks = joined.split(' ');
+    const viaMarker = toks.some((t, i) => SN.unitWords.includes(t) && (toks[i + 1] ?? '').replace(/^-/, '') === st.unit);
+    if (viaMarker) return { ok: false, reason: ROAD_ONLY };
+    return { ...st, core: `${st.core}-${st.unit}`, unit: null };
+  }
   return st;
 }
 // A name that is empty or only a direction is not a street name: never a match, exact or loose.
@@ -230,7 +240,7 @@ export function parseAddress(v, rules = null) {
   if (typeof v !== 'string' || v.length > 100 || looksPersonal(v)) return { ok: false, reason: 'unreadable' };
   const st = readStreet(v, rules);
   if (!st.ok) return { ok: false, reason: st.reason === NO_NUMBER ? 'no_number' : 'unreadable' };
-  const SN = rulesOf(rules).streetName;
+  const SN = needRules(rules).streetName;
   const words = st.core.split(' ');
   const nameOk = NAME.test(st.core) && !emptyName(st.core) && words.length <= SN.maxWords && !words.some((w) => SN.businessWords.includes(w) || SN.unitWords.includes(w));
   const parts = { n: st.number, ns: st.numberSuffix, pre: st.pre, name: st.core, type: st.suffix, post: st.post, unit: st.unit };

@@ -333,3 +333,27 @@ test('the spike counts, without any text of a row, the sample rows the address r
   assert.ok(spike.conform.addressParsed <= 54);
   assert.doesNotMatch(JSON.stringify(spike), /ACME|PLUMBING|RANCH/);
 });
+
+test('the supply group key is normalised: a year sent once as a number and once as text is a repeated group, and so is a ZIP; the build is refused and stores nothing', () => {
+  const g = (zip, year) => ({ original_zip: zip, calendar_year_issued: year, permit_class: MULTI, n: '3', u: '30' });
+  const mixed = [{ original_zip: '78701', jurisdiction: 'AUSTIN FULL PURPOSE', n: '4' }];
+  for (const [a, b] of [[g('78701', '2025'), g('78701', 2025)], [g('78701', '2025'), g(78701, '2025')], [g('78701', 2025), g(78701, '2025')]]) {
+    const r = buildDocuments({ permits: null, supply: [a, b], excluded: [], zipmix: mixed, rules, pullId: 'p', now: NOW });
+    assert.equal(r.ok, false);
+    assert.match(r.problems[0], /^a grouped answer from the City repeated a group, so nothing was stored$/);
+    assert.equal(r.docs, undefined);
+  }
+  assert.equal(buildDocuments({ permits: null, supply: [g('78701', '2025'), g('78701', '2024')], excluded: [], zipmix: mixed, rules, pullId: 'p', now: NOW }).ok, true, 'two years are two groups');
+});
+
+test('the spike uses the rules it is passed, not the repository\'s file: rules that differ give different counts', async () => {
+  const rows = manyRows(60).map((r, i) => (i < 8 ? { ...r, original_address1: `${100 + i} QUILLON WAY` } : r));
+  const strict = { ...rules, streetName: { ...rules.streetName, businessWords: [...rules.streetName.businessWords, 'QUILLON'] } };
+  const run1 = await spikeAustin({ rules, config: DECIDED, now: NOW, fetchImpl: fakeAustin({ rows }).fetchImpl, sleep, sample: 60 });
+  const run2 = await spikeAustin({ rules: strict, config: DECIDED, now: NOW, fetchImpl: fakeAustin({ rows, rules: strict }).fetchImpl, sleep, sample: 60 });
+  assert.equal(run1.wouldDrop.address, 0);
+  const quillon = rows.filter((r) => /\bQUILLON\b/.test(r.original_address1)).length;
+  assert.ok(quillon >= 8);
+  assert.ok(run2.wouldDrop.address >= 8 && run2.wouldDrop.address <= quillon);
+  assert.equal(run1.conform.addressParsed - run2.conform.addressParsed, quillon);
+});
