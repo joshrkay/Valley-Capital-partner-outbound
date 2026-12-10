@@ -17,7 +17,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
-import { runSweepOn, sweepSummary, resolveLane } from '../sweep.mjs';
+import { runSweepOn, sweepSummary, resolveLane, sweepConfig } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -227,8 +227,9 @@ export async function runJob({ client, job, rules, deps = {} }) {
       if (p.lane !== undefined && p.lane !== null && p.lane !== '') {
         if (typeof p.lane !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(p.lane)) return { ok: false, summary: { reason: 'bad_parameters' } };
       }
-      const picked = resolveLane({ params: { lane: p.lane ?? undefined } });
+      const picked = resolveLane({ params: { lane: p.lane ?? undefined }, blocked: sweepConfig(rules.models).blocked });
       if (!picked.ok) return { ok: false, summary: { reason: picked.reason === 'lanes_invalid' ? 'lanes_invalid' : 'bad_parameters' } };
+      if ((p.escalate === true || p.escalate === 'true') && picked.lane.id !== 'general') return { ok: false, summary: { reason: 'bad_parameters' } };   // the medium rerun is for the general lane only
       if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
       // Not one big unit of work: the banks are chosen in a read-only one, each paid call is made outside any, and each bank is written in its
       // own unit of work over its one document (src/sweep.mjs runSweepOn), so a crash or a conflict never loses a result already paid for.

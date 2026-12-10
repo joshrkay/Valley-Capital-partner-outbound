@@ -133,9 +133,9 @@ export const schemaFor = (topics) => Object.freeze({
 export const SWEEP_SCHEMA = schemaFor(TOPICS);
 
 // The lane the sweep ran before lanes existed, used when a caller names none (a test, or an old caller): the same question, topics and
-// deny list. The shipped lanes.json holds the same wording (test/sweep-general-snapshot.test.mjs holds both to the old prompt).
+// deny list. It is the in-code twin of the `general` entry in lanes.json, which the CLI and the worker load: test/sweep-general-snapshot.test.mjs holds this one to the old prompt, and test/sweep-lanes-fixes.test.mjs holds the SHIPPED lanes.json entry to the same prompt and request body.
 const GENERAL_QUESTION = 'Task: find what this bank has disclosed publicly between {from} and {to}. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.';
-export const GENERAL_LANE = Object.freeze({ id: GENERAL, name: 'General disclosures', topics: Object.freeze([...TOPICS]), question: GENERAL_QUESTION, sites: null, windowMonths: 12, cadenceDays: 30, effort: null, maxSteps: null, maxCostUsdPerRun: 1, enabled: true });
+export const GENERAL_LANE = Object.freeze({ id: GENERAL, name: 'General disclosures', topics: Object.freeze([...TOPICS]), question: GENERAL_QUESTION, sites: null, windowMonths: 12, cadenceDays: 30, effort: null, maxSteps: null, maxCostUsdPerRun: null, enabled: true });
 
 const topicLines = (sectors) => ({
   problem_loan: '- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope "loan" or "relationship" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope "category". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of ' + sectors + ', office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.',
@@ -353,11 +353,11 @@ function namedIn(texts, tie) {
 // that were cited but are not confirmed for this bank (`unconfirmedFilers`: cik, how many facts, up to 3 returned titles).
 // `institutions` are the bank's names (its name, aliases and key), for a suppression entry that names a person at an institution.
 // `tie`: { cert, names, city, shared, ciks, filerNames, longerNames } says which sources are this bank's; with none, only its own site is.
-export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, suppression = [], institutions = [], now = new Date(), topics = TOPICS, allow = null, windowMonths = 12 }) {
+export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, suppression = [], institutions = [], now = new Date(), topics = TOPICS, allow = null, windowMonths = 12, skipPhrases = [] }) {
   const returned = new Map();
   for (const r of results) { const k = canonUrl(r.url); const e = returned.get(k) ?? { snippets: [], titles: [] }; e.snippets.push(r.snippet); if (r.title) e.titles.push(String(r.title)); returned.set(k, e); }
   const confirmed = new Set((tie.ciks ?? []).map(cikNum).filter(Boolean));
-  const dropped = { malformed: 0, blocked: 0, unparseable: 0, notReturned: 0, contactDetails: 0, suppressedPerson: 0, filerNotConfirmed: 0, otherBank: 0, personNotPrimary: 0, ...(allow ? { notAllowedSite: 0 } : {}) };
+  const dropped = { malformed: 0, blocked: 0, unparseable: 0, notReturned: 0, contactDetails: 0, suppressedPerson: 0, filerNotConfirmed: 0, otherBank: 0, personNotPrimary: 0, ...(allow ? { notAllowedSite: 0 } : {}), ...(skipPhrases.length ? { excludedPhrase: 0 } : {}) };
   const unconf = new Map();
   const kept = [];
   for (const raw of Array.isArray(facts) ? facts : []) {
@@ -367,6 +367,8 @@ export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, sup
     if (block === 'unparseable') { dropped.unparseable++; continue; }
     if (block) { dropped.blocked++; continue; }
     if (allow && !allow.some((d) => hostIn(hostOf(f.sourceUrl), d))) { dropped.notAllowedSite++; continue; }   // a lane with a site list: the host must be one of them (label boundary), whatever the search returned
+    // A lane's own phrases (lanes.json skipPhrases) that mark what it must not hold, such as an action against a person: the fact is dropped and counted, nothing more is kept.
+    if (skipPhrases.length) { const low = `${f.statement} \n ${f.quote}`.toLowerCase(); if (skipPhrases.some((p) => low.includes(p))) { dropped.excludedPhrase++; continue; } }
     const info = returned.get(canonUrl(f.sourceUrl));
     if (!info) { dropped.notReturned++; continue; }
     const texts = [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean);
@@ -524,7 +526,7 @@ export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fe
   if (!answer) return { ok: false, reason: 'invalid_output', costUsd, costAssumed: assumed };
   const base = { ok: true, effort, model: r.model, costUsd, costAssumed: assumed, searchResults: r.results.length };
   if (answer.identity !== 'identified') return { ...base, status: 'ambiguous', facts: [], dropped: {}, returned: 0, notFound: [] };   // "ambiguous", or anything else: no facts
-  const { kept, dropped, unconfirmedFilers } = checkFacts({ facts: answer.facts, results: r.results, cfg, now, topics: lane.topics, allow, windowMonths: lane.windowMonths, ...bank });
+  const { kept, dropped, unconfirmedFilers } = checkFacts({ facts: answer.facts, results: r.results, cfg, now, topics: lane.topics, allow, windowMonths: lane.windowMonths, skipPhrases: lane.skipPhrases ?? [], ...bank });
   const notFound = (Array.isArray(answer.notFound) ? answer.notFound : []).filter((t) => lane.topics.includes(t));
   return { ...base, status: 'ok', facts: kept, dropped, unconfirmedFilers, returned: answer.facts.length, notFound: [...new Set(notFound)] };
 }
@@ -541,7 +543,7 @@ const tagFacts = (facts, laneId) => facts.map((f) => ({ ...f, lane: laneId, id: 
 
 // The sections of a stored document. A document from before lanes (no `lanes` map) is read as the general lane's, in memory only: its
 // askedAt is its runAt (or its date), its facts take lane "general". Nothing is migrated; the next write stores the new shape.
-export function storedLanes(doc) {
+function rawLanes(doc) {
   if (!isObj(doc)) return {};
   if (isObj(doc.lanes)) {
     return Object.fromEntries(Object.entries(doc.lanes).filter(([, s]) => isObj(s)).map(([id, s]) => [id, { ...s, facts: (Array.isArray(s.facts) ? s.facts : []).filter(isObj).map((f) => ({ ...f, lane: f.lane ?? id })) }]));
@@ -552,7 +554,9 @@ export function storedLanes(doc) {
     unconfirmedFilers: doc.unconfirmedFilers ?? [], checks: doc.checks, facts: doc.facts.filter(isObj).map((f) => ({ ...f, lane: f.lane ?? GENERAL })) } };
 }
 // Was this lane asked for this bank, and when? (a stored document or null in, a lane's section or undefined out)
-export const laneSection = (doc, laneId) => storedLanes(doc)[laneId];
+// A null-prototype map, so a lane named like an object member ("constructor") is never found by inheritance.
+export const storedLanes = (doc) => Object.assign(Object.create(null), rawLanes(doc));
+export const laneSection = (doc, laneId) => { const s = storedLanes(doc); return Object.hasOwn(s, laneId) ? s[laneId] : undefined; };
 
 const mergeFilers = (sections) => {
   const by = new Map();
@@ -574,9 +578,22 @@ export function buildRecord({ candidate, lane = GENERAL_LANE, run, calls, buybox
   const unconfirmedFilers = Array.isArray(run.unconfirmedFilers) ? run.unconfirmedFilers : [];
   const mine = { askedAt: new Date(now).toISOString(), date: ymd(now), effort: run.effort, model: run.model, status: run.status, window, costUsd, calls: callList, costAssumed: calls.some((c) => c.costAssumed),
     notFound: run.notFound, unconfirmedFilers, checks: { returned: run.returned, dropped: run.dropped, ...factCounts(run.facts), searchResults: run.searchResults }, facts: tagFacts(run.facts, lane.id) };
-  const sections = { ...storedLanes(prior), [lane.id]: mine };
+  const sections = Object.assign(Object.create(null), storedLanes(prior), { [lane.id]: mine });
+  // Facts age: each is dated again against its OWN lane's window as of this run, in the lane section too, so a verdict counts only facts in window now.
+  for (const id of Object.keys(sections)) {
+    const s = sections[id], months = Number(s.window?.months) || 12;
+    const aged = s.facts.map((f) => ({ ...f, dateStatus: dateStatus(f.sourceDate, now, cfg, months) }));
+    sections[id] = { ...s, facts: aged, checks: { ...(s.checks ?? {}), ...factCounts(aged) } };
+  }
   const ids = laneOrder(Object.keys(sections));
-  const facts = ids.flatMap((id) => sections[id].facts);
+  // The union holds one copy of a fact (same source page, same quote, same topic) that two lanes both returned: the lane that comes first.
+  // Each lane section keeps its own copy.
+  const first = new Map(), facts = [];
+  for (const id of ids) for (const f of sections[id].facts) {
+    const k = [canonUrl(f.sourceUrl), normText(f.quote), f.topic].join(' | ');
+    if (first.has(k) && first.get(k) !== id) continue;
+    first.set(k, id); facts.push(f);
+  }
   const { verdicts, basis } = computeVerdicts({ facts, buybox, cfg, now });
   const sum = (f) => ids.reduce((s, id) => s + (Number(f(sections[id])) || 0), 0);
   const dropped = {};
@@ -688,7 +705,7 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
   }
   if (latest.provisional) throw new Error('The candidate list is provisional (the buy box has [CONFIRM] values), so the default selection is refused. Name a bank with --candidate, or have a principal fill the buy box and run scoring.');
   const tier = params.tier ?? 'A';
-  const limit = Math.min(params.limit ?? cfg.defaultLimit, cfg.maxLimit);
+  const limit = params.scan ?? Math.min(params.limit ?? cfg.defaultLimit, cfg.maxLimit);   // `scan`: how many to look at when the run checks which are due (sweepRun)
   const today = ymd(now);
   return items.filter((i) => i.tier === tier && i.latestRepdte === latest.latestRepdte && !suppressedBy(i, suppression, aliases) && !heldBack(i, decisions[i.key], today))
     .sort((a, b) => (b.score - a.score) || (String(a.cert) < String(b.cert) ? -1 : 1)).slice(0, limit).map(small);
@@ -699,9 +716,9 @@ const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 // The lane a run uses, or a plain reason it cannot run (nothing is requested). `lanes` is the checked list from lanes.json.
-export function resolveLane({ params = {}, lanes }) {
+export function resolveLane({ params = {}, lanes, blocked = [] }) {
   let list = lanes;
-  if (!list) { try { list = loadLanes(undefined, { topics: TOPICS }); } catch (e) { return { ok: false, reason: 'lanes_invalid', detail: `${String(e?.message ?? e)} Nothing was requested.` }; } }
+  if (!list) { try { list = loadLanes(undefined, { topics: TOPICS, blocked }); } catch (e) { return { ok: false, reason: 'lanes_invalid', detail: `${String(e?.message ?? e)} Nothing was requested.` }; } }
   return pickLane(list, params.lane);
 }
 
@@ -717,24 +734,34 @@ export function resolveLane({ params = {}, lanes }) {
 export async function sweepRun({ select, write, readPrior, lanes, models, buybox, params = {}, env = process.env, fetchImpl = globalThis.fetch, now = new Date(), sleep, dryRun = false }) {
   const cfg = sweepConfig(models);
   const p = sweepParams(params);
-  const picked = resolveLane({ params: p, lanes });
+  const picked = resolveLane({ params: p, lanes, blocked: cfg.blocked });
   if (!picked.ok) return { ok: false, reason: picked.reason, detail: picked.detail, selected: 0, swept: 0, failed: 0, costUsd: 0 };
   const lane = picked.lane;
   const effort = p.effort ?? laneEffort(lane, cfg);
   if (!dryRun && !env?.PERPLEXITY_API_KEY) return { ok: false, reason: 'missing_perplexity_key', detail: 'The sweep needs PERPLEXITY_API_KEY. Nothing was requested.', selected: 0, swept: 0, failed: 0, costUsd: 0 };
-  const banks = await select({ params: p, cfg, now });
+  if (p.escalate && lane.id !== GENERAL) return { ok: false, reason: 'escalate_general_only', detail: `--escalate (the medium-effort rerun) is for the "${GENERAL}" lane only; it is not available for "${lane.id}". Nothing was requested.`, selected: 0, swept: 0, failed: 0, costUsd: 0 };
+  // The limit counts banks that are DUE, not banks looked at: unless the run is forced (or names one bank), the default selection looks at
+  // more banks than the limit (ten times the limit, at least the limit and at most 200) and the first `wanted` due ones, in the usual
+  // order, are swept. So a repeated run moves on to banks not yet asked instead of meeting the same ones again. Reads only, no paid call.
+  const wanted = p.candidate ? 1 : Math.min(p.limit ?? cfg.defaultLimit, cfg.maxLimit);
+  const scan = dryRun || p.force || p.candidate || !readPrior ? null : Math.max(wanted, Math.min(wanted * 10, 200));
+  const banks = await select({ params: scan ? { ...p, scan } : p, cfg, now });
   if (dryRun) {
     const c = banks[0];
     if (!c) return { ok: true, dryRun: true, lane: lane.id, selected: 0, request: null, costUsd: 0 };
     return { ok: true, dryRun: true, lane: lane.id, selected: banks.length, bank: { key: c.key, name: c.name }, request: buildSweepRequest({ candidate: c, effort, cfg, buybox, now, lane }), costUsd: 0 };
   }
   const apiKey = env.PERPLEXITY_API_KEY;
-  const limitUsd = Math.min(cfg.maxCostUsd, lane.maxCostUsdPerRun);
+  const laneCap = lane.maxCostUsdPerRun ?? Infinity;   // null: the lane has no cap of its own and follows models.json sweep.maxCostUsd
+  const limitUsd = Math.min(cfg.maxCostUsd, laneCap);
   const res = { ok: true, lane: lane.id, selected: banks.length, skippedNotDue: 0, skippedNoSite: 0, swept: 0, ambiguous: 0, failed: 0, writeFailed: 0, escalated: 0, stoppedForCost: false, stoppedForLaneCap: false, notRun: 0, costUsd: 0, maxCostUsd: cfg.maxCostUsd, laneMaxCostUsd: lane.maxCostUsdPerRun, costAssumed: 0, effort,
     factsKept: 0, factsDropped: 0, filerNotConfirmed: 0, banksWithUnconfirmedFilers: 0, failures: {}, verdicts: { inBox: {}, sellerBehavior: {}, decisionMaker: {}, publishesFilings: {} } };
   // The already-asked check and the site check: reads only, no paid call.
   const todo = [];
+  let looked = 0;
   for (const c of banks) {
+    if (todo.length >= wanted) break;
+    looked++;
     if (!p.force && readPrior) {
       let doc = null;
       try { doc = await readPrior(c.key); } catch { doc = null; }   // an unreadable document is replaced by the next write, so the pair is due
@@ -743,7 +770,8 @@ export async function sweepRun({ select, write, readPrior, lanes, models, buybox
     if (lane.sites && laneAllow(lane, c).length === 0) { res.skippedNoSite++; continue; }   // the lane reads only the bank's own site and the bank has none
     todo.push(c);
   }
-  const spent = () => { if (res.costUsd >= lane.maxCostUsdPerRun) res.stoppedForLaneCap = true; return res.costUsd >= limitUsd; };
+  res.selected = looked;
+  const spent = () => { if (res.costUsd >= laneCap) res.stoppedForLaneCap = true; return res.costUsd >= limitUsd; };
   for (const [i, c] of todo.entries()) {
     if (spent()) { res.stoppedForCost = true; res.notRun = todo.length - i; break; }
     try {
@@ -791,7 +819,10 @@ export const sweepSummary = (r) => (r.reason ? { reason: r.reason } : { lane: r.
 
 // The stored document in words, for `outbound sweep show`.
 export function renderSweep(rec) {
-  const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost $${rec.costUsd.toFixed(4)}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
+  const allSecs = Object.values(storedLanes(rec));
+  const total = allSecs.reduce((s, x) => s + (Number(x.costUsd) || 0), 0);
+  const costText = allSecs.length > 1 ? `$${total.toFixed(4)} across ${allSecs.length} lanes (last run $${rec.costUsd.toFixed(4)})` : `$${rec.costUsd.toFixed(4)}`;
+  const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost ${costText}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
   const secs = storedLanes(rec);
   if (Object.keys(secs).length) L.push(`Lanes asked: ${laneOrder(Object.keys(secs)).map((id) => `${id} ${String(secs[id].askedAt ?? secs[id].date ?? 'unknown date').slice(0, 10)}${secs[id].status === 'ambiguous' ? ' (ambiguous)' : ''}`).join('; ')}. The verdicts below cover the current facts of every lane.`, '');
   if (rec.status === 'ambiguous') return [...L, 'The agent could not tell this bank apart from another of the same name, and stopped. No facts.'].join('\n');

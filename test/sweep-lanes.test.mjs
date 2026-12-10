@@ -179,14 +179,14 @@ test('the check applies to a pair, not a lane: a bank not yet asked is swept whi
   assert.deepEqual([skipped.skippedNotDue, g.calls.length], [1, 1]);
 });
 
-test('--escalate reruns at medium within the same invocation (not blocked by the check), for the general lane only', async () => {
+test('--escalate reruns at medium within the same invocation (not blocked by the check); another lane refuses it', async () => {
   const dir = world({ items: [bank(101, { website: 'www.zephyr101.test' })] });
   const f = fake();
   const r = await run(dir, { candidate: 'fdic:101', escalate: true }, f);
   assert.deepEqual([r.escalated, f.calls.map((c) => c.effort)], [1, ['low', 'medium']]);
   const g = fake();
   const r2 = await run(dir, { candidate: 'fdic:101', lane: 'disclosures', escalate: true }, g);
-  assert.deepEqual([r2.escalated, g.calls.map((c) => c.effort)], [0, ['low']]);
+  assert.deepEqual([r2.ok, r2.reason, g.calls.length], [false, 'escalate_general_only', 0], 'refused with a reason, not ignored');
 });
 
 test('a lane that reads only the bank\'s own site skips a bank with no site on file, with no call, and counts it', async () => {
@@ -212,7 +212,7 @@ test('the cost cap: the lane\'s own spend caps the run alongside models.json max
   assert.deepEqual([r2.swept, r2.notRun, r2.stoppedForCost, r2.stoppedForLaneCap, g.calls.length], [1, 2, true, false, 1]);
   const dir3 = world(); const h = fake(() => agentOut({ facts: [loan()], cost: 0.4 }));
   const r3 = await run(dir3, {}, h, { models: M({ maxCostUsd: 5 }) });
-  assert.deepEqual([r3.swept, h.calls.length, r3.stoppedForLaneCap], [3, 3, false], 'general: 1.0 a run, not reached by 3 x 0.4... ');
+  assert.deepEqual([r3.swept, h.calls.length, r3.stoppedForLaneCap], [3, 3, false], 'general has no cap of its own: models.json sweep.maxCostUsd (1.0 by default) is the limit');
 });
 
 test('the dry run shows the lane\'s request, sends nothing and ignores the check', async () => {

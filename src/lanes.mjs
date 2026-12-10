@@ -21,7 +21,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const GENERAL = 'general';
 export const MAX_SITES = 20;
 export const PLACEHOLDERS = Object.freeze(['bank', 'where', 'cert', 'from', 'to']);
-const LANE_FIELDS = ['id', 'name', 'purpose', 'topics', 'question', 'sites', 'windowMonths', 'cadenceDays', 'effort', 'maxSteps', 'maxCostUsdPerRun', 'enabled'];
+const LANE_FIELDS = ['id', 'name', 'purpose', 'topics', 'question', 'sites', 'windowMonths', 'cadenceDays', 'effort', 'maxSteps', 'maxCostUsdPerRun', 'enabled', 'skipPhrases'];
+const OPTIONAL = ['skipPhrases'];
 const TOP_FIELDS = ['_note', 'lanes'];
 const SITE_FIELDS = ['bankSite', 'hosts'];
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -31,7 +32,7 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 
 // The reasons the file is refused, as plain sentences. An empty list means the file is usable.
-export function validateLanes(raw, { topics = [] } = {}) {
+export function validateLanes(raw, { topics = [], blocked = [] } = {}) {
   const errors = [];
   if (!isObj(raw)) return ['lanes.json must be an object with a "lanes" list.'];
   for (const k of Object.keys(raw)) if (!TOP_FIELDS.includes(k)) errors.push(`lanes.json: unknown field "${k}".`);
@@ -43,7 +44,7 @@ export function validateLanes(raw, { topics = [] } = {}) {
     const bad = (m) => errors.push(`${at}: ${m}`);
     if (!isObj(l)) return bad('must be an object.');
     for (const k of Object.keys(l)) if (!LANE_FIELDS.includes(k)) bad(`unknown field "${k}".`);
-    for (const k of LANE_FIELDS) if (!(k in l)) bad(`missing field "${k}".`);
+    for (const k of LANE_FIELDS) if (!(k in l) && !OPTIONAL.includes(k)) bad(`missing field "${k}".`);
     if (typeof l.id !== 'string' || !ID.test(l.id) || l.id.length > 40) bad('id must be kebab-case (lower-case letters, digits and single hyphens, at most 40 characters).');
     else if (seen.has(l.id)) bad('duplicate id.'); else seen.add(l.id);
     if (typeof l.name !== 'string' || !l.name.trim() || l.name.length > 60 || /[\r\n]/.test(l.name)) bad('name must be one line of 1 to 60 characters.');
@@ -53,6 +54,9 @@ export function validateLanes(raw, { topics = [] } = {}) {
     else {
       for (const m of l.question.matchAll(/\{([^{}]*)\}/g)) if (!PLACEHOLDERS.includes(m[1])) bad(`question has the placeholder {${m[1]}}; only ${PLACEHOLDERS.map((p) => `{${p}}`).join(', ')} are allowed.`);
       if (/[{}]/.test(l.question.replace(/\{(?:bank|where|cert|from|to)\}/g, ''))) bad('question has a stray brace.');
+      if (/[\r\n]/.test(l.question)) bad('question must not have a line break.');
+      const word = /e-?mail|phone|linkedin|borrower|home\s+address/i.exec(l.question);
+      if (word) bad(`question must not mention "${word[0].toLowerCase()}" (the standing rules stay in code, and nothing here may ask for a person, a borrower or contact details).`);
     }
     if (l.sites !== null) {
       if (!isObj(l.sites)) bad('sites must be null (no site list: the blocked list applies) or { bankSite, hosts }.');
@@ -61,7 +65,8 @@ export function validateLanes(raw, { topics = [] } = {}) {
         if (typeof l.sites.bankSite !== 'boolean') bad('sites.bankSite must be true or false.');
         if (!Array.isArray(l.sites.hosts)) bad('sites.hosts must be a list of host names.');
         else {
-          for (const h of l.sites.hosts) if (typeof h !== 'string' || !HOST.test(h) || h !== h.toLowerCase()) bad(`sites.hosts entry ${JSON.stringify(String(h)).slice(0, 60)} is not a bare lower-case host name (no scheme, path, port or wildcard).`);
+          for (const h of l.sites.hosts) if (typeof h === 'string' && HOST.test(h) && !/^\d+$/.test(h.split('.').at(-1)) && blocked.some((d) => h === d || h.endsWith(`.${d}`))) bad(`sites.hosts entry "${h}" is on the blocked lists (models.json).`);
+          for (const h of l.sites.hosts) if (typeof h !== 'string' || !HOST.test(h) || h !== h.toLowerCase() || /^\d+$/.test(h.split('.').at(-1))) bad(`sites.hosts entry ${JSON.stringify(String(h)).slice(0, 60)} is not a bare lower-case host name (no scheme, path, port or wildcard).`);
           if (new Set(l.sites.hosts).size !== l.sites.hosts.length) bad('sites.hosts has a duplicate.');
           const n = l.sites.hosts.length + (l.sites.bankSite === true ? 1 : 0);
           if (n > MAX_SITES) bad(`the site list has ${n} entries; at most ${MAX_SITES} (the bank's own site counts as one).`);
@@ -73,8 +78,16 @@ export function validateLanes(raw, { topics = [] } = {}) {
     if (!isInt(l.cadenceDays, 1, 365)) bad('cadenceDays must be a whole number from 1 to 365.');
     if (l.effort !== null && !EFFORTS.includes(l.effort)) bad(`effort must be ${EFFORTS.join(' or ')}, or null for the models.json sweep value.`);
     if (l.maxSteps !== null && !isInt(l.maxSteps, 1, 20)) bad('maxSteps must be a whole number from 1 to 20, or null for the models.json sweep value.');
-    if (typeof l.maxCostUsdPerRun !== 'number' || !Number.isFinite(l.maxCostUsdPerRun) || l.maxCostUsdPerRun <= 0 || l.maxCostUsdPerRun > 100) bad('maxCostUsdPerRun must be a number above 0 and at most 100.');
+    if (l.maxCostUsdPerRun !== null && (typeof l.maxCostUsdPerRun !== 'number' || !Number.isFinite(l.maxCostUsdPerRun) || l.maxCostUsdPerRun <= 0 || l.maxCostUsdPerRun > 100)) bad('maxCostUsdPerRun must be a number above 0 and at most 100, or null for the models.json sweep.maxCostUsd.');
     if (typeof l.enabled !== 'boolean') bad('enabled must be true or false.');
+    if ('skipPhrases' in l) {
+      const p = l.skipPhrases;
+      if (!Array.isArray(p) || p.length > 50 || new Set(p).size !== p.length || p.some((x) => typeof x !== 'string' || !x.trim() || x.length > 60 || x !== x.toLowerCase() || /[\r\n]/.test(x))) bad('skipPhrases must be a list of at most 50 distinct plain lower-case phrases of 1 to 60 characters, each on one line.');
+    }
+    if (l.id === GENERAL) {
+      if (l.enabled !== true) bad(`the "${GENERAL}" lane must stay on (a sweep with no lane named runs it).`);
+      if (l.sites !== null) bad(`the "${GENERAL}" lane must have no site list (it is today's single question, with the blocked list as a deny list).`);
+    }
   });
   if (!seen.has(GENERAL)) errors.push(`lanes.json: the "${GENERAL}" lane is required (a sweep with no lane named runs it).`);
   return errors;
@@ -110,6 +123,7 @@ export function fillQuestion(question, { bank = '', where = '', cert = '', from 
 // Is a lane due for a bank? `section` is that lane's stored section (or undefined). Never asked, or askedAt + cadenceDays has passed.
 export function laneDue(section, lane, now = new Date()) {
   const at = Date.parse(section?.askedAt ?? '');
-  if (!Number.isFinite(at)) return true;
-  return new Date(now).getTime() >= at + lane.cadenceDays * DAY_MS;
+  const t = new Date(now).getTime();
+  if (!Number.isFinite(at) || at > t) return true;   // never asked, or a stamp in the future (never trusted)
+  return t >= at + lane.cadenceDays * DAY_MS;
 }

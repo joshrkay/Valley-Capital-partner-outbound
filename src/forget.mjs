@@ -396,7 +396,8 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const names = (x) => (x?.topic === 'person' && typeof x.personName === 'string' && (m.isName(x.personName, lv) || (strong && akin(x.personName))))
       || m.mentions(text(x), lv)
       || (strong && mentionsSuppressed(nameEntry, [x.statement, x.quote, x.personName, x.personTitle].filter(Boolean), instNames, [x.sourceUrl]));
-    const gone = new Set(doc.facts.filter(names).map((x) => x.id));
+    const laneFacts = doc.lanes && typeof doc.lanes === 'object' && !Array.isArray(doc.lanes) ? Object.values(doc.lanes).flatMap((s) => (Array.isArray(s?.facts) ? s.facts : [])) : [];   // a copy the union left out (the same fact from two lanes) is named too
+    const gone = new Set([...doc.facts, ...laneFacts].filter(names).map((x) => x.id));
     // The titles the sweep kept for an SEC filer it did not confirm are other companies' page titles: scrubbed the same way.
     // They are another company's titles in EVERY bank's record, so they are scrubbed at the strong level wherever the sweep is.
     const titleGone = (t) => m.mentions(String(t), 'strong') || mentionsSuppressed(nameEntry, [String(t)], instNames);
