@@ -33,6 +33,7 @@ import { importRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
 import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
+import { freezeCoveragePilot, recordCoverageWeek, coveragePilotReport } from './src/opportunities-pilot.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
 import { readPaper, renderPaper, paperPath } from './src/paper.mjs';
@@ -82,6 +83,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
   outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
   outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
+  outbound opportunities pilot-freeze --file PATH --by NAME        freeze the private measurement cohort before the four-week window
+  outbound opportunities pilot-week --file PATH --by NAME          record one immutable reviewed source/week observation snapshot
+  outbound opportunities pilot-report                              counts-only public-data and vendor-sample comparison
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -532,6 +536,18 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if (sub === 'pilot-report') return out(coveragePilotReport({dir}));
+    if (sub === 'pilot-freeze'||sub==='pilot-week') {
+      const file=need(flags,'file'),by=need(flags,'by');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Pilot input must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let input;
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>16*1024*1024)throw new Error('file size/type');
+        input=JSON.parse(readFileSync(file,'utf8'));
+      } catch {throw new Error('Pilot input must be a regular JSON file no larger than 16 MiB.');}
+      return out(sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
+    }
     if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'market-import') {
       const file=need(flags,'from-file');
@@ -557,7 +573,7 @@ async function main() {
       const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report');
     return out(readOpportunities(dir, { rules }));
   }
 
