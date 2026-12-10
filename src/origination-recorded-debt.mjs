@@ -249,7 +249,13 @@ function readCountyDebt(dir,county,{assessor=county.readAssessor(dir)}={}){
     if(!numberOf(r?.documentNumber)||numberOf(r.documentNumber)!==r.documentNumber||r.reason!=='missing-exact-deed-reference') throw new Error('Stored recorder reference is unreadable.');
     return {documentNumber:r.documentNumber,reason:r.reason};
   });
-  return {sourcePresent:true,stale:false,asOf:s.asOf,scope:s.scope,source,offlineVerified:true,liveVerified:false,chains,unlinked};
+  // Older/incomplete snapshots can still show their trace evidence but cannot serve
+  // independent rollout count reconciliation; the original receipt row count must exist.
+  const counts=s.statistics, seen=new Set([...chains.flatMap(c=>c.documents.map(d=>d.documentNumber)),...unlinked.map(d=>d.documentNumber)]);
+  const receiptRows=Number.isInteger(counts?.read)&&counts.read>=1&&counts.read<=MAX_DOCS&&
+    Number.isInteger(counts.distinctDocuments)&&counts.distinctDocuments>=seen.size&&counts.distinctDocuments<=counts.read&&
+    counts.duplicates===counts.read-counts.distinctDocuments&&counts.liveVerified===false?counts.read:null;
+  return {sourcePresent:true,stale:false,asOf:s.asOf,scope:s.scope,source,offlineVerified:true,liveVerified:false,receiptRows,chains,unlinked};
 }
 
 export const readRecordedDebt=(dir,options)=>readCountyDebt(dir,MARICOPA,options);
