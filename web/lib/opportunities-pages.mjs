@@ -6,8 +6,8 @@ import { qualificationSummaries } from './opportunity-qualification.mjs';
 export async function opportunitiesData(ctx, review=null, includeReviews=false) {
   if (!ctx || ctx.denied !== false) return { kind: 'denied', email: ctx?.email };
   try {
-    const [{ LOADS }, { readOpportunities }] = await Promise.all([engine('src/uow.mjs'), engine('src/opportunities.mjs')]);
-    const { result } = await ctx.client.unitOfWork(LOADS.opportunities, (dir) => readOpportunities(dir));
+    const [{ LOADS }, { readOpportunities },{SALES_AFFIDAVITS_REL,readMaricopaSales}] = await Promise.all([engine('src/uow.mjs'), engine('src/opportunities.mjs'),engine('src/maricopa-sales-layout.mjs')]);
+    const { result } = await ctx.client.unitOfWork([...LOADS.opportunities,SALES_AFFIDAVITS_REL], (dir) => {const r=readOpportunities(dir);return {...r,salesEvidence:readMaricopaSales(dir,{assessor:r.assessor})};});
     if (typeof review==='string'&&/^deal-[a-f0-9]{10}$/.test(review)) {
       const row=result.rows.find(r=>r.reviewId===review);
       if(row) {

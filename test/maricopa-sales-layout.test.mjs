@@ -37,3 +37,11 @@ test('fails closed on separate source rights, wrong layout/hash/width and no pub
  withRaw([row(ids[0],'202600001')+'|extra'],args=>assert.throws(()=>importMaricopaSales({...args,commit:true}),/column/i));
  withRaw([row(ids[0],'202600001')],args=>assert.throws(()=>importMaricopaSales({...args,config:{place:{maricopaOrigination:decision}},commit:true}),/decision/i));
 });
+test('read projection withdraws stale snapshot or revoked rights; never exposes fields outside allowlist',()=>withRaw([row(ids[0],'202600001')],args=>{
+ importMaricopaSales({...args,commit:true});
+ assert.equal(readMaricopaSales(args.dir,{config:{},now:args.now}).sales.length,0);
+ const path=join(args.dir,SALES_AFFIDAVITS_REL),stored=JSON.parse(readFileSync(path));
+ stored.sales[0].grantor='PRIVATE-GRANTOR';writeFileSync(path,JSON.stringify(stored));
+ assert.doesNotMatch(JSON.stringify(readMaricopaSales(args.dir,{config,now:args.now})),/PRIVATE-GRANTOR/);
+ stored.sales[0].propertyReportedPriceUsd=123;writeFileSync(path,JSON.stringify(stored));assert.throws(()=>readMaricopaSales(args.dir,{config,now:args.now}),/unreadable/);
+}));
