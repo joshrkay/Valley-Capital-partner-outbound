@@ -45,7 +45,7 @@ test('LOADS.forget covers deals/, and a request blanks a property name or street
   assert.equal(after('byStreet').property.street, null);
   assert.equal(after('byStreet').property.name, 'Zephyr Test Hotel');
   // Everything else about those deals is kept: the numbers, their sources, the assumptions, the run count.
-  for (const k of ['byName', 'byStreet']) assert.deepEqual({ ...after(k), property: { ...after(k).property, name: 0, street: 0 } }, { ...before[k], property: { ...before[k].property, name: 0, street: 0 } });
+  for (const k of ['byName', 'byStreet']) assert.deepEqual({ ...after(k), updatedAt: 0, updatedBy: 0, property: { ...after(k).property, name: 0, street: 0 } }, { ...before[k], updatedAt: 0, updatedBy: 0, property: { ...before[k].property, name: 0, street: 0 } });
   // A surname alone, a clean deal and a deal with no text are untouched (a deal belongs to no institution).
   for (const k of ['surname', 'clean', 'noText']) assert.deepEqual(after(k), before[k], k);
   // Saved runs hold no deal text, so none is rewritten.
@@ -74,4 +74,62 @@ test('with no deals the request is unchanged: no deals count, and an unreadable 
   put(dir, 'deals/deal-eeeeeeeeee.json', { id: 'deal-eeeeeeeeee' });
   const r2 = forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'asked again', confirm: CONFIRM, name: 'Jordan Sample', now: NOW });
   assert.equal('deals' in r2.counts, false);
+});
+
+import { formDefaults, parseForm, saveInputs, STALE_WORDS } from '../src/deals.mjs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+
+test('a page drawn before a deletion request cannot save and give the name back: the deletion moves updatedAt, and the stale save is refused', () => {
+  const { dir, ids } = seed();
+  const id = ids.byName;
+  const before = readDeal(dir, id);
+  const drawn = formDefaults(before);   // the form as a principal's browser holds it
+  const cleanBefore = readDeal(dir, ids.clean).updatedAt;
+  assert.equal(drawn.name, 'Jordan Sample Plaza');
+  forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: CONFIRM, now: NOW });
+  const after = readDeal(dir, id);
+  assert.equal(after.property.name, null);
+  assert.ok(after.updatedAt > before.updatedAt, 'updatedAt moved');
+  assert.equal(after.updatedBy, BY, 'the actor is the principal who made the request, not the person forgotten');
+  // The stale form, with only income edited, is refused with the stale sentence; the name and street stay blank.
+  const f = { ...drawn, 'v:income.noi': '1,400,000' };
+  const { patch, errors } = parseForm((k) => (Object.hasOwn(f, k) ? f[k] : null), after, { now: '2026-12-11T00:00:00.000Z' });
+  assert.deepEqual(errors, []);
+  assert.throws(() => saveInputs({ dir, id, patch, by: BY, now: '2026-12-11T00:00:00.000Z' }), (e) => e.message === STALE_WORDS);
+  const end = readDeal(dir, id);
+  assert.deepEqual([end.property.name, end.property.street], [null, '1 Unrelated Way']);
+  assert.equal(end.income?.noi?.value, 1200000, 'and nothing else was written');
+  // A deal the request did not touch keeps its updatedAt, so its open pages still save.
+  assert.equal(readDeal(dir, ids.clean).updatedAt, cleanBefore);
+});
+
+const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+
+test('every writer of deals/<id>.json is listed here, and each moves updatedAt', () => {
+  const ROOT = new URL('..', import.meta.url).pathname;
+  const writers = {};
+  for (const f of [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs')].filter((x) => /\.mjs$/.test(x))) {
+    const text = readFileSync(f, 'utf8');
+    const n = (text.match(/writeJson\(dealPath\(/g) ?? []).length + (/writeJson\(p, \{ \.\.\.doc, property/.test(text) && f.endsWith('forget.mjs') ? 1 : 0);
+    if (n) writers[f.slice(ROOT.length)] = n;
+    // No other file writes under deals/ by any route this scan can see: a path joined to 'deals', or a write of a deals path.
+    if (!/src\/(deals|forget)\.mjs$/.test(f)) assert.doesNotMatch(text, /writeJson\([^)]*(dealPath|['"`]deals['"`/])/, `${f} writes deals`);
+  }
+  // deals.mjs writes the record in four places (create, start from a row, save inputs, save a run); forget.mjs in one.
+  assert.deepEqual(writers, { 'src/deals.mjs': 4, 'src/forget.mjs': 1 });
+  // And each of the writers of an existing deal moves updatedAt.
+  const { dir, ids } = seed();
+  const id = ids.clean;
+  const stamp = () => readDeal(dir, id).updatedAt;
+  const seen = [stamp()];
+  saveInputs({ dir, id, by: BY, now: at, patch: { property: { city: 'Elsewhere' } } });
+  seen.push(stamp());
+  saveRun({ dir, id, by: BY, now: at });
+  seen.push(stamp());
+  const named = createDeal({ dir, by: BY, now: at, patch: { property: { type: 'retail', name: 'Jordan Sample Annex' } } }).id;
+  seen.push(readDeal(dir, named).updatedAt);
+  forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: CONFIRM, now: NOW });
+  assert.equal(readDeal(dir, named).property.name, null);
+  assert.ok(readDeal(dir, named).updatedAt > seen.at(-1), 'forget moved it');
+  for (let i = 1; i < 3; i++) assert.ok(seen[i] > seen[i - 1], `writer ${i} moved updatedAt`);
 });

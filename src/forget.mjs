@@ -51,6 +51,7 @@ import { forgetFromBook } from './contactbook.mjs';
 import { roleWordsOf } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
+import { nextStamp } from './deals.mjs';
 import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
@@ -603,7 +604,9 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const property = { ...doc.property };
     let touched = false;
     for (const k of ['name', 'street']) if (typeof property[k] === 'string' && m.mentions(property[k], 'strong')) { property[k] = null; touched = true; }
-    if (touched) { writeJson(p, { ...doc, property }); dealsChanged++; }
+    // updatedAt moves, so a page drawn before the deletion (it carries the old one) cannot save and write the name or street back (src/deals.mjs saveInputs).
+    // The actor is the principal who made the request, as in the audit line; never the person forgotten.
+    if (touched) { writeJson(p, { ...doc, property, updatedAt: nextStamp(doc.updatedAt, at), updatedBy: who }); dealsChanged++; }
   }
   if (dealsChanged) counts.deals = dealsChanged;
 
