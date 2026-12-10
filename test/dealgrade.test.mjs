@@ -483,3 +483,58 @@ test('every component lists the inputs it read: loan to value lists the balance 
     for (const p of ['income.noi', 'property.size']) assert.ok(c.inputs.some((i) => i.path === p), `${id} lists ${p}`);
   }
 });
+
+// ---- The rule hash covers only what decides a grade ----------------------------------------------------------------------------------------------------------
+import { gradeRulesHash } from '../src/dealgrade.mjs';
+
+test('the rule hash is the same after editing a note, reordering keys, confirming a path or adding an unrelated top-level section', () => {
+  const h = gradeRulesHash(G.rules);
+  assert.match(h, /^[0-9a-f]{16}$/);
+  assert.equal(G.rulesHash, h, 'the loader uses the same function');
+  const edit = (f) => { const r = clone(G.rules); f(r); return gradeRulesHash(r); };
+  assert.equal(edit((r) => { r._note = 'a different note'; r.bands._note = 'x'; r.place._note = 'y'; r.holder._note = 'z'; }), h, 'notes');
+  assert.equal(edit((r) => { r.confirmed = ['place.occupancy', 'bands']; }), h, 'confirming a path');
+  assert.equal(edit((r) => { r.board = { checks: { underwrittenNeedsRun: 'hard' } }; r.future = { anything: 1 }; }), h, 'another top-level section, present or future');
+  assert.equal(edit((r) => { r.place.pending = ['something else']; }), h, 'the pending list');
+  const reordered = Object.fromEntries(Object.entries(G.rules).reverse().map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v]));
+  assert.notDeepEqual(Object.keys(reordered), Object.keys(G.rules));
+  assert.equal(gradeRulesHash(reordered), h, 'key order');
+  assert.equal(edit((r) => { r.place.components.age.appliesTo = ['retail', 'multifamily', 'hospitality']; }), h, 'the order of appliesTo');
+  assert.equal(edit((r) => { r.place.components.occupancy.extra = 'x'; }), h, 'a field that decides nothing');
+  assert.equal(gradeRulesHash(JSON.parse(JSON.stringify(G.rules, null, 8))), h, 'whitespace');
+});
+
+test('the rule hash changes with any value that decides points, bands or the overall', () => {
+  const h = gradeRulesHash(G.rules);
+  const edit = (f) => { const r = clone(G.rules); f(r); return gradeRulesHash(r); };
+  const changes = {
+    'a component weight': (r) => { r.place.components.occupancy.weight = 30; r.place.components.age.weight = 5; },
+    'a worst value': (r) => { r.place.components.occupancy.worst = 0.55; },
+    'a best value': (r) => { r.position.components.dscr.best = 1.5; },
+    'a per-type size value': (r) => { r.place.components.size.best.retail = 90000; },
+    'an appliesTo': (r) => { r.place.components.age.appliesTo = ['hospitality', 'multifamily']; },
+    'the strong band': (r) => { r.bands.strongFrom = 71; },
+    'the fair band': (r) => { r.bands.fairFrom = 44; },
+    'the minimum share': (r) => { r.minShare.value = 0.6; },
+    'an overall weight': (r) => { r.overall.place = 0.35; r.overall.position = 0.4; },
+    'the must-haves': (r) => { r.overall.mustHave = ['place']; },
+    'a tier point': (r) => { r.holder.components.tier.points.B = 0.6; },
+    'a lookup point': (r) => { r.position.components.status.points.late_30 = 0.75; },
+    'the holder axis share': (r) => { r.holder.axisFullShare = 0.6; },
+  };
+  const seen = new Set([h]);
+  for (const [what, f] of Object.entries(changes)) { const x = edit(f); assert.notEqual(x, h, what); seen.add(x); }
+  assert.equal(seen.size, Object.keys(changes).length + 1, 'each change gives its own hash');
+});
+
+test('end to end: freeze the hotel, then confirm a path and add a top-level section: the saved run is still read under the same rules and its overall is shown', () => {
+  const d = gradeHotel();
+  const fz = freezeGrade({ deal: d, result: run(d), comps: gradeHotelComps(), compsConfirmed: false, minCount: 5, rules: G.rules, buybox: G.buybox, scoring: G.scoring, now: NOW, rulesHash: G.rulesHash });
+  const later = clone(G.rules); later.confirmed = ['place.occupancy', 'bands']; later._note = 'edited'; later.board = { checks: { underwrittenNeedsRun: 'hard' } };
+  const g = gradeFromRun({ frozen: fz, deal: d, rules: later, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: '2027-01-10', rulesHash: gradeRulesHash(later) });
+  assert.equal(g.rulesChanged, false);
+  assert.deepEqual([g.overall.status, g.overall.points, g.overall.band], ['ok', 74.2, 'strong']);
+  // A changed weight is a changed rule: no overall.
+  const heavier = clone(later); heavier.place.components.occupancy.weight = 30; heavier.place.components.size.weight = 10;
+  assert.equal(gradeFromRun({ frozen: fz, deal: d, rules: heavier, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: '2027-01-10', rulesHash: gradeRulesHash(heavier) }).overall, null);
+});

@@ -42,13 +42,30 @@ export function loadDealGrade(root = ROOT) {
   validateDealGrade(rules);
   return rules;
 }
+// A hash of ONLY what decides a grade's points, bands and overall, taken from an explicit list (never by removing known extras, so a section added later
+// cannot slip in): for every component its weight, its worst and best (or its points table) and the property types it applies to; the bands; the minimum share;
+// the overall weights and must-haves; the holder's axis share. Notes, the `confirmed` list, key order, whitespace and any other top-level section (the board's,
+// for example) are not in it. A saved run records it, and a run is read under the same rules when the hash is the same.
+export function gradeRulesHash(rules) {
+  const pick = {
+    bands: { strongFrom: rules.bands?.strongFrom ?? null, fairFrom: rules.bands?.fairFrom ?? null },
+    minShare: rules.minShare?.value ?? null,
+    overall: { ...Object.fromEntries(PARTS.map((p) => [p, rules.overall?.[p] ?? null])), mustHave: [...(rules.overall?.mustHave ?? [])].sort() },
+    holderAxisFullShare: rules.holder?.axisFullShare ?? null,
+    components: Object.fromEntries(PARTS.map((p) => [p, Object.fromEntries(Object.entries(rules[p]?.components ?? {}).map(([id, c]) => [id, {
+      weight: c.weight ?? null, worst: c.worst ?? null, best: c.best ?? null, points: c.points ?? null, appliesTo: [...(c.appliesTo ?? [])].sort(),
+    }]))])),
+  };
+  const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
+  return createHash('sha256').update(canon(pick)).digest('hex').slice(0, 16);
+}
 // What a grade needs besides the deal: the grade rules, the buy box and the bank scoring rules (plain parsed JSON), and a hash of the grade rules'
 // content, which a saved run records so a later reader knows which rules the frozen grade was made under.
 export function loadGradeInputs(root = ROOT) {
   const text = readFileSync(join(root, 'dealgrade.json'), 'utf8');
   const rules = JSON.parse(text);
   validateDealGrade(rules);
-  return { rules, rulesHash: createHash('sha256').update(text).digest('hex').slice(0, 16), buybox: JSON.parse(readFileSync(join(root, 'buybox.json'), 'utf8')), scoring: JSON.parse(readFileSync(join(root, 'scoring.json'), 'utf8')) };
+  return { rules, rulesHash: gradeRulesHash(rules), buybox: JSON.parse(readFileSync(join(root, 'buybox.json'), 'utf8')), scoring: JSON.parse(readFileSync(join(root, 'scoring.json'), 'utf8')) };
 }
 // The most points the bank score can give on each axis, from scoring.json's own component weights.
 export function axisMaxima(scoring) {
