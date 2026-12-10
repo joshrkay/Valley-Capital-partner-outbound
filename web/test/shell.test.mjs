@@ -19,7 +19,7 @@ const src = (f) => readFileSync(f, 'utf8');
 test('four primary items, then "More" with Market and Setup and checks, every page reachable once', () => {
   assert.deepEqual(PRIMARY.map((i) => i.label), ['This week', 'Banks', 'Outreach', 'Approvals']);
   assert.deepEqual(MORE.map((g) => g.group), ['Market', 'Setup and checks']);
-  assert.deepEqual(MORE[0].items.map((i) => i.label), ['Who sells to whom', 'Advisors and servicers', 'Market by quarter', 'SBA 504 first mortgages', 'Our network']);
+  assert.deepEqual(MORE[0].items.map((i) => i.label), ['Who sells to whom', 'Advisors and servicers', 'Market by quarter', 'SBA 504 first mortgages', 'Deals', 'Our network']);
   assert.deepEqual(MORE[1].items.map((i) => i.label), ['System status', 'Senders', 'Score check', 'Briefer pilot']);
   const hrefs = NAV.flatMap((g) => g.items.map((i) => i.href));
   assert.equal(new Set(hrefs).size, hrefs.length);
