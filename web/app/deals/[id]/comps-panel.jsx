@@ -16,7 +16,7 @@ export default function CompsPanel({ d }) {
   const unit = d.deal.property?.type === 'hospitality' ? 'key' : d.deal.property?.type === 'multifamily' ? 'unit' : 'square foot';
   return (
     <section className="sec" aria-labelledby="h-comps">
-      <h2 id="h-comps">What the market data says</h2>
+      <h2 id="h-comps">What the market data says {d.compsMeta.placeholder ? <span className="chip new">Placeholder filter, awaiting confirmation</span> : null}</h2>
       {!d.deal.property?.metro || !d.deal.property?.type ? <p className="muted">Choose a kind of property and one of the six metros to see comparable CMBS properties.</p>
         : !g ? <p className="muted">{d.compsMeta.hasData ? 'No usable CMBS properties of this kind in this metro are stored.' : 'No CMBS loans are stored yet, so there is nothing to compare with.'}</p>
           : (
@@ -34,7 +34,7 @@ export default function CompsPanel({ d }) {
               <p className="small muted">Left out of a measure: {Object.entries(g.excluded).filter(([, n]) => n > 0).map(([k, n]) => `${n} (${EXCLUDED[k]})`).join('; ') || 'none'}.</p>
             </div>
           )}
-      <p className="small muted">From CMBS trusts&apos; monthly filings, as the servicer last reported them. Valuations are often years old and income may not be a full year. Only valuations up to {d.compsMeta.maxValuationAgeYears} years old and cap rates between {percent(d.compsMeta.capBand[0], 0)} and {percent(d.compsMeta.capBand[1], 0)} are used.</p>
+      <p className="small muted">From CMBS trusts&apos; monthly filings, as the servicer last reported them. Valuations are often years old and income may not be a full year. {d.compsMeta.placeholder ? 'The filter values (oldest valuation, cap rate band, fewest properties) are placeholders until a principal confirms them in underwriting.json; they change this panel only, never a number above. ' : ''}Only valuations up to {d.compsMeta.maxValuationAgeYears} years old and cap rates between {percent(d.compsMeta.capBand[0], 0)} and {percent(d.compsMeta.capBand[1], 0)} are used.</p>
     </section>
   );
 }

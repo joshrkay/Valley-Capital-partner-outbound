@@ -10,6 +10,9 @@ import { platformClient, pathFilter } from '../../src/platform/client.mjs';
 import { LOADS, dealShowLoads, dealLoads, dealStartLoads } from '../../src/uow.mjs';
 import * as ops from '../lib/deals-ops.mjs';
 import * as actions from '../lib/deals-actions.mjs';
+import * as pages from '../lib/deals-pages.mjs';
+import * as engineFields from '../../src/dealfields.mjs';
+import { STALE_WORDS } from '../../src/deals.mjs';
 import { dollars, dollarsWhole, percent, typed, typedAssumption, shownAssumption, dateWords, listRow } from '../lib/deals-view.mjs';
 
 const URL_ = 'https://example-project.supabase.test';
@@ -17,6 +20,8 @@ const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const form = (o) => { const fd = new FormData(); for (const [k, v] of Object.entries(o)) fd.set(k, v); return fd; };
 const getter = (o) => (k) => (Object.hasOwn(o, k) ? o[k] : null);
 const seed = (fake, path, body) => fake.docs.set(path, { path, kind: 'json', body, text: null, version: 1 });
+// What the page's hidden field carries: the deal's updatedAt as stored now.
+const fresh = (fake, id, o) => ({ ...o, seen: fake.docs.get(`deals/${id}.json`).body.updatedAt });
 const loadsOf = (fake) => fake.calls.filter((c) => c.method === 'GET' && c.path === 'documents').map((c) => c.query.or);
 
 function setup() {
@@ -57,7 +62,7 @@ test('creating a deal from the form: stored in a unit of work that loads only de
 test('saving inputs: typed numbers are read as people write them and shown back; the page and the list work them out; one deal\'s own documents are loaded', async () => {
   const { fake, client } = setup();
   const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
-  const r = await ops.saveDealInputs(client, { id, get: getter(INPUTS(id)), by: 'Pat Example' });
+  const r = await ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, INPUTS(id))), by: 'Pat Example' });
   assert.equal(r.changed, true);
   const deal = fake.docs.get(`deals/${id}.json`).body;
   assert.deepEqual(deal.loan.rate, { value: 0.065, source: 'bank_tape', asOf: '2026-11-30', rowId: null });
@@ -76,12 +81,12 @@ test('saving inputs: typed numbers are read as people write them and shown back;
   assert.equal(p.comps, null, 'no CMBS loans stored yet');
   assert.equal(p.compsMeta.hasData, false);
   // Refusals are plain, and nothing changes.
-  await assert.rejects(ops.saveDealInputs(client, { id, get: getter({ id, form: 'deal', 'v:loan.rate': '6,5', 'v:loan.balance': '9M' }), by: 'Pat Example' }), /Unpaid balance: type dollars such as 9,000,000.*Interest rate: type a percentage as people write it/);
+  await assert.rejects(ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, { id, form: 'deal', 'v:loan.rate': '6,5', 'v:loan.balance': '9M' })), by: 'Pat Example' }), /Unpaid balance: type dollars such as 9,000,000.*Interest rate: type a percentage as people write it/);
   assert.equal(fake.docs.get(`deals/${id}.json`).body.loan.rate.value, 0.065);
   await assert.rejects(ops.saveDealInputs(client, { id: 'deal-ffffffffff', get: getter({}), by: 'Pat Example' }), /no such deal/);
   await assert.rejects(ops.saveDealInputs(client, { id: '../etc', get: getter({}), by: 'Pat Example' }), /not a deal/);
   // The same inputs again change nothing.
-  assert.equal((await ops.saveDealInputs(client, { id, get: getter(INPUTS(id)), by: 'Pat Example' })).changed, false);
+  assert.equal((await ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, INPUTS(id))), by: 'Pat Example' })).changed, false);
 });
 
 test('the page shows the comparables for the deal\'s metro and type from the stored CMBS loans', async () => {
@@ -99,10 +104,10 @@ test('the page shows the comparables for the deal\'s metro and type from the sto
 test('saving a run: a new version each time, earlier ones readable by number, none holding the deal\'s text; the list row carries the latest', async () => {
   const { fake, client } = setup();
   const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
-  await ops.saveDealInputs(client, { id, get: getter(INPUTS(id)), by: 'Pat Example' });
+  await ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, INPUTS(id))), by: 'Pat Example' });
   const one = await ops.saveDealRun(client, { id, by: 'Pat Example' });
   assert.deepEqual([one.n, one.provisional], [1, true]);
-  await ops.saveDealInputs(client, { id, get: getter({ id, 'o:capRate': '10' }), by: 'Sam Example' });
+  await ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, { id, 'o:capRate': '10' })), by: 'Sam Example' });
   const two = await ops.saveDealRun(client, { id, by: 'Sam Example' });
   assert.equal(two.n, 2);
   const run1 = fake.docs.get(`deals/${id}/run-0001.json`).body;
@@ -162,13 +167,13 @@ test('the actions check the principal, run the engine\'s function, flash one pla
   assert.deepEqual(seen.flash.at(-1)[0], 'ok');
   assert.equal(fake.docs.get(`deals/${id}.json`).body.createdBy, 'Pat Example');
   // Save inputs: goes back to the deal; the message does not repeat any number or name.
-  await assert.rejects(actions.saveInputs(form(INPUTS(id)), deps(ctx)), /NEXT_REDIRECT/);
+  await assert.rejects(actions.saveInputs(form(fresh(fake, id, INPUTS(id))), deps(ctx)), /NEXT_REDIRECT/);
   assert.equal(seen.redirect.at(-1), `/deals/${id}`);
   assert.match(seen.flash.at(-1)[1], /^Saved\./);
-  await assert.rejects(actions.saveInputs(form(INPUTS(id)), deps(ctx)), /NEXT_REDIRECT/);
+  await assert.rejects(actions.saveInputs(form(fresh(fake, id, INPUTS(id))), deps(ctx)), /NEXT_REDIRECT/);
   assert.equal(seen.flash.at(-1)[1], 'Nothing changed.');
   // A refusal is a plain flash, not an error page.
-  await assert.rejects(actions.saveInputs(form({ ...INPUTS(id), 'v:loan.rate': 'six' }), deps(ctx)), /NEXT_REDIRECT/);
+  await assert.rejects(actions.saveInputs(form(fresh(fake, id, { ...INPUTS(id), 'v:loan.rate': 'six' })), deps(ctx)), /NEXT_REDIRECT/);
   assert.deepEqual([seen.flash.at(-1)[0], /^Interest rate: type a percentage/.test(seen.flash.at(-1)[1])], ['error', true]);
   // Save a run.
   await assert.rejects(actions.saveRun(form({ id }), deps(ctx)), /NEXT_REDIRECT/);
@@ -218,22 +223,113 @@ test('the pages say "highest bid that still meets the target return under these 
   assert.match(pageText, /[Uu]nlevered/);
   assert.match(pageText, /capped at what is owed/);
   assert.match(pageText, /Provisional/);
+  assert.match(pageText, /No bid meets the target\.<\/b> At the target return these cash flows are worth less than nothing\./);
+  assert.doesNotMatch(pageText, /costs are more than the money coming in/);
+  assert.match(pageText, /Tested against \{p\.refinance\.testedAgainst\}/);
+  assert.match(pageText, /Placeholder filter, awaiting confirmation/);
   assert.match(pageText, /Save this run/);
   assert.match(pageText, /never a person&apos;s or an owner&apos;s/);
 });
 
-test('the pages are server components that check the principal, hold no client script, and name no borrower, owner or guarantor field', () => {
+test('the pages are server components with no client script; the actions file is a server-actions file; no field of a person is on a page', () => {
   assert.ok(PAGES.some((f) => f.endsWith(join('deals', 'page.jsx'))) && PAGES.some((f) => f.endsWith(join('[id]', 'page.jsx'))));
   assert.ok(PAGES.every((f) => !/^\s*['"]use client['"]/m.test(readFileSync(f, 'utf8'))));
-  for (const f of PAGES.filter((x) => x.endsWith('page.jsx'))) assert.match(readFileSync(f, 'utf8'), /requirePrincipal/);
   assert.match(readFileSync(join(WEB, 'app/deals/actions.js'), 'utf8'), /^'use server';/);
   assert.doesNotMatch(pageText, /name="(borrower|owner|guarantor|sponsor|notes)"/);
+  // The form carries the deal's updatedAt, so a save from an out-of-date page can be refused.
+  assert.match(readFileSync(join(WEB, 'app/deals/[id]/inputs-form.jsx'), 'utf8'), /name="seen" value=\{d\.deal\.updatedAt\}/);
 });
 
-test('the pages need no migration: the documents table\'s path rule accepts every deals path', () => {
-  const rule = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
-  for (const p of ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json']) assert.ok(rule.test(p) && !p.includes('..') && !p.endsWith('.jsonl'), p);
+// A spy for every operation the Deals pages and actions can run: with a denied principal, none may be called.
+const SPY = () => { const calls = []; const fn = (name) => async (...a) => { calls.push(name); return { id: 'deal-0a1b2c3d4e', n: 1, rows: [], copied: [], notCopied: [], changed: true }; }; return { calls, ops: { dealIdOf: (x) => (x === 'deal-0a1b2c3d4e' ? x : null), dealsList: fn('dealsList'), dealPage: fn('dealPage'), createDeal: fn('createDeal'), startFromRow: fn('startFromRow'), saveDealInputs: fn('saveDealInputs'), saveDealRun: fn('saveDealRun') } }; };
+
+test('a principal who is not active reads and writes nothing: no deal operation runs, and the caller is sent away', async () => {
+  const denied = { denied: true, email: 'x@example.test' };
+  const { calls, ops: spy } = SPY();
+  assert.deepEqual(await pages.listData(denied, spy), { kind: 'denied', email: 'x@example.test' });
+  assert.deepEqual(await pages.dealData(denied, 'deal-0a1b2c3d4e', undefined, spy), { kind: 'denied', email: 'x@example.test' });
+  assert.deepEqual(await pages.dealData(denied, '%E0%A4%A', '1', spy), { kind: 'denied', email: 'x@example.test' }, 'denied before the id is even looked at');
+  const seen = { flash: [], redirect: [] };
+  const redirect = (to) => { seen.redirect.push(to); throw new Error(`NEXT_REDIRECT ${to}`); };
+  const deps = { requirePrincipal: async () => denied, flash: async (k, t) => seen.flash.push([k, t]), redirect };
+  const fd = form({ id: 'deal-0a1b2c3d4e', rowId: 'cmbs:1:1', type: 'retail' });
+  for (const a of ['create', 'start', 'saveInputs', 'saveRun']) await assert.rejects(actions[a](fd, deps, spy), /NEXT_REDIRECT \/login/, a);
+  assert.deepEqual(seen.redirect, ['/login', '/login', '/login', '/login']);
+  assert.deepEqual(seen.flash, [], 'no message either');
+  assert.deepEqual(calls, [], 'no deal operation ran');
+  // The same code with an active principal does run them (so the spies can fail).
+  const ok = { denied: false, client: {}, principal: { name: 'Pat Example' } };
+  assert.equal((await pages.listData(ok, spy)).kind, 'ok');
+  assert.equal((await pages.dealData(ok, 'deal-0a1b2c3d4e', '2', spy)).kind, 'ok');
+  assert.deepEqual(calls, ['dealsList', 'dealPage']);
+  const deps2 = { ...deps, requirePrincipal: async () => ok };
+  for (const a of ['create', 'start', 'saveInputs', 'saveRun']) await assert.rejects(actions[a](fd, deps2, spy), /NEXT_REDIRECT/, a);
+  assert.deepEqual(calls.slice(2), ['createDeal', 'startFromRow', 'saveDealInputs', 'saveDealRun']);
+});
+
+test('a malformed or wrong deal address is the page\'s own refusal, not an error', async () => {
+  for (const raw of ['%E0%A4%A', '%', 'deal-xyz', '../etc', 'deal-0a1b2c3d4e/extra', '', undefined, 'DEAL-0A1B2C3D4E']) assert.equal(ops.dealIdOf(raw), null, String(raw));
+  assert.equal(ops.dealIdOf('deal-0a1b2c3d4e'), 'deal-0a1b2c3d4e');
+  assert.equal(ops.dealIdOf('deal%2D0a1b2c3d4e'), 'deal-0a1b2c3d4e');
+  const { calls, ops: spy } = SPY();
+  const ok = { denied: false, client: {}, principal: { name: 'Pat Example' } };
+  assert.deepEqual(await pages.dealData(ok, '%E0%A4%A', undefined, spy), { kind: 'notDeal', text: 'That is not a deal.' });
+  assert.deepEqual(calls, [], 'nothing was loaded for it');
+  const { client } = setup();
+  assert.deepEqual(await pages.dealData({ ...ok, client }, 'deal-ffffffffff', undefined), { kind: 'missing', text: 'There is no such deal.' });
+});
+
+test('a save from an out-of-date page is refused in one plain sentence, from the page\'s own form, and the first save is kept', async () => {
+  const { fake, client } = setup();
+  const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
+  await ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, INPUTS(id))), by: 'Pat Example' });
+  const stale = fresh(fake, id, { id, form: 'deal' });   // both principals loaded the page here
+  await ops.saveDealInputs(client, { id, get: getter({ ...stale, 'v:income.noi': '1,400,000' }), by: 'Pat Example' });
+  await assert.rejects(ops.saveDealInputs(client, { id, get: getter({ ...stale, 'v:loan.rate': '7' }), by: 'Sam Example' }), (e) => e.message === STALE_WORDS && e.message === 'Someone changed this deal while you were looking. Reload and try again.');
+  await assert.rejects(ops.saveDealInputs(client, { id, get: getter({ ...stale, 'o:capRate': '9' }), by: 'Sam Example' }), /Someone changed this deal while you were looking/);
+  const d = fake.docs.get(`deals/${id}.json`).body;
+  assert.deepEqual([d.income.noi.value, d.loan.rate.value, d.overrides.capRate], [1400000, 0.065, undefined]);
+  // Through the action: one plain flash, back to the deal.
+  const seenFlash = [];
+  const redirect = (to) => { throw new Error(`NEXT_REDIRECT ${to}`); };
+  const deps = { requirePrincipal: async () => ({ denied: false, client, principal: { name: 'Sam Example' } }), flash: async (k, t) => seenFlash.push([k, t]), redirect };
+  await assert.rejects(actions.saveInputs(form({ ...stale, 'v:loan.rate': '7' }), deps), /NEXT_REDIRECT/);
+  assert.deepEqual(seenFlash.at(-1), ['error', STALE_WORDS]);
+});
+
+test('a percentage typed as a decimal is refused through the page\'s own path, with how to type it', async () => {
+  const { fake, client } = setup();
+  const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
+  await assert.rejects(ops.saveDealInputs(client, { id, get: getter(fresh(fake, id, { id, form: 'deal', 'o:targetReturn': '0.15' })), by: 'Pat Example' }), /Type 15 for 15 percent\./);
+  assert.deepEqual(fake.docs.get(`deals/${id}.json`).body.overrides, {});
+});
+
+test('the list says "no bid meets the target" for a run with no real bid, and the comparables panel is marked while its filter values are placeholders', async () => {
+  const row = (latest) => listRow({ id: 'deal-0a1b2c3d4e', runCount: 1 }, { type: 'retail', metro: 'Austin', balance: 1, baseValue: 1, ltv: 1, latest }, () => 'Retail');
+  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, bidLow: null, bidHigh: null }).noBid, true);
+  assert.equal(row({ n: 1, ranOn: '2026-12-10', provisional: true, bidLow: 5, bidHigh: 9 }).noBid, false);
+  assert.equal(row(null).noBid, false);
+  const { client } = setup();
+  const { id } = await ops.createDeal(client, { get: getter(NEW), by: 'Pat Example' });
+  assert.equal((await ops.dealPage(client, id)).compsMeta.placeholder, true);
+});
+
+test('the view\'s typed() text is the engine\'s, so a save and the form agree on what a stored value looks like', () => {
+  const money = [0, 1, 9000000, 1234.5, 9000000.5, 0.07, 6500000.5, 100.1, 12345678.99];
+  const pct = [0.065, 0.0975, 0.05123457, 0.876543, 0.000625, 0.25, 1, 0.1234];
+  for (const v of money) assert.equal(typed('money', v), engineFields.typed('money', v), String(v));
+  for (const v of pct) assert.equal(typed('percent', v), engineFields.typed('percent', v), String(v));
+  for (const [k, v] of [['count', 85000], ['count', 120], ['year', 1998], ['date', '2026-12-10'], ['cert', '12345']]) assert.equal(typed(k, v), engineFields.typed(k, v), `${k} ${v}`);
+  for (const [u, v] of [['percent', 0.07], ['dollars', 40000], ['dollarsPerSize', 0.25], ['months', 12], ['years', 25], ['ratio', 1.45]]) assert.equal(typedAssumption(u, v), engineFields.typedAssumption(u, v), `${u} ${v}`);
+});
+
+test('the pages need no migration: the documents table\'s own path rule, read from the migration file, accepts every deals path, and reading is for active principals only', () => {
   const migration = readFileSync(join(WEB, '..', 'supabase/migrations/20261113180000_platform_foundation.sql'), 'utf8');
-  assert.ok(migration.includes("path ~ '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' and path !~ '\\.\\.' and path !~ '\\.jsonl$'"));
-  assert.ok(migration.includes('create policy documents_read on public.documents for select to authenticated using (public.is_principal());'));
+  const m = /create table public\.documents \(\s*path text primary key check \(path ~ '([^']+)' and path !~ '([^']+)' and path !~ '([^']+)'\)/.exec(migration);
+  assert.ok(m, 'the path rule was found in the migration');
+  const [allowed, forbiddenA, forbiddenB] = [new RegExp(m[1]), new RegExp(m[2]), new RegExp(m[3])];
+  for (const p of ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json']) assert.ok(allowed.test(p) && !forbiddenA.test(p) && !forbiddenB.test(p), `${p} passes the table's rule`);
+  for (const p of ['deals/../x.json', 'deals/x.jsonl', 'deals/a b.json', '/deals/x.json']) assert.ok(!allowed.test(p) || forbiddenA.test(p) || forbiddenB.test(p), `${p} would be refused`);
+  assert.match(migration, /create policy documents_read on public\.documents for select to authenticated using \(public\.is_principal\(\)\);/);
+  assert.match(migration, /revoke all on public\.principals, public\.documents, public\.log_lines, public\.candidates, public\.jobs from anon, authenticated;/);
 });

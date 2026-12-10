@@ -66,6 +66,7 @@ export default function InputsForm({ d }) {
     <form action={saveInputsAction} className="panel">
       <input type="hidden" name="id" value={d.deal.id} />
       <input type="hidden" name="form" value="deal" />
+      <input type="hidden" name="seen" value={d.deal.updatedAt} />
       <h2>Inputs</h2>
       <p className="muted small">Type percentages as people write them (6.5 means 6.5 percent) and dollars with or without commas. Every number needs where it came from and the date it is as of. Leave a number blank if it is not known: a part that needs it will say what is missing.</p>
       <div className="row">

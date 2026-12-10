@@ -18,13 +18,15 @@ export const ratio = (v, digits = 2) => (finite(v) ? `${v.toFixed(digits)}x` : N
 export const count = (v) => (finite(v) ? v.toLocaleString('en-US') : NA);
 export const monthsWords = (n) => (finite(n) ? `${n} month${n === 1 ? '' : 's'}` : NA);
 
-// What goes in an input box for a stored value, in the form a person types it (6.5 for 6.5 percent, 9,000,000 for dollars).
+// What goes in an input box for a stored value, in the form a person types it (6.5 for 6.5 percent, 9,000,000 for dollars). The same as the engine's
+// typed() in src/dealfields.mjs (a test compares them): a save counts a box as changed only when its text differs from this.
 export function typed(kind, v) {
   if (v === undefined || v === null) return '';
   switch (kind) {
     case 'money': return Number(v).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 });
     case 'percent': return String(Number((v * 100).toFixed(4)));
-    case 'count': case 'year': return Number(v).toLocaleString('en-US', { useGrouping: kind === 'count' });
+    case 'count': return Number(v).toLocaleString('en-US');
+    case 'year': return String(v);
     default: return String(v);
   }
 }
@@ -64,6 +66,6 @@ export function listRow(deal, summary, titleOf) {
   return {
     id: deal.id, title: titleOf(deal), type: summary.type, metro: summary.metro ?? summary.state ?? NA,
     balance: summary.balance, baseValue: summary.baseValue, ltv: summary.ltv,
-    bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null, ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, runs: deal.runCount ?? 0,
+    bidLow: l?.bidLow ?? null, bidHigh: l?.bidHigh ?? null, noBid: !!l && (l.bidLow ?? null) === null, ranOn: l?.ranOn ?? null, provisional: l ? !!l.provisional : null, runs: deal.runCount ?? 0,
   };
 }

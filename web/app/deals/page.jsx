@@ -2,7 +2,7 @@
 // worked out now, and the lowest and highest of the exits' highest bids from the latest SAVED run, with that run's date and whether it was
 // provisional. Nothing here contacts anyone or reaches a message, a draft, a brief or a model.
 import { requirePrincipal } from '../../lib/session.mjs';
-import { dealsList } from '../../lib/deals-ops.mjs';
+import { listData } from '../../lib/deals-pages.mjs';
 import { listRow, dollarsWhole, percent, dateWords, NA } from '../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../ui.jsx';
 import { createDealAction, startDealAction } from './actions.js';
@@ -11,9 +11,10 @@ export const metadata = { title: 'Deals · Valley Capital outbound' };
 
 export default async function Deals() {
   const ctx = await requirePrincipal();
-  if (ctx.denied) return <NotAuthorized email={ctx.email} />;
-  let d;
-  try { d = await dealsList(ctx.client); } catch (e) { return <Problem text={`The deals could not be loaded: ${e.message}`} />; }
+  const r = await listData(ctx);   // the principal check and the load are one function (web/lib/deals-pages.mjs)
+  if (r.kind === 'denied') return <NotAuthorized email={r.email} />;
+  if (r.kind !== 'ok') return <Problem text={r.text} />;
+  const d = r.d;
   return (
     <>
       <ContextOnlyBanner />
@@ -40,7 +41,7 @@ export default async function Deals() {
                       <td className="num">{dollarsWhole(x.balance)}</td>
                       <td className="num">{dollarsWhole(x.baseValue)}</td>
                       <td className="num">{percent(x.ltv, 1)}</td>
-                      <td className="num">{x.bidLow === null ? NA : `${dollarsWhole(x.bidLow)} to ${dollarsWhole(x.bidHigh)}`}</td>
+                      <td className="num">{x.noBid ? <span className="muted">No bid meets the target</span> : x.bidLow === null ? NA : `${dollarsWhole(x.bidLow)} to ${dollarsWhole(x.bidHigh)}`}</td>
                       <td>{x.ranOn ? <>{dateWords(x.ranOn)} <Chip kind={x.provisional ? 'new' : 'done'}>{x.provisional ? 'Provisional' : 'Final'}</Chip></> : <span className="muted">None saved</span>}</td>
                     </tr>
                   );

@@ -44,8 +44,9 @@ function Position({ p }) {
           <h3>Could the income carry a new loan this size?</h3>
           {p.refinance.ok ? (
             <>
-              <p>At the market rate, the most a new lender would lend is <b>{dollars(p.refinance.maxNewLoan)}</b> (limited by {p.refinance.limitedBy === 'coverage' ? 'coverage' : 'loan to value'}; coverage alone allows {dollars(p.refinance.byCoverage)}, loan to value alone {dollars(p.refinance.byLoanToValue)}). The unpaid balance is {dollars(p.refinance.unpaidBalance)}.</p>
-              <p>{p.refinance.passes ? <Chip kind="done">Could refinance</Chip> : <Chip kind="stop">Short by {dollars(p.refinance.shortfall)}</Chip>} On the unpaid balance at the market rate, coverage would be {ratio(p.refinance.coverageOnBalanceAtMarketRate)}.</p>
+              <p>At the market rate, the most a new lender would lend is <b>{dollars(p.refinance.maxNewLoan)}</b> (limited by {p.refinance.limitedBy === 'coverage' ? 'coverage' : 'loan to value'}; coverage alone allows {dollars(p.refinance.byCoverage)}, loan to value alone {dollars(p.refinance.byLoanToValue)}).</p>
+              <p>A refinance has to clear the whole claim. <b>Tested against {p.refinance.testedAgainst}: {dollars(p.refinance.testedAmount)}</b>{p.refinance.testedAgainst === 'the unpaid balance' ? ' (the deal has no total owed figure, so accrued and default interest, advances and fees are not counted)' : ` (the unpaid balance is ${dollars(p.refinance.unpaidBalance)})`}.</p>
+              <p>{p.refinance.passes ? <Chip kind="done">Could refinance</Chip> : <Chip kind="stop">Short by {dollars(p.refinance.shortfall)}</Chip>} At the market rate, coverage on that amount would be {ratio(p.refinance.coverageAtMarketRate)}.</p>
             </>
           ) : <Cannot x={p.refinance} />}
         </div>
@@ -62,9 +63,9 @@ function Exit({ e, title }) {
     <div className="panel">
       <h3>{e.name}</h3>
       {e.noBidMeetsTarget
-        ? <p><b>No bid meets the target return under these assumptions</b>: the costs are more than the money coming in.</p>
+        ? <p><b>No bid meets the target.</b> At the target return these cash flows are worth less than nothing.</p>
         : <p>Highest bid that still meets the target return under these assumptions: <b>{dollars(e.highestBid)}</b></p>}
-      <p className="small">{percent(e.highestBidPctOfBalance, 1)} of the unpaid balance · {percent(e.highestBidPctOfBaseValue, 1)} of base value · net proceeds {dollars(e.netProceeds)} over {monthsWords(e.months)}, before discounting</p>
+      <p className="small">{e.noBidMeetsTarget ? '' : `${percent(e.highestBidPctOfBalance, 1)} of the unpaid balance · ${percent(e.highestBidPctOfBaseValue, 1)} of base value · `}net proceeds {dollars(e.netProceeds)} over {monthsWords(e.months)}, before discounting</p>
       {capWords ? <p className="small"><Chip kind="new">Capped</Chip> {capWords}</p> : null}
       {e.payoff !== undefined ? <p className="small">Payoff assumed: {dollars(e.payoff)}.</p> : null}
       {e.salePrice !== undefined ? <p className="small">Sale price {dollars(e.salePrice)}, selling cost {dollars(e.sellingCost)}; {monthsWords(e.stateMonths)} to take title plus {monthsWords(e.marketingMonths)} to sell.</p> : null}
@@ -120,6 +121,7 @@ export default function Outputs({ result, sizeUnit }) {
           <div className="scroll"><table className="plain"><thead><tr><th>Input</th><th className="num">Value</th><th>Source</th></tr></thead>
             <tbody>{result.inputs.map((i) => <tr key={i.path}><th scope="row">{i.label}</th><td className="num">{typeof i.value === 'number' ? (i.value > 0 && i.value < 1 ? percent(i.value) : i.value.toLocaleString('en-US')) : String(i.value)}</td><td className="small muted">{sourceWords(i, SOURCE_WORDS)}{i.rowId ? <> · row <code>{i.rowId}</code></> : null}</td></tr>)}</tbody></table></div>
         </Disclosure>
+        {result.fixedRules?.length ? <p className="small muted">Rule-file values that shape the sensitivity grid (they cannot be changed for one deal): {result.fixedRules.map((f) => `${f.label}, ${f.confirmed ? 'confirmed' : 'awaiting confirmation'}`).join('; ')}.</p> : null}
         <Disclosure title="Assumptions used" desc="The rule file's value, and your own for this deal if you gave one">
           <div className="scroll"><table className="plain"><thead><tr><th>Assumption</th><th className="num">Used</th><th className="num">Rule file</th><th>Status</th></tr></thead>
             <tbody>{result.assumptions.map((a) => (

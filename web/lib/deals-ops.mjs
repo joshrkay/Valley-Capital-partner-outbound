@@ -11,6 +11,12 @@ const mods = async () => {
 };
 const todayOf = (now) => now.toISOString().slice(0, 10);
 export const DEAL_ID = /^deal-[0-9a-f]{10}$/;
+// The deal id from an address segment, or null: a segment that is not valid percent-encoding (or not a deal's id) is not a deal.
+export function dealIdOf(raw) {
+  let id;
+  try { id = decodeURIComponent(String(raw ?? '')); } catch { return null; }
+  return DEAL_ID.test(id) ? id : null;
+}
 const idOf = (id) => { if (!DEAL_ID.test(String(id ?? ''))) throw new Error('That is not a deal.'); return id; };
 const plain = (errors) => errors.join(' ');
 
@@ -50,7 +56,7 @@ export async function dealPage(client, id, { run = null, now = new Date() } = {}
     today: t, deal, title: fields.titleOf(deal), live, chosen, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
-    comps: group, compsMeta: { minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
+    comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label, sizeLabel: v.sizeLabel })),
     fields: fields.FIELDS, sources: fields.SOURCES, statuses: fields.STATUSES, liens: fields.LIENS,

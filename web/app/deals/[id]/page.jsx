@@ -2,7 +2,7 @@
 // page. Nothing here contacts anyone or reaches a message, a draft, a brief or a model; returns are before any borrowing (unlevered).
 import { cache } from 'react';
 import { requirePrincipal as signedIn } from '../../../lib/session.mjs';
-import { dealPage, DEAL_ID } from '../../../lib/deals-ops.mjs';
+import { dealData } from '../../../lib/deals-pages.mjs';
 import { dateWords } from '../../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../../ui.jsx';
 import { saveRunAction } from '../actions.js';
@@ -16,15 +16,14 @@ export async function generateMetadata() { return { title: 'Deal · Valley Capit
 
 export default async function Deal({ params, searchParams }) {
   const ctx = await requirePrincipal();
-  if (ctx.denied) return <NotAuthorized email={ctx.email} />;
   const { id: raw } = await params;
-  const id = decodeURIComponent(raw);
-  if (!DEAL_ID.test(id)) return <Problem text="That is not a deal." />;
   const sp = (await searchParams) ?? {};
-  const run = typeof sp.run === 'string' && /^\d{1,4}$/.test(sp.run) ? sp.run : null;
-  let d;
-  try { d = await dealPage(ctx.client, id, { run }); } catch (e) { return <Problem text={`This deal could not be loaded: ${e.message}`} />; }
-  if (!d) return <Problem text="There is no such deal." />;
+  // The principal check, the id check and the load are one function (web/lib/deals-pages.mjs), so a denied principal reads nothing and a malformed id
+  // is this page's own refusal rather than an error.
+  const r = await dealData(ctx, raw, sp.run);
+  if (r.kind === 'denied') return <NotAuthorized email={r.email} />;
+  if (r.kind !== 'ok') return <Problem text={r.text} />;
+  const { id, run, d } = r;
   const sizeUnit = { hospitality: 'keys', multifamily: 'units', retail: 'square feet' }[d.deal.property?.type] ?? 'units';
   return (
     <>
@@ -56,8 +55,8 @@ export default async function Deal({ params, searchParams }) {
         <section className="sec" aria-labelledby="h-runs">
           <h2 id="h-runs">Saved runs ({d.saved.length})</h2>
           {d.saved.length ? (
-            <ul>{[...d.saved].reverse().map((r) => (
-              <li key={r.n}><a href={`/deals/${id}?run=${r.n}`}>Run {r.n}</a>, {dateWords(r.ranOn)}, saved by {r.by} <Chip kind={r.provisional ? 'new' : 'done'}>{r.provisional ? 'Provisional' : 'Final'}</Chip></li>
+            <ul>{[...d.saved].reverse().map((r2) => (
+              <li key={r2.n}><a href={`/deals/${id}?run=${r2.n}`}>Run {r2.n}</a>, {dateWords(r2.ranOn)}, saved by {r2.by} <Chip kind={r2.provisional ? 'new' : 'done'}>{r2.provisional ? 'Provisional' : 'Final'}</Chip></li>
             ))}</ul>
           ) : <p className="muted">None saved yet.</p>}
         </section>
