@@ -153,6 +153,8 @@ export async function runDrafter({ client, dir, account, channel, step, senderId
   const body = channel === 'call' ? '' : out.body;
   const record = {
     account: account.id, channel, step, sender: senderId, date: date ?? now.toISOString().slice(0, 10), status: errors.length ? 'blocked' : 'draft',
+    // An email records the address the guard checked, who it was written for: approval refuses if the contact has changed since.
+    ...(channel === 'email' ? { draftedFor: String(account.person?.email ?? '').trim().toLowerCase() } : {}),
     subject: out.subject ?? null, text, bodyRaw: body, output: out, factsUsed: [...new Set((out.personalization ?? out.talking_points ?? []).flatMap((p) => p.fact_ids ?? []))],
     claimsUsed: channel === 'call' ? [] : splitMarkers(body).claimIds, lint: { errors, warnings: lint.warnings, words: lint.words }, repairs,
     model: cfg.model, usage, costUsd: Math.round(costUsd * 10000) / 10000, createdAt: now.toISOString(), approvedBy: null, approvedAt: null,
@@ -191,7 +193,14 @@ export function approveDraft({ dir, account, channel, step, by, ctx, rules, now 
   if (!rec) throw new Error(`No draft at ${file}.`);
   if (rec.status === 'forgotten') throw new Error(`This draft was removed on a deletion request (PRD E7-S3). Nothing of it is kept; draft again for another person.`);
   if (SEND_STATES.includes(rec.status)) throw new Error(`This draft is ${rec.status === 'sent' ? 'already sent' : rec.status === 'sending' ? 'being sent' : 'marked "outcome unknown" (it may have gone out)'}. It cannot be approved again.`);
-  const errors = recheckDraft({ dir, account, rec: { ...rec, channel, step }, ctx, rules, date: rec.date });
+  const own = [];
+  if (channel === 'email') {
+    const wrote = String(rec.draftedFor ?? '').trim().toLowerCase();
+    const current = String(account.person?.email ?? '').trim().toLowerCase();
+    if (!wrote) own.push({ code: 'DRAFTED_FOR_MISSING', message: 'This draft does not record who it was written for. Draft it again.' });
+    else if (wrote !== current) own.push({ code: 'CONTACT_CHANGED', message: 'The contact changed after this was drafted. Draft it again.' });
+  }
+  const errors = [...own, ...recheckDraft({ dir, account, rec: { ...rec, channel, step }, ctx, rules, date: rec.date })];
   if (errors.length) { audit(dir, { type: 'approve_refused', accountId: account.id, channel, step, codes: errors.map((e) => e.code) }); return { ok: false, errors }; }
   rec.status = 'approved'; rec.approvedBy = String(by).trim(); rec.approvedAt = now.toISOString();
   // The one address checked, and the exact text approved (a hash). The send check requires both, and that neither has changed.

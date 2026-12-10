@@ -143,7 +143,12 @@ export function lintEmailTail({ text, sender, config }) {
   const line = squash(config?.optOut?.email);
   const t = squash(text);
   if (!line) errors.push({ code: 'OPTOUT_NOT_CONFIGURED', message: 'config.json optOut.email holds no opt-out sentence, so no email can go out.' });
-  else if (!t.includes(line)) errors.push({ code: 'OPTOUT_MISSING', message: 'The email does not carry the fixed opt-out sentence. Draft it again.' });
+  else {
+    const count = t.split(line).length - 1;
+    const lastLine = squash(String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean).pop());
+    if (count === 0) errors.push({ code: 'OPTOUT_MISSING', message: 'The email does not carry the fixed opt-out sentence. Draft it again.' });
+    else if (count > 1 || lastLine !== line) errors.push({ code: 'OPTOUT_MISPLACED', message: 'The fixed opt-out sentence must appear once, as the last line of the email. Draft it again.' });
+  }
   const addr = squash(sender?.address);
   if (!addr || !t.includes(addr)) errors.push({ code: 'POSTAL_ADDRESS_MISSING', message: "The email does not carry the sender's street address. Draft it again." });
   return errors;

@@ -27,6 +27,9 @@ import { recheckDraft, draftPath, textHash, SEND_STATES } from './draft.mjs';
 import { sendLoads } from './uow.mjs';
 import { emailSyntaxOk } from './accounts.mjs';
 
+// The POST's own timeout (on a timeout the outcome is UNKNOWN), and the margin resolveSend adds before it will settle a draft left in "sending".
+export const SEND_TIMEOUT_MS = 30000;
+export const RESOLVE_MARGIN_MS = 30000;
 export const SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 const refuse = (code, reason) => ({ ok: false, code, reason });
@@ -54,7 +57,7 @@ function headerAddress(addr, what) {
   return a;
 }
 function encodeSubject(subject) {
-  if (!subject || CONTROL.test(subject)) throw Object.assign(new Error('The subject is empty or holds a control character.'), { invalid: true });
+  if (!String(subject ?? '').trim() || CONTROL.test(subject) || /\p{Cf}/u.test(subject)) throw Object.assign(new Error('The subject is blank or holds a control or invisible formatting character.'), { invalid: true, subject: true });
   if (/^[\x20-\x7e]+$/.test(subject)) return subject;
   const cps = [...subject];
   const words = [];
@@ -82,7 +85,7 @@ export function buildRaw({ from, to, text }) {
 }
 
 // ---- The checks --------------------------------------------------------------------------------------------------------------------
-const TAIL_CODES = new Set(['OPTOUT_MISSING', 'OPTOUT_NOT_CONFIGURED', 'POSTAL_ADDRESS_MISSING']);
+const TAIL_CODES = new Set(['OPTOUT_MISPLACED', 'OPTOUT_MISSING', 'OPTOUT_NOT_CONFIGURED', 'POSTAL_ADDRESS_MISSING']);
 const stateReason = {
   sending: refuse('ALREADY_SENDING', 'This draft is being sent already. Wait, then look in your Sent folder. It will not be sent a second time.'),
   send_unknown: refuse('SEND_UNKNOWN', 'It is not known whether this draft went out. Look in your Sent folder, then say what happened. It will not be sent again until then.'),
@@ -100,12 +103,14 @@ async function gate({ dir, rules, id, step, principal, getAccessToken, now, env 
   if (rec.channel !== 'email') return refuse('NOT_EMAIL', 'Only an email draft can be sent here.');
   if (stateReason[rec.status]) return stateReason[rec.status];
   if (rec.status !== 'approved' || !rec.approvedBy) return refuse('NOT_APPROVED', 'This draft is not approved. Approve it first.');
+  if (rec.gmail?.draftId) return refuse('ALREADY_IN_GMAIL', 'This draft is already in Gmail as a draft; send it from Gmail. It is not sent from here, so it cannot go out twice.');
   const account = readJson(join(dir, 'accounts', `${id}.json`), null);
   if (!account) return refuse('NO_ACCOUNT', 'The account for this draft is gone.');
   const mine = senderForPrincipal(ctx.senders, principal);
   if (!mine) return refuse('NO_SENDER_FOR_YOU', 'No sender in senders.json has your sign-in address as its mailbox, so you cannot send as anyone.');
   if (mine.id !== rec.sender) return refuse('NOT_YOUR_DRAFT', 'This draft belongs to another sender. A principal sends only as themselves.');
   if (!rec.recipient || !rec.textHash) return refuse('NOT_SNAPSHOT', 'This draft was approved before the recipient and text were recorded at approval. Approve it again.');
+  if (!rec.draftedFor || lower(rec.draftedFor) !== lower(rec.recipient)) return refuse('CONTACT_CHANGED', 'The contact changed after this was drafted. Draft it again.');
   if (lower(account.person?.email) !== lower(rec.recipient)) return refuse('ADDRESS_CHANGED', 'The contact\'s address changed after this draft was approved. Approve it again.');
   if (textHash(rec.text) !== rec.textHash) return refuse('TEXT_CHANGED', 'The text changed after this draft was approved. Approve it again.');
   const errors = recheckDraft({ dir, account, rec, ctx, rules, date: now.toISOString() });
@@ -117,7 +122,7 @@ async function gate({ dir, rules, id, step, principal, getAccessToken, now, env 
   if (!token?.accessToken || !token?.mailbox) return refuse('NO_CONNECTION', 'Your Gmail is not connected, or the connection could not be used. Connect Gmail again.');
   if (lower(token.mailbox) !== lower(mine.mailbox)) return refuse('MAILBOX_MISMATCH', 'The connected Gmail is not the sender\'s mailbox. Connect the right account.');
   let raw;
-  try { raw = buildRaw({ from: mine.mailbox, to: rec.recipient, text: rec.text }); } catch { return refuse('MESSAGE_INVALID', 'The message cannot be built safely (a control character in the subject, an address or the body).'); }
+  try { raw = buildRaw({ from: mine.mailbox, to: rec.recipient, text: rec.text }); } catch (e) { if (e?.subject) return refuse('SUBJECT_INVALID', 'The subject is blank or holds an invisible formatting character. Draft it again.'); return refuse('MESSAGE_INVALID', 'The message cannot be built safely (a control character in the subject, an address or the body).'); }
   return { file, rec, account, ctx, sender: mine, token: token.accessToken, raw };
 }
 
@@ -127,13 +132,14 @@ function pin(dir, id) {
   for (const rel of [`accounts/${id}.json`, 'senders.json', 'suppression.json']) {
     const body = readJson(join(dir, rel), null);
     if (body !== null) writeJson(join(dir, rel), body);
+    else if (rel === 'suppression.json') writeJson(join(dir, rel), { entries: [] });   // absent: creating it is an insert, so a first entry made meanwhile is a unique violation, a conflict
   }
 }
 
 // ---- Send --------------------------------------------------------------------------------------------------------------------------
 // client: the platform client (unitOfWork). principal: { email, name }, the signed-in principal. getAccessToken(principal) resolves
 // { accessToken, mailbox } and is the only way a token reaches this file (phase B2 builds the real one; tests inject a fake).
-export async function sendDraft({ client, id, step, principal, rules, getAccessToken, fetchImpl = fetch, now = new Date(), env = process.env, timeoutMs = 30000 }) {
+export async function sendDraft({ client, id, step, principal, rules, getAccessToken, fetchImpl = fetch, now = new Date(), env = process.env, timeoutMs = SEND_TIMEOUT_MS }) {
   if (!sendingEnabled(rules?.config)) return refuse('SENDING_OFF', 'Sending is switched off. Nothing sends until the owner turns it on.');   // before anything else
   let claim;
   try {
@@ -163,21 +169,27 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
   const file = (dir) => `${draftPath(dir, id, claim.step, 'email')}.json`;
 
   if (out.kind === 'sent') {
+    let wrote = false;
     try {
-      await client.unitOfWork(sendLoads(id), (dir) => {
+      const { result } = await client.unitOfWork(sendLoads(id), (dir) => {
         const rec = readJson(file(dir), null);
-        if (!rec || rec.send?.claimId !== claim.claimId) return;
+        // Only a draft still in "sending" under THIS claim is recorded. Anything else (settled by hand, deleted) leaves nothing written.
+        if (!rec || rec.status !== 'sending' || rec.send?.claimId !== claim.claimId) return { wrote: false };
         const account = readJson(join(dir, 'accounts', `${id}.json`), null);
+        if (!account) return { wrote: false };
         const ctx = loadContext({ dir, config: rules.config, env });
         recordObservedSend(dir, touchFromAccount(account, { channel: 'email', step: rec.step, date: now.toISOString(), sender: rec.sender, text: rec.text }), ctx, { by: principal.name, gmail: { messageId: out.messageId, threadId: out.threadId } });
         rec.status = 'sent';
         rec.send = { ...rec.send, state: 'sent', sentAt: now.toISOString(), messageId: out.messageId, threadId: out.threadId };
         writeJson(file(dir), rec);
         audit(dir, { type: 'sent', accountId: id, channel: 'email', step: rec.step, sender: rec.sender, by: principal.name });
+        return { wrote: true };
       }, { retries: 5 });   // may retry: it sends nothing, and a real send must be recorded
+      wrote = result?.wrote === true;
     } catch {
-      return { ok: true, sent: true, recorded: false, messageId: out.messageId, reason: 'The message WAS sent, but recording it failed. Do not press Send again: the draft stays marked "sending". Record the send by hand and settle the draft as sent.' };
+      return { ok: true, sent: true, recorded: false, code: 'RECORD_FAILED', messageId: out.messageId, reason: 'The message WAS sent, but recording it failed. Do not press Send again: the draft stays marked "sending". Record the send by hand and settle the draft as sent.' };
     }
+    if (!wrote) return { ok: true, sent: true, recorded: false, code: 'NOT_RECORDED', messageId: out.messageId, reason: 'The message went out, but it was not recorded: the draft changed while it was sending (it was settled by hand or removed). Do not press Send again. Check the touch log and record the send by hand if it is missing.' };
     return { ok: true, sent: true, recorded: true, messageId: out.messageId, threadId: out.threadId };
   }
 
@@ -185,7 +197,7 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
     try {
       await client.unitOfWork(sendLoads(id), (dir) => {
         const rec = readJson(file(dir), null);
-        if (!rec || rec.send?.claimId !== claim.claimId) return;
+        if (!rec || rec.status !== 'sending' || rec.send?.claimId !== claim.claimId) return;
         mutate(rec);
         writeJson(file(dir), rec);
         audit(dir, { type: out.kind === 'refused' ? 'send_released' : 'send_unknown', accountId: id, channel: 'email', step: rec.step, code: out.code });
@@ -228,6 +240,9 @@ export async function resolveSend({ client, draft, outcome, principal, rules, no
       const ctx = loadContext({ dir, config: rules.config, env });
       const mine = senderForPrincipal(ctx.senders, principal);
       if (!mine || mine.id !== rec.sender) return refuse('NOT_YOUR_DRAFT', 'Only the draft\'s own sender can settle it.');
+      // A send that may still be running (its POST cannot outlive the timeout) is not settled by hand: that could release it for a second press.
+      const startedAt = Date.parse(rec.send?.at ?? '');
+      if (rec.status === 'sending' && !(Number.isFinite(startedAt) && now.getTime() >= startedAt + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS)) return refuse('IN_PROGRESS', 'This send is still in progress. Try again in a minute.');
       if (outcome === 'sent') {
         const account = readJson(join(dir, 'accounts', `${id}.json`), null);
         if (!account) return refuse('NO_ACCOUNT', 'The account for this draft is gone.');

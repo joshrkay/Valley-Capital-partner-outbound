@@ -69,7 +69,7 @@ test('S1: an approved email becomes a plain-text Gmail draft from the sender; on
   assert.equal(g5.created.length, 0);
 });
 
-test('the Gmail client has five calls, none of which delivers mail, and the source names no delivery endpoint', async () => {
+test('the Gmail client has six calls, none of which delivers mail, and the source names no delivery endpoint', async () => {
   const src = readFileSync(join(REPO, 'src', 'mailbox.mjs'), 'utf8');
   assert.ok(!/\/send\b|\.send\(|drafts\.send|messages\.send/i.test(src), 'a delivery endpoint is named in src/mailbox.mjs');
   assert.throws(() => gmailClient({ env: {} }), /GMAIL_CLIENT_ID/);

@@ -68,7 +68,7 @@ Valley Capital buys commercial real estate loans, and sometimes the properties b
 |---|---|---|
 | Send and track through Resend | Gmail drafts in the principal's own mailbox, on a separate warmed sending domain | Resend's acceptable use policy prohibits unsolicited mail, including cold outreach and scraped or purchased lists. A suspension could also take the newsletter down. |
 | Track opens | No tracking pixels or tracked links | Bank email filters quarantine them. The blueprint itself also says to avoid them. |
-| An "Approve & Send" button | "Approve" creates a Gmail draft; the principal clicks send in Gmail | Keeps the rule that nothing here sends, at the cost of one click. |
+| An "Approve & Send" button | "Approve" creates a Gmail draft; the principal clicks send in Gmail | Keeps the rule that nothing sends by itself, at the cost of one click. (Since phase B1 a principal can also send one approved email from the tool when the owner has switched sending on; it ships off. See E9.) |
 | Emails use quarter-end pressure, "as-is/where-is", "15-day close" | Quarter-end decides **when** a follow-up is offered for review, never what it says. The linter keeps blocking all three phrases. | No approved claim backs a 15-day close. Broker language reads as a broker. |
 | Claude scores each loan and assigns tiers | Scores are computed in code from a readable formula. A model writes only the summary, and code checks every number in it. | A score in code can be explained, tested and argued with. |
 | Python, Meltano, Next.js | Node 22 in this repository; a small review screen in Release 2 | One language for one small team. |

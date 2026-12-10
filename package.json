@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Outbound agents for Valley Capital Partners: a guard, a deep-research briefer, and a drafter. Private. Nothing here can send a message.",
+  "description": "Outbound agents for Valley Capital Partners: a guard, a deep-research briefer, and a drafter. Private. Nothing here sends by itself: a principal can send one approved email, one at a time, and only when the owner has switched sending on (it ships off).",
   "engines": {
     "node": ">=22.12.0"
   },
