@@ -6,6 +6,8 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { parcelShardPath, indexShardPath, shardName, STATE_PATH as DENVER_STATE, DENVER_COUNTY, parcelNumberOf, loadDenverRules } from './denver.mjs';
+import { parseStreet, shardOf } from './streets.mjs';
 import { mount, writeJson, writeText, appendJsonl, redactJsonl, safeId } from './store.mjs';
 
 // What each kind of action reads and writes. A prefix ending in "/" covers a folder; anything else is one exact path; "" is everything.
@@ -59,6 +61,11 @@ export const LOADS = Object.freeze({
   // line. No model-facing action, scoring, the triage, routes or the forget request loads area/ (test/area-handoff.test.mjs); the tables hold no person.
   areaState: ['area/state.json', 'sources/runs.jsonl'],
   area: ['area/', 'sources/runs.jsonl'],
+  // Denver's parcel and commercial-permit facts (docs/denver.md, src/denver.mjs, src/sources/denver.mjs): their own folder place/denver/, written only by the
+  // Denver pull or the file import and read by the deals pages through dealDenverLoads, never together with deals/. No model-facing action, scoring, the
+  // triage, routes or the forget request loads place/ (test/denver-handoff.test.mjs). The documents hold no owner, mailing address, contractor or free text.
+  denverState: ['place/denver/state.json', 'sources/runs.jsonl'],
+  denver: ['place/denver/', 'sources/runs.jsonl'],
   // The CMBS link (docs/county-loans.md section 9, src/cmbslinks.mjs): the stored county documents and their parcel matches (the same scope
   // rule as the index), the stored EDGAR pull (the trusts, their in-market loans and the pull's state) and the link file it writes.
   // Rebuilt after loans.watch and after sources.edgar, in its own unit of work. Like loans/, never loaded by a model-facing action or by
@@ -178,6 +185,18 @@ export function dealAreaLoads({ zip = null, county = null } = {}) {
   const out = ['area/state.json'];
   if (/^\d{5}$/.test(String(zip ?? ''))) out.push(`area/acs/zcta/${String(zip).slice(0, 3)}.json`, `area/cbp/zip/${String(zip).slice(0, 3)}.json`);
   if (/^\d{5}$/.test(String(county ?? ''))) out.push(`area/acs/county/${String(county).slice(0, 2)}.json`, `area/cbp/county/${String(county).slice(0, 2)}.json`);
+  return out;
+}
+// The Denver documents a deal page needs, as exact paths: the state document, and only for a deal in Denver's county (08031) the shard of the street's
+// name and, for a typed parcel number, its index shard. Anything else loads nothing. A separate read-only load, never joined to deals/ in one unit of work.
+export function dealDenverLoads({ county = null, street = null, parcel = null } = {}) {
+  if (String(county ?? '') !== DENVER_COUNTY) return [];
+  const out = [DENVER_STATE];
+  const shards = loadDenverRules().shards;
+  const typed = street ? parseStreet(String(street)) : null;
+  if (typed?.ok) out.push(parcelShardPath(shardName(shardOf(typed.core, shards))));
+  const num = parcelNumberOf(parcel);
+  if (num) out.push(indexShardPath(shardName(shardOf(num, shards))));
   return out;
 }
 // The same for several places at once (the board): the distinct paths, in order.

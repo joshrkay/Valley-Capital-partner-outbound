@@ -66,7 +66,8 @@ const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-00
 // Argument lists to try on every *Loads function: ids, dates, hashes, kinds, banks. A function that none of them satisfies fails the test, so it is looked at.
 const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
   ['callPrep', 'acme-bank'], ['callNotes', 'acme-bank'], ['callExtract', 'acme-bank'], ['callConfirm', 'acme-bank'], ['person', 'acme-bank'], ['write', 'acme-bank'], ['show', 'acme-bank'], ['acme-bank', 'fdic:99999'],
-  ['build', 'fdic:99999', ['acme-bank']], ['build', 'fdic:99999'], ['show', 'fdic:99999'], [['19740'], 'my-search'], [[], 'my-search'], ['fdic:99999']];
+  ['build', 'fdic:99999', ['acme-bank']], ['build', 'fdic:99999'], ['show', 'fdic:99999'], [['19740'], 'my-search'], [[], 'my-search'], ['fdic:99999'],
+  [{ county: '08031', street: '4417 E Quillon Way', parcel: '9000000000001' }]];
 // Every *Loads function in `table` ({ name: fn }), with the union of the lists it returned for the arguments that worked, or null when none worked.
 export function runLoads(table) {
   const out = {};
@@ -249,7 +250,7 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/streets.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
   'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs',   // the web side
@@ -279,7 +280,7 @@ export function stripComments(text, blank = false) {
   }
   return out;
 }
-const ENGINE_OK = new Set(['src/area.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+const ENGINE_OK = new Set(['src/area.mjs', 'src/denver.mjs', 'src/streets.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,
@@ -419,7 +420,7 @@ test('no file under src/ uses a dynamic import or require with an argument that 
 // ---- What the deal-side modules pull in, followed in turn ---------------------------------------------------------------------------------------------------
 // The closure of static imports, plain-string dynamic imports and engine('src/...') paths, starting from the deal-side modules and pages. None of the modules
 // that call a model, send, draft, research, or run a model-facing action may be in it.
-const DENY = ['src/gmailsend.mjs', 'src/model.mjs', 'src/draft.mjs', 'src/research.mjs', 'src/mailbox.mjs', 'src/calls.mjs', 'src/sweep.mjs', 'src/triage.mjs', 'src/score.mjs', 'src/routes.mjs', 'src/people.mjs', 'src/contactbook.mjs', 'src/senders.mjs', 'src/sources/area.mjs'];   // the area fetcher: the deal-side pages may import src/area.mjs (pure) and never this one
+const DENY = ['src/gmailsend.mjs', 'src/model.mjs', 'src/draft.mjs', 'src/research.mjs', 'src/mailbox.mjs', 'src/calls.mjs', 'src/sweep.mjs', 'src/triage.mjs', 'src/score.mjs', 'src/routes.mjs', 'src/people.mjs', 'src/contactbook.mjs', 'src/senders.mjs', 'src/sources/area.mjs', 'src/sources/denver.mjs'];   // the area and Denver fetchers: the deal-side pages may import src/area.mjs (pure) and never this one
 export function closureOf(seeds, read = (f) => (existsSync(join(ROOT, f)) ? readFileSync(join(ROOT, f), 'utf8') : null)) {
   const seen = new Map();   // file -> the file that first imported it
   const queue = seeds.map((f) => [f, null]);
