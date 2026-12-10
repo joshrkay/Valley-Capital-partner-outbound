@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Command line for the three outbound agents. Prospect data lives in $OUTBOUND_DATA_DIR (outside the repo); nothing here can send a message.
 import { join } from 'node:path';
-import { dataDir } from './src/paths.mjs';
+import { dataDir, insideRepo } from './src/paths.mjs';
 import { loadRules } from './src/rules.mjs';
 import { readJson, readJsonl, writeJson, readText, listFiles, exists, safeId, audit } from './src/store.mjs';
 import { runFdic } from './src/sources/fdic.mjs';
@@ -26,7 +26,15 @@ import { runEnforcement, verifyEnforcement, unmatchedOrders, aliasParty, ordersF
 import { buildLedger, readLedger, listSales, groupBySeller, groupBuyers, pricing, verifyLedger } from './src/sales.mjs';
 import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
-import { LOADS } from './src/uow.mjs';
+import { LOADS, snapshotFromDir } from './src/uow.mjs';
+import { readOpportunities } from './src/opportunities.mjs';
+import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
+import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
+import { countyRolloutReport } from './src/opportunities-rollout.mjs';
+import { collateralReview } from './src/opportunities-collateral.mjs';
+import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
+import { importMarketEvidence } from './src/opportunities-market.mjs';
+import { freezeCoveragePilot, recordCoverageWeek, coveragePilotReport } from './src/opportunities-pilot.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
 import { readPaper, renderPaper, paperPath } from './src/paper.mjs';
@@ -63,12 +71,25 @@ import { buildCmbsLinks, readCmbsLinks } from './src/cmbslinks.mjs';
 import { buildLoanIndex, rebuildLoanIndex, readBankLoans, readLoanState, loanEvents, loansPaths, scopeShown, eventShown, allDocuments, DOC_TYPES, STAGES, AMOUNT_BASES, PROPERTY_TYPES, OUT_OF_SCOPE } from './src/loans.mjs';
 import { lookupParcels, parcelReport, parcelReportText, parcelSourceFor, PARCEL_SOURCES } from './src/parcels.mjs';
 import { countySource, countyCoverage } from './src/counties.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, lstatSync } from 'node:fs';
 
 const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE this repository first.
 
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
+  outbound opportunities list                    private, read-only property-first research leads from stored data
+  outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
+  outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
+  outbound opportunities import-pinal --file FILE --manifest FILE      separately approved offline Pinal assessor pilot
+  outbound opportunities import-pinal-debt --file FILE --manifest FILE separately approved offline Pinal recorder pilot
+  outbound opportunities rollout-report       counts-only county readiness, no source activation
+  outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
+  outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
+  outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
+  outbound opportunities pilot-freeze --file PATH --by NAME        freeze the private measurement cohort before the four-week window
+  outbound opportunities pilot-week --file PATH --by NAME          record one immutable reviewed source/week observation snapshot
+  outbound opportunities pilot-report                              counts-only public-data and vendor-sample comparison
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -517,6 +538,57 @@ async function main() {
 
   const dir = dataDir();
   const ctx = () => loadContext({ dir, config: rules.config });
+
+  if (cmd === 'opportunities') {
+    if (sub === 'rollout-report') return out(countyRolloutReport({dir,rules}));
+    if (sub === 'import-pinal') return out(importPinal({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
+    if (sub === 'import-pinal-debt') return out(importPinalRecordedDebt({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
+    if (sub === 'pilot-report') return out(coveragePilotReport({dir}));
+    if (sub === 'pilot-freeze'||sub==='pilot-week') {
+      const file=need(flags,'file'),by=need(flags,'by');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Pilot input must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let input;
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>16*1024*1024)throw new Error('file size/type');
+        input=JSON.parse(readFileSync(file,'utf8'));
+      } catch {throw new Error('Pilot input must be a regular JSON file no larger than 16 MiB.');}
+      return out(sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
+    }
+    if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
+    if (sub === 'market-import') {
+      const file=need(flags,'from-file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('The benchmark input file must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let payload;
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>2*1024*1024)throw new Error('file size/type');
+        payload=JSON.parse(readFileSync(file,'utf8'));
+      }catch{throw new Error('The benchmark input must be a regular JSON file no larger than 2 MiB.');}
+      return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
+    }
+    if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
+    if (sub === 'collateral') {
+      const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
+      if (!row) throw new Error('No matching research lead.');
+      return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
+    }
+    if (sub === 'qualification') return out(readQualification({dir,id:need(flags,'id'),rules}));
+    if (sub === 'qualify') {
+      const file=need(flags,'file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Review input must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let input;
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>1024*1024)throw new Error('file size/type');
+        input=JSON.parse(readFileSync(file,'utf8'));
+      } catch { throw new Error('An approved private regular JSON review file no larger than 1 MiB is required.'); }
+      const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
+      return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
+    }
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report');
+    return out(readOpportunities(dir, { rules }));
+  }
 
   if (cmd === 'init') {
     if (!exists(join(dir, 'senders.json'))) writeJson(join(dir, 'senders.json'), { _note: 'Fill every field. A sender with a [CONFIRM] placeholder blocks all sending.', senders: [{ id: 'principal-1', name: '[CONFIRM: name]', title: '[CONFIRM: title]', phone: '[CONFIRM: phone]', address: '[CONFIRM: street address]', mailbox: '[CONFIRM: mailbox]' }] });

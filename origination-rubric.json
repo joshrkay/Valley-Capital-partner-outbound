@@ -1,0 +1,11 @@
+{
+  "_note": "Independent collateral review checklist; not a score or underwriting model. Ship unapproved. A principal confirms the rubric by recording approval.by, approval.on and matching approval.version after reviewing each criterion; change version whenever criteria change. Never automatically convert this rubric into a positive acquisition decision.",
+  "version": "1",
+  "approval": null,
+  "criteria": [
+    {"id": "location", "label": "Location fit", "guidance": "Check target metro and sector, exact property identity and local geography. ZIP area and county are proxies, not commercial submarket boundaries."},
+    {"id": "property", "label": "Property characteristics", "guidance": "Review size, age, condition and property's own occupancy where known. Missing property details remain unknown."},
+    {"id": "liquidity", "label": "Market liquidity", "guidance": "Review dated local transaction or market evidence. Residential Census estimates are context only and comparable counts do not prove liquidity."},
+    {"id": "economics", "label": "Indicative acquisition economics", "guidance": "Review sourced NOI and valuation, vacancy and property condition, with dated assumptions. Estimates and reported figures are distinct. Actual acquisition price and investment case require separate principal review."}
+  ]
+}
