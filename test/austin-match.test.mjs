@@ -389,3 +389,35 @@ test('a stored site whose name is empty or only a direction is skipped; an amper
   assert.deepEqual([rr.status, rr.sites[0].site.name], ['one', 'RR-920']);
   assert.equal(austinFor({ county: '48453', street: '100 RR 921', zip: '78701' }, reader(docs), rules, { now: NOW }).permits.status, 'no_match');
 });
+
+test('a group where only some permits carry a figure counts the rest as "no figure"; a count that contradicts its sum or its group refuses the build; a count that is missing is read in the one safe direction', () => {
+  const RETAIL = 'C- 327 Stores & Customer Services';
+  const one = (g) => buildDocuments({ permits: null, supply: [g], excluded: [], zipmix: mix2(), rules, pullId: 'p', now: NOW });
+  const cell = (g) => { const b = one(g); assert.equal(b.ok, true, JSON.stringify(b.problems)); return b.docs[supplyPath('787')].zips['78701'].c[0]; };
+  // Some with a figure: units bucket and floor-area bucket.
+  assert.deepEqual(cell(groupRow('78701', 2025, MULTI, 2, 118, 90000, 1, 2)), [2025, 'housing3', 2, 118, 1]);
+  assert.deepEqual(cell(groupRow('78701', 2025, RETAIL, 3, null, 12000, 0, 2)), [2025, 'retail', 3, 12000, 1]);
+  // All present, all missing.
+  assert.deepEqual(cell(groupRow('78701', 2025, MULTI, 2, 118, null, 2, 0)), [2025, 'housing3', 2, 118, 0]);
+  assert.deepEqual(cell(groupRow('78701', 2025, MULTI, 3, null, null)), [2025, 'housing3', 3, 0, 3]);
+  // The page's reading of a mixed cell.
+  const v = austinFor({ county: '48453', zip: '78701' }, reader(one(groupRow('78701', 2026, MULTI, 2, 118, null, 1, 0)).docs), rules, { now: NOW }).supply;
+  assert.deepEqual(v.years[0].cells.housing3, { permits: 2, amount: 118, noFigure: 1 });
+  // Contradictions refuse with the plain sentence and store nothing.
+  const BAD = 'a count of permits with a figure from the City did not fit its group, so nothing was stored';
+  for (const [name, g] of [['not whole', groupRow('78701', 2025, MULTI, 4, 40, null, 2.5, 0)], ['negative', groupRow('78701', 2025, MULTI, 4, 40, null, -1, 0)], ['over the group', groupRow('78701', 2025, MULTI, 4, 40, null, 5, 0)],
+    ['zero with a sum', groupRow('78701', 2025, MULTI, 4, 40, null, 0, 0)], ['figures with no sum', groupRow('78701', 2025, MULTI, 4, null, null, 2, 0)], ['text', groupRow('78701', 2025, MULTI, 4, 40, null, 'many', 0)],
+    ['floor area, over the group', groupRow('78701', 2025, RETAIL, 2, null, 9000, 0, 3)], ['floor area, zero with a sum', groupRow('78701', 2025, RETAIL, 2, null, 9000, 0, 0)], ['floor area, figures with no sum', groupRow('78701', 2025, RETAIL, 2, null, null, 0, 1)],
+    ['the other bucket field contradicts', groupRow('78701', 2025, MULTI, 4, 40, null, 4, 3)]]) {
+    const r = one(g);
+    assert.deepEqual([name, r.ok, r.problems, r.docs], [name, false, [BAD], undefined]);
+  }
+  // A count that is missing: a null sum is read as "no permit has a figure"; a sum with no count is refused.
+  for (const blank of [undefined, null, '', '  ']) {
+    assert.deepEqual(cell({ ...groupRow('78701', 2025, MULTI, 3, null, null, null, null), uc: blank }), [2025, 'housing3', 3, 0, 3]);
+    const r = one({ ...groupRow('78701', 2025, MULTI, 3, 30, null, null, null), uc: blank });
+    assert.deepEqual([r.ok, r.problems, r.docs], [false, ['the City\'s answer did not say how many permits carried a figure, so nothing was stored'], undefined]);
+  }
+  assert.equal(one(groupRow('78701', 2025, RETAIL, 2, null, 9000, 0, null)).ok, false, 'a floor-area sum with no count');
+  assert.equal(one(groupRow('78701', 2025, MULTI, 2, 30, null, 2, null)).ok, true, 'the other field\'s count is not needed');
+});

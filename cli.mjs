@@ -733,7 +733,7 @@ async function main() {
         return out(JSON.stringify(r, null, 2));
       }
       if (flags.spike) {
-        try { return out(JSON.stringify(await spikeAustin({ rules: austinRules, config: rules.config }), null, 2)); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.message}`); }
+        try { const r = await spikeAustin({ rules: austinRules, config: rules.config }); if (r.outcome === 'failed') process.exitCode = 1; return out(JSON.stringify(r, null, 2)); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.message}`); }
       }
       const r = await runAustin({ dir, rules: austinRules, config: rules.config, force: flags.force === true });
       if (r.outcome === 'failed') process.exitCode = 1;

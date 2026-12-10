@@ -138,7 +138,12 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
   const once = async (r, req) => { await pace(); return ask(r, req, { fetchImpl, sleep, pace, tally }).catch((e) => ({ __error: failure(e) })); };
   const meta = await once(rules, buildRequest(rules, 'meta'));
   if (meta.__error) { out.error = meta.__error; out.requests = tally.requests; return out; }
-  out.metaOk = readMeta(meta, rules).ok;
+  const m = readMeta(meta, rules);
+  out.metaOk = m.ok;
+  if (!m.ok && m.terms) {   // the same promise as the plan: when the City's terms text changed, nothing is requested beyond the metadata
+    return { ...out, outcome: 'failed', action: 'refused', reason: 'terms_changed', error: TERMS_CHANGED, errors: [TERMS_CHANGED], requests: tally.requests };
+  }
+  if (!m.ok) out.metaProblem = m.problem;   // a fixed sentence from readMeta (a count or a name from the rule file at most, never a value from the response)
   const c = await once(rules, buildRequest(rules, 'count:permits', { year }));
   out.count = !c.__error && readCount(c).ok ? readCount(c).count : null;
   const l = await once(rules, buildRequest(rules, 'latest'));
@@ -166,7 +171,7 @@ export async function spikeAustin({ rules, config, now = new Date(), fetchImpl =
   const sj = await once(small, buildRequest(small, 'supply', { year }));
   if (!sj.__error && Array.isArray(sj)) {
     out.supply.groups = sj.length; out.supply.cut = sj.length >= sample;
-    out.supply.conform = { zip5: sj.filter((r) => /^\d{5}$/.test(String(r?.original_zip ?? ''))).length, numbers: sj.filter((r) => /^\d{1,12}$/.test(String(r?.n ?? ''))).length };
+    out.supply.conform = { zip5: sj.filter((r) => /^\d{5}$/.test(String(r?.original_zip ?? ''))).length, numbers: sj.filter((r) => /^\d{1,12}$/.test(String(r?.n ?? ''))).length, figureCounts: sj.filter((r) => ['uc', 'sc'].every((k) => /^\d{1,12}$/.test(String(r?.[k] ?? '')))).length };
   } else if (sj.__error) out.supply.error = sj.__error;
   out.requests = tally.requests;
   return out;
@@ -196,7 +201,7 @@ export function readImportFiles({ fromDir, rules }) {
     } else {
       const rows = csvRows(text);
       const header = (rows[0] ?? []).map((h) => h.trim());
-      const wanted = new Set([...rules.pageFields, 'n', 'u', 's', 'jurisdiction']);
+      const wanted = new Set([...rules.pageFields, 'n', 'u', 'uc', 's', 'sc', 'jurisdiction']);
       const keep = header.map((h, i) => [h, i]).filter(([h]) => wanted.has(h));
       records = rows.slice(1).map((r) => Object.fromEntries(keep.map(([h, i]) => [h, (r[i] ?? '').trim()])));
     }

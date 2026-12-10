@@ -78,9 +78,9 @@ export function fakeAustin(o = {}) {
     let out;
     if (kind === 'supply') {
       const caps = (a) => (a.housing_units === undefined || Number(a.housing_units) <= S.maxUnitsPerPermit) && (a.total_new_add_sqft === undefined || Number(a.total_new_add_sqft) <= S.maxSqftPerPermit);
-      out = groupBy(rows.filter(sbase(year)).filter(caps).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}|${a.permit_class}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, permit_class: a.permit_class, n: 0, u: null, s: null }),
-        (g, a) => { g.n += 1; if (a.housing_units !== undefined) g.u = (g.u ?? 0) + Number(a.housing_units); if (a.total_new_add_sqft !== undefined) g.s = (g.s ?? 0) + Number(a.total_new_add_sqft); });
-      out = out.map((g) => clean({ ...g, n: String(g.n), u: g.u === null ? null : String(g.u), s: g.s === null ? null : String(g.s) }));
+      out = groupBy(rows.filter(sbase(year)).filter(caps).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}|${a.permit_class}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, permit_class: a.permit_class, n: 0, u: null, uc: 0, s: null, sc: 0 }),
+        (g, a) => { g.n += 1; if (a.housing_units !== undefined) { g.u = (g.u ?? 0) + Number(a.housing_units); g.uc += 1; } if (a.total_new_add_sqft !== undefined) { g.s = (g.s ?? 0) + Number(a.total_new_add_sqft); g.sc += 1; } });   // count(column) counts only the rows with a value; a sum over none is null
+      out = out.map((g) => clean({ ...g, n: String(g.n), u: g.u === null ? null : String(g.u), uc: String(g.uc), s: g.s === null ? null : String(g.s), sc: String(g.sc) }));
     } else if (kind === 'excluded') {
       const over = (a) => Number(a.housing_units) > S.maxUnitsPerPermit || Number(a.total_new_add_sqft) > S.maxSqftPerPermit;
       out = groupBy(rows.filter(sbase(year)).filter(over).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, n: 0 }), (g) => { g.n += 1; }).map((g) => clean({ ...g, n: String(g.n) }));
