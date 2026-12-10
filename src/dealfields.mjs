@@ -27,6 +27,11 @@ export const STATUSES = Object.freeze({
   current: 'Current', late_30: '30 to 59 days late', late_60: '60 to 89 days late', late_90_plus: '90 or more days late',
   matured_performing: 'Matured, still paying', matured_nonperforming: 'Matured, not paying', in_foreclosure: 'In foreclosure', reo: 'Foreclosed, the bank owns the property',
 });
+// Who holds the loan now: a bank (whose stored score the holder part of the grade reads), a securitised trust (a special servicer decides; no bank score
+// applies) or someone else. Closed, set from the form. A deal started from a CMBS row is stored as a trust; a deal with none stored derives it from where it
+// was started (holderKindOf).
+export const HOLDER_KINDS = Object.freeze({ bank: 'A bank', trust: 'A securitised trust (CMBS)', other: 'Someone else' });
+export const holderKindOf = (d) => d?.loan?.holderKind ?? (d?.startedFrom?.kind === 'cmbs' ? 'trust' : null);
 export const LIENS = Object.freeze({ first: 'First lien', second: 'Second lien', other: 'Other' });
 
 // ---- The sourced fields -----------------------------------------------------------------------------------------------------------
@@ -195,7 +200,7 @@ export function parseOverride(kindOfUnit, raw, label, opts = {}) {
 // ---- The stored record ------------------------------------------------------------------------------------------------------------
 const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides'];
 const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt'];
-const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly'];
+const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly', 'holderKind'];
 const INCOME_KEYS = ['noi', 'occupancy', 'revpar', 'assessorValue', 'cmbsValuation'];
 const SOURCED_KEYS = ['value', 'source', 'asOf', 'rowId', 'copiedFrom'];
 const OVERRIDE_KEYS = ['value', 'source', 'by', 'at'];
@@ -253,6 +258,7 @@ export function validateDeal(d, { catalogue = null } = {}) {
     for (const k of ['bidLow', 'bidHigh']) if (l[k] !== null && !(typeof l[k] === 'number' && Number.isFinite(l[k]) && l[k] > 0)) bad(`latest ${k} is not a bid above zero or empty.`);
   }
   if (d.loan?.interestOnly !== undefined && typeof d.loan.interestOnly !== 'boolean') bad('"interest only" is not yes or no.');
+  if (d.loan?.holderKind !== undefined && !Object.hasOwn(HOLDER_KINDS, d.loan.holderKind)) bad('who holds the loan is not a bank, a securitised trust or someone else.');
   for (const [k, o] of Object.entries(d.overrides ?? {})) {
     if (catalogue && !Object.hasOwn(catalogue, k)) bad(`"${k}" is not an assumption.`);
     closed(o, OVERRIDE_KEYS, `the override ${k}`);
