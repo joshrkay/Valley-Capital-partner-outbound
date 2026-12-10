@@ -10,8 +10,8 @@ export const NOT_LOADED = 'Denver parcel and permit facts are not loaded: the Ci
 export const NO_COUNTY = 'Add the county under Inputs. Nothing is guessed from the city or street.';
 export const NO_INPUT = 'This deal has no street address and no parcel number. Type either under Inputs.';
 export const NO_NUMBER = 'The street has no number, so no parcel was searched.';
-export const NO_MATCH = 'No stored parcel matches this street and number. Parcels are stored only for apartment, commercial and commercial vacant-land classes; a house, a duplex or a residential condominium is not stored. Type the parcel number if you have it.';
-export const PARCEL_NOT_FOUND = 'Parcels are stored only for apartment, commercial and commercial vacant-land classes, so a house, a duplex or a residential condominium is not stored, and a mistyped number reads the same.';
+export const NO_MATCH = 'No stored parcel matches this street and number. Parcels are stored only for apartment and commercial classes; a house, a duplex, a residential condominium and vacant land are not stored. Type the parcel number if you have it. Type the street only, without the city or ZIP.';
+export const PARCEL_NOT_FOUND = 'Parcels are stored only for apartment and commercial classes, so a house, a duplex, a residential condominium and vacant land are not stored, and a mistyped number reads the same.';
 export const NO_PERMITS = 'No stored commercial construction permits at this parcel. Only permits of type COMMCON are listed, and permits without a usable address are not linked.';
 export const REFRESHING = 'Some of these figures are being refreshed: a stored document is from another pull than the state record. Try again in a few minutes.';
 export const UNREADABLE = 'The Denver facts could not be read just now, so nothing about Denver is shown. The rest of the page is unaffected.';
@@ -28,7 +28,8 @@ export const NOTES = Object.freeze({
   condominium: 'These look like condominium units, each its own parcel. Each figure is that unit\'s, not the building\'s, and the units are not added up.',
 });
 export const notDenver = (countyName) => `These facts exist only for properties in the City and County of Denver. This deal's county is ${countyName}.`;
-export const severalWords = (n) => `${n} parcels match. ${PICK_NOTE}`;
+export const ONE_MAY_MATCH = 'parcel may match. Choose it if it is the right one; nothing is picked for you.';
+export const severalWords = (n) => (n === 1 ? `1 ${ONE_MAY_MATCH}` : `${n} parcels match. ${PICK_NOTE}`);
 export const moreWords = (n) => `and ${n} more: type a parcel number under Inputs.`;
 export const staleWords = (days) => `The Denver tables were pulled ${days} days ago or more. A newer pull may exist.`;
 export const sourceLine = (pulledOn, edited, layer = 'parcel') => `Source: Denver ${layer} layer, pulled ${dateOf(pulledOn)}, layer last edited ${dateOf(edited)}`;

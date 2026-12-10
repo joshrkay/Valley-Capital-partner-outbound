@@ -152,3 +152,17 @@ test('cross-check lines: the plan\'s worked examples, only when both sides exist
   assert.match(denverCrossChecks({ ...parcel, comNet: 40000, comGross: 45000 }, { type: 'retail', size: { value: 50000, source: 'broker', asOf: '2026-11-02' } }, rules)[0], /40,000 net square feet \(45,000 gross\); the deal says 50,000 .* They differ by 20 percent\.$/);
   assert.equal(PARCEL_COLS.length, 29);
 });
+
+test('a single doubtful match is never the deal\'s parcel on its own: it is listed to be picked (status several), and the page words say one parcel may match', () => {
+  const parcels = [parcelAttrs()];
+  const { docs } = build(parcels);
+  const loose = at(docs, { county: '08031', street: '4417 Quillon Way South' });
+  assert.deepEqual([loose.status, loose.candidates.length, loose.candidates[0].tier], ['several', 1, 'loose']);
+  for (const street of ['4417A E Quillon Way', '4400-4500 E Quillon Way', '4417 1/2 E Quillon Way']) {
+    const r = at(docs, { county: '08031', street });
+    assert.deepEqual([r.status, r.candidates[0].tier], ['several', 'loose'], street);
+  }
+  assert.equal(at(docs, { county: '08031', street: '4417 E Quillon Way' }).status, 'one');
+  // A typed or stored parcel number is its own exact look-up.
+  assert.equal(at(docs, { county: '08031', parcel: '9000000000001' }).status, 'one');
+});

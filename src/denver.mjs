@@ -348,7 +348,7 @@ export function denverFor({ county = null, street = null, parcel = null } = {}, 
   out.candidates = chosen.slice(0, MAX_SHOWN).map((f) => pick(f.e, f.tier));
   out.hidden = Math.max(0, chosen.length - MAX_SHOWN);
   out.looseAlso = exact.length ? loose.length : 0;
-  out.status = chosen.length === 1 ? 'one' : 'several';
+  out.status = chosen.length === 1 && chosen[0].tier === 'exact' ? 'one' : 'several';   // a single doubtful (loose) match is listed to be picked, never shown as the deal's parcel on its own
   if (chosen.length > 1 && chosen.every((f) => f.e[0][col('class')] === '2245' || f.e[0][col('unit')])) out.notes.push('condominium');
   return out;
 }

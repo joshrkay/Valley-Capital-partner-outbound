@@ -19,6 +19,9 @@ const SUFFIXES = new Map(SUFFIX_FORMS.flatMap(([abbr, ...forms]) => [[abbr, abbr
 const NUMBER_WORDS = Object.freeze({ FIRST: '1', SECOND: '2', THIRD: '3', FOURTH: '4', FIFTH: '5', SIXTH: '6', SEVENTH: '7', EIGHTH: '8', NINTH: '9', TENTH: '10', ELEVENTH: '11', TWELFTH: '12' });
 const UNIT_MARKERS = new Set(['UNIT', 'UNT', 'STE', 'SUITE', 'APT', 'APARTMENT', 'BLDG', 'BUILDING', 'FL', 'FLOOR', 'RM', 'ROOM', 'SPC', 'SPACE', 'LOT', '#']);
 const isDir = (t) => Object.hasOwn(DIRECTIONS, t);
+// Words after which a number is the road's own number: HWY, HIGHWAY, ROUTE, RTE, CR, SH, US, INTERSTATE, I, IH, FM, SR, and COUNTY ROAD (the road word is a suffix in the table).
+const ROAD_WORDS = new Set(['HWY', 'HIGHWAY', 'ROUTE', 'RTE', 'CR', 'SH', 'US', 'INTERSTATE', 'I', 'IH', 'FM', 'SR']);
+const roadNumber = (tokens) => { const a = tokens[tokens.length - 2], b = tokens[tokens.length - 3]; return ROAD_WORDS.has(a) || (a === 'RD' || a === 'ROAD') && b === 'COUNTY' || (a === 'RD' || a === 'ROAD') && b === 'CR'; };
 
 export const NO_NUMBER = 'The street has no number.';
 
@@ -42,8 +45,9 @@ export function parseStreet(text) {
   for (let i = 0; i < tokens.length; i += 1) {
     if (UNIT_MARKERS.has(tokens[i]) && tokens[i + 1] && /^[A-Z0-9-]{1,6}$/.test(tokens[i + 1])) { unit = tokens[i + 1].replace(/^-/, ''); tokens = tokens.slice(0, i); break; }
   }
-  // A bare unit after a suffix ("100 MAIN ST 5B").
-  if (unit === null && tokens.length >= 3 && /^\d{1,5}[A-Z]?$/.test(tokens[tokens.length - 1]) && !/^\d+(?:ST|ND|RD|TH)$/.test(tokens[tokens.length - 1]) && SUFFIXES.has(tokens[tokens.length - 2])) { unit = tokens[tokens.length - 1]; tokens = tokens.slice(0, -1); }
+  // A bare unit after a suffix ("100 MAIN ST 5B"), unless the number is the road's own ("100 US HIGHWAY 85", "COUNTY ROAD 5"): a number after a highway or numbered-road
+  // word is part of the name, never a unit.
+  if (unit === null && tokens.length >= 3 && /^\d{1,5}[A-Z]?$/.test(tokens[tokens.length - 1]) && !/^\d+(?:ST|ND|RD|TH)$/.test(tokens[tokens.length - 1]) && SUFFIXES.has(tokens[tokens.length - 2]) && !roadNumber(tokens)) { unit = tokens[tokens.length - 1]; tokens = tokens.slice(0, -1); }
   if (!tokens.length) return { ok: false, reason: 'The street has no name.' };
   // Directions: before the name, and after the suffix.
   let pre = null, post = null;
@@ -73,14 +77,16 @@ export function shardOf(core, shards = 64) {
   const n = createHash('sha256').update(String(core ?? '')).digest().readUInt32BE(0) % shards;
   return String(n).padStart(2, '0');
 }
-// How two parsed streets (a deal's typed one, a record's) stand: 'exact' (number, core, direction and suffix all equal), 'loose' (a direction or a suffix missing on one
-// side) or null. Never a nearby number or a similar name.
+// How two parsed streets stand: 'exact' (number, core, direction and suffix all equal, and nothing doubtful), 'loose' (a direction or a suffix missing on one side, a letter
+// or "1/2" on one side only, or a typed range that holds the record's number) or null. Never a nearby number or a similar name. A doubtful match is never 'exact'.
 export function compareParsed(a, b) {
   if (!a?.ok || !b?.ok) return null;
-  const inRange = a.rangeEnd !== null ? b.number >= a.number && b.number <= a.rangeEnd : a.number === b.number;
+  const range = a.rangeEnd !== null;
+  const inRange = range ? b.number >= a.number && b.number <= a.rangeEnd : a.number === b.number;
   if (!inRange || a.core !== b.core) return null;
-  if (a.rangeEnd === null && a.numberSuffix !== null && b.numberSuffix !== null && a.numberSuffix !== b.numberSuffix) return null;
-  let loose = false;
+  let loose = range;
+  if (!range && a.numberSuffix !== null && b.numberSuffix !== null && a.numberSuffix !== b.numberSuffix) return null;
+  if (!range && (a.numberSuffix === null) !== (b.numberSuffix === null)) loose = true;
   for (const k of ['pre', 'post', 'suffix']) {
     if (a[k] && b[k]) { if (a[k] !== b[k]) return null; } else if (a[k] || b[k]) loose = true;
   }
