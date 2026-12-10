@@ -8,21 +8,21 @@ import { ContextOnlyBanner, NotAuthorized, PageHead, Problem, Note } from '../ui
 export const metadata = { title: 'Opportunities · Valley Capital outbound' };
 
 export default async function Opportunities({searchParams}) {
-  const result = await opportunitiesData(await requirePrincipal(), (await searchParams)?.review);
+  const result = await opportunitiesData(await requirePrincipal(), (await searchParams)?.review, true);
   if (result.kind === 'denied') return <NotAuthorized email={result.email} />;
   if (result.kind !== 'ok') return <><ContextOnlyBanner /><Problem text={result.text} /></>;
-  const { sourcePresent, rows, assessor, review } = result.d;
+  const { sourcePresent, rows, assessor, review, qualificationStatuses } = result.d;
   return <>
     <ContextOnlyBanner />
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
-      lede="Research leads from the existing stored commercial mortgage-backed securities (CMBS) filings, grouped by loan. This is not a list of qualified deals or outreach recipients." />
+      lede="Research leads from the existing stored commercial mortgage-backed securities (CMBS) filings, grouped by loan. Qualified opportunities require a separate reviewed decision; nothing here authorizes outreach." />
     <div className="page">
       <Note tone="info" role="note">A filing establishes reported information as of its stated period. Collateral fit, loan status, first-lien priority and the current institutional route require separate evidence and principal review. No external data is requested here.</Note>
       {review ? <CollateralReviewPanel review={review}/> : null}
       {!sourcePresent ? <p className="muted">No stored CMBS loans yet.</p> :
         !rows.length ? <p className="muted">No matching research leads in the stored CMBS loans.</p> :
         <section className="sec" aria-labelledby="h-opportunities">
-          <h2 id="h-opportunities">Research leads ({rows.length})</h2>
+          <h2 id="h-opportunities">CMBS collateral queue ({rows.length})</h2>
           <div className="scroll">
             <table className="plain loans"><thead><tr><th>Collateral</th><th>Status</th><th>Source</th><th>Unresolved</th></tr></thead>
               <tbody>{rows.map((row) => <tr key={row.id}>
@@ -34,8 +34,9 @@ export default async function Opportunities({searchParams}) {
                   </div>)}
                   <div className="small muted">{row.collateralCount} property record(s) in filing; {row.properties.length} in scope.</div>
                 </td>
-                <td data-label="Status">Research lead<br/><span className="small muted">Not yet qualified</span>
+                <td data-label="Status">{qualificationStatuses?.[row.reviewId]==='qualified'?'Qualified opportunity':'Research lead'}<br/><span className="small muted">{qualificationStatuses?.[row.reviewId]==='qualified'?'Review existing route; no send approved':'Not yet qualified'}</span>
                   {row.reviewId ? <div><a href={`/opportunities?review=${row.reviewId}`}>Review collateral</a>
+                    <div><a href={`/opportunities/qualify/${row.reviewId}`}>Review qualification / existing route</a></div>
                     <div className="small muted">{row.collateralFit.rubric.approved ? 'Principal review required' : 'Rubric approval pending'}</div></div> : null}
                   <SecLoanEvidence row={row} />
                 </td>
