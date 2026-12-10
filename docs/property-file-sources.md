@@ -120,7 +120,7 @@ The verdict words are this note's own: **software may use**, **needs a decision*
 - Whether FEMA grants an exception to its `/arcgis` robots rule, or the bulk NFHL download is free to reuse.
 - Real column names for Maricopa, Adams, Douglas and Clark files (only their descriptions and, for Clark, layouts that were not opened).
 - Any licence for Travis, Williamson, Hays, Orange, San Diego, the two other city permit portals, Zillow, Apartment List, OSM and the state cleanup lists.
-- Whether a Denver "ACCESS CONSTRAINTS: None" line also sits on the canonical layer; it was read on the hosted copy and the canonical item shows disclaimer text only.
+- Whether a Denver "ACCESS CONSTRAINTS: None" line also sits on the canonical layer; it was read on the hosted copy and the canonical item shows disclaimer text only (resolved on December 10, 2026: it does not; the canonical items carry the disclaimer and indemnity only). Denver's open-data hub terms and Esri's terms for the hosted service are still unread, so the Denver pull ships off until a principal records a decision (docs/denver.md).
 - Whether hotel revenue exists anywhere by property outside Texas, and whether Texas open-records data may be reused.
 - Whether a street address sent to the Census geocoder is acceptable.
 - The Douglas and LA parcel field lists, and ownership fields for Adams.
