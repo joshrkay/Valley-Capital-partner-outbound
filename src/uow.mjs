@@ -189,6 +189,13 @@ export function opportunityQualificationLoads(id) {
   return ['sources/edgar/loans.json', `deals/${id}.json`, 'accounts/', ...GUARD, `opportunities/reviews/${id}.json`];
 }
 
+// Private recorded loan/REO reviews, exact selected review or principal list only.
+export function recordedQualificationLoads(id=null) {
+  if(id!==null&&!/^deal-[0-9a-f]{10}$/.test(String(id)))throw new Error('Invalid recorded opportunity review id.');
+  return [...LOADS.opportunities,'origination-identity/links.json','sources/fdic/institutions.json','accounts/',...GUARD,
+    id===null?'opportunities/reviews/':`opportunities/reviews/${id}.json`];
+}
+
 // One deal's own documents: the record and its saved runs. The id is checked before it becomes part of a path.
 export function dealLoads(id) {
   if (!/^deal-[0-9a-f]{10}$/.test(String(id ?? ''))) throw new Error(`"${id}" is not a deal id.`);

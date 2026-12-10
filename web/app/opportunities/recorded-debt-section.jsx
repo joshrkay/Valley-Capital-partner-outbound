@@ -18,6 +18,7 @@ export default function RecordedDebtSection({ debt, countyName='Maricopa' }) {
   </section>;
   return <section className="sec" aria-labelledby={headingId}>
     <h2 id={headingId}>{countyName} recorded debt pilot</h2>
+    <p><a href="/opportunities/recorded-qualification">Review bank-held debt and REO evidence</a></p>
     <Note tone="info">Approved offline receipt only. The recorded beneficiary and assignment evidence names a matched institution as of a recorded date, not the current debt holder. First-lien priority, outstanding balance and current payment status remain unknown. Live reconciliation pending.</Note>
     <p className="small">File as of {debt.asOf} · <a href={debt.source.url} target="_blank" rel="noreferrer">County recorder</a> · {debt.chains.length} deed chain(s) · {debt.unlinked.length} unlinked document(s)</p>
     {!debt.chains.length?<p className="muted">No exact deed/parcel chains in this receipt.</p>:debt.chains.map(c=><article className="sec" key={c.id}>

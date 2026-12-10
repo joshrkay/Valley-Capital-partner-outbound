@@ -1,0 +1,12 @@
+{
+  "_note": "Distinct REO property disposition rubric. Approval and property value limits require a principal decision. Never apply loan-size limits to REO.",
+  "version": "1",
+  "approval": null,
+  "valueUsd": {"min": null, "max": null},
+  "criteria": [
+    {"id":"location","label":"Location fit","guidance":"Confirm target commercial geography and asset sector."},
+    {"id":"property","label":"Property fit","guidance":"Confirm exact title parcels, size, condition and occupancy."},
+    {"id":"liquidity","label":"Market liquidity","guidance":"Check dated commercial transaction evidence."},
+    {"id":"economics","label":"Property acquisition economics","guidance":"Review property valuation, NOI, costs and indicative purchase economics; not debt balance."}
+  ]
+}

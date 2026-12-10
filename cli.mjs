@@ -33,6 +33,7 @@ import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-r
 import { reviewLoanIdentity,readLoanIdentity } from './src/origination-identity.mjs';
 import { countyRolloutReport,recordRolloutProof,approveCountyRollout } from './src/opportunities-rollout.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
+import { readRecordedQualification, reviewRecordedOpportunity } from './src/opportunities-recorded-qualification.mjs';
 import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
 import { freezeCoveragePilot, recordCoverageWeek, coveragePilotReport } from './src/opportunities-pilot.mjs';
@@ -87,6 +88,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities rollout-approve --county FIPS --proof SHA --assessment SHA --by NAME
   outbound opportunities rollout-report       counts-only county readiness, no source activation
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities recorded-qualification [--id REVIEW_ID]   private bank and REO review
+  outbound opportunities recorded-qualify --id REVIEW_ID --file FILE --by NAME  principal evidence review
   outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
   outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
   outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
@@ -588,8 +591,9 @@ async function main() {
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
+    if (sub === 'recorded-qualification') return out(readRecordedQualification({dir,id:flags.id??null,rules}));
     if (sub === 'qualification') return out(readQualification({dir,id:need(flags,'id'),rules}));
-    if (sub === 'qualify') {
+    if (sub === 'qualify' || sub === 'recorded-qualify') {
       const file=need(flags,'file');
       if(insideRepo(file)||insideRepo(file,dir))throw new Error('Review input must be outside both the repository and OUTBOUND_DATA_DIR.');
       let input;
@@ -598,10 +602,10 @@ async function main() {
         if(!st.isFile()||st.size>1024*1024)throw new Error('file size/type');
         input=JSON.parse(readFileSync(file,'utf8'));
       } catch { throw new Error('An approved private regular JSON review file no larger than 1 MiB is required.'); }
-      const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
+      const result=(sub==='recorded-qualify'?reviewRecordedOpportunity:reviewOpportunity)({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
     return out(readOpportunities(dir, { rules }));
   }
 

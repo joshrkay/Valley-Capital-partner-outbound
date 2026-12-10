@@ -29,3 +29,12 @@ test('missing, stale and changed evidence or cost ceiling fail closed',()=>{
  assert.equal(run(proof,null,{pilot:{...pilot,marginalCeilingUsd:29}}).status,'blocked');
  assert.equal(run(proof,null,{pilot:{...pilot,byCounty:{[county]:{comparable:true,incremental:{R:0,E:0,total:0}}}}}).status,'blocked');
 });
+
+test('unchanged aggregate counts with altered exact context require a fresh decision',()=>{
+ const ready=run(proof,null,{contextDigest:'a'.repeat(64)});
+ const decision={county,by:'principal',on:now,proofDigest:proofDigest(proof),assessmentDigest:ready.assessmentDigest};
+ assert.equal(run(proof,decision,{contextDigest:'a'.repeat(64)}).status,'approved');
+ const changed=run(proof,decision,{contextDigest:'b'.repeat(64)});
+ assert.equal(changed.status,'ready');assert.notEqual(changed.assessmentDigest,decision.assessmentDigest);
+ assert.equal(changed.activationAuthorized,false);
+});

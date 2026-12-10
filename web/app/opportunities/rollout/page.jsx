@@ -16,7 +16,7 @@ export default async function RolloutPage(){
       lede="Compare independently measured coverage and yield by county. No source has been activated by this assessment."
       actions={<a className="btn" href="/opportunities">Back to research leads</a>}/>
     <div className="page">
-      <Note tone="info">Status: <strong>{d.status}</strong>. {d.tentativeReason} Assessment approval is not an activation or acquisition authorization.</Note>
+      <Note tone="info">Status: <strong>{d.status}</strong>. {d.tentativeReason} An offline pilot import is not an activation. Assessment approval is not an activation or acquisition authorization.</Note>
       <p>Pilot {d.pilotStatus}; {d.weeksRecorded}/4 weeks recorded; {d.outages} unavailable weeks. Ranking: {d.rankingStatus}. Combined public sample cost: {d.combinedPublicCostUsd===null?'Unknown':'$'+n(d.combinedPublicCostUsd)}. County marginal cost requires independently allocated comparable evidence.</p>
       <div className="scroll"><table className="plain">
         <thead><tr><th>County</th><th>Eligible frame / representative sample</th><th>Parcel / debt / verified route coverage</th><th>Qualified property yield / distinct loan units (R,E)</th><th>Route check</th><th>Cost/lead</th><th>Pending gates</th></tr></thead>
