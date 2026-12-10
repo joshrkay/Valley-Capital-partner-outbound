@@ -1,5 +1,6 @@
 import { requirePrincipal } from '../../lib/session.mjs';
 import { opportunitiesData } from '../../lib/opportunities-pages.mjs';
+import MaricopaSection from './maricopa-section.jsx';
 import { ContextOnlyBanner, NotAuthorized, PageHead, Problem, Note } from '../ui.jsx';
 
 export const metadata = { title: 'Opportunities · Valley Capital outbound' };
@@ -8,7 +9,7 @@ export default async function Opportunities() {
   const result = await opportunitiesData(await requirePrincipal());
   if (result.kind === 'denied') return <NotAuthorized email={result.email} />;
   if (result.kind !== 'ok') return <><ContextOnlyBanner /><Problem text={result.text} /></>;
-  const { sourcePresent, rows } = result.d;
+  const { sourcePresent, rows, assessor } = result.d;
   return <>
     <ContextOnlyBanner />
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
@@ -41,6 +42,7 @@ export default async function Opportunities() {
             </table>
           </div>
         </section>}
+      <MaricopaSection assessor={assessor} />
     </div>
   </>;
 }
