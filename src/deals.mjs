@@ -17,6 +17,7 @@ import { occupancyShare, buildComps, compsFor } from './comps.mjs';
 import { freezeGrade, loadGradeInputs } from './dealgrade.mjs';
 
 export const SCHEMA = 1;
+export const GRADE_UNAVAILABLE_MARKER = 'The grade rules could not be read when this run was saved.';
 const compsAllConfirmed = (rules) => ['comps.capBand', 'comps.maxValuationAgeYears', 'comps.minCount'].every((p) => rules.confirmed.includes(p));
 export const dealPath = (dir, id) => join(dir, 'deals', `${safeId(id)}.json`);
 export const runPath = (dir, id, n) => join(dir, 'deals', safeId(id), `run-${String(n).padStart(4, '0')}.json`);
@@ -165,7 +166,7 @@ export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() 
 // The result is computed here from the stored deal, never taken from the page. A run holds no text from the deal.
 // `loans`: the stored CMBS loans (sources/edgar/loans.json), when the unit of work loaded them, for the comparables the frozen grade reads; without them
 // the comparables are missing from the grade, said so in it.
-export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting(), loans = null }) {
+export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting(), loans = null, loadGrade = loadGradeInputs }) {
   const who = need(by, 'Who saved the run');
   const deal = readDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
@@ -176,10 +177,15 @@ export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = l
   if (readJson(file, null)) throw new Error('That run number is already taken. Reload the deal and try again.');
   // The grade's place and position parts are frozen with the run (the holder part reads a live bank score and is not): points, bands, components, the
   // grade rule file's content hash and whether it was provisional. It holds no text from the deal.
-  const gi = loadGradeInputs();
-  const group = loans && deal.property?.metro && deal.property?.type ? compsFor(buildComps({ loans, rules: rules.comps, now: today(now) }), deal.property.metro, deal.property.type) : null;
-  const grade = freezeGrade({ deal, result, comps: group, compsConfirmed: compsAllConfirmed(rules), minCount: rules.comps.minCount, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: today(now), rulesHash: gi.rulesHash });
-  const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result, grade };
+  // If the grade rules cannot be read or are not valid, the run is still saved (the calculator does not depend on them), without a frozen grade and with a
+  // short marker that says why. The marker holds no detail of the file.
+  let grade = null, gradeUnavailable = null;
+  try {
+    const gi = loadGrade();
+    const group = loans && deal.property?.metro && deal.property?.type ? compsFor(buildComps({ loans, rules: rules.comps, now: today(now) }), deal.property.metro, deal.property.type) : null;
+    grade = freezeGrade({ deal, result, comps: group, compsConfirmed: compsAllConfirmed(rules), minCount: rules.comps.minCount, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: today(now), rulesHash: gi.rulesHash });
+  } catch { gradeUnavailable = GRADE_UNAVAILABLE_MARKER; }
+  const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result, ...(grade ? { grade } : { gradeUnavailable }) };
   writeJson(file, run);
   const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok && e.highestBid > 0).map((e) => e.highestBid);   // a bid at or below zero is not a bid: the list shows "no bid meets the target"
   const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, exitsWorked: result.exitsWorked ?? 0, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
@@ -307,8 +313,9 @@ export function startFromRow({ dir, rowId, by, now = new Date().toISOString() })
 
 // ---- Seeing a deal ----------------------------------------------------------------------------------------------------------------
 // The list row: the deal's own numbers and a live base value and loan-to-value, with the bids of the latest SAVED run.
-export function summaryOf(deal, { rules = loadUnderwriting(), now }) {
-  const r = underwrite({ deal, rules, now });
+// `result`: the calculator's result for this deal today, when the caller already has it (the list works it out once per deal and shares it with the grade).
+export function summaryOf(deal, { rules = loadUnderwriting(), now, result = null }) {
+  const r = result ?? underwrite({ deal, rules, now });
   return {
     id: deal.id, type: deal.property?.type ?? null, metro: deal.property?.metro ? metroOf(deal.property.metro)?.label ?? null : null, state: deal.property?.state ?? null,
     balance: deal.loan?.balance?.value ?? null,

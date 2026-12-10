@@ -541,3 +541,75 @@ test('a saved run freezes the place and position grade with the rule file\'s has
   // The grade is stored nowhere on the deal: no key of the record names it.
   assert.doesNotMatch(JSON.stringify(readDeal(dir, id)), /"grade"|"band"|"parts"|strong|fair|weak/);
 });
+
+// ---- Fix round 1 ---------------------------------------------------------------------------------------------------------------------------------------------
+import { loadGradeInputs } from '../src/dealgrade.mjs';
+import { GRADE_UNAVAILABLE_MARKER } from '../src/deals.mjs';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { underwrite } from '../src/underwrite.mjs';
+import { tmpdir } from 'node:os';
+
+const gradedDeal = (dir) => createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville' },
+  sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' } } } }).id;
+
+test('a certificate is a number: typed with a leading zero it is stored without it, and an unchanged save changes nothing', () => {
+  const cert = FIELD_BY_PATH['loan.fdicCert'];
+  assert.equal(parseField(cert, '012345').value, '12345');
+  assert.equal(parseField(cert, '12345').value, '12345');
+  assert.equal(parseField(cert, '0').ok, false);
+  assert.equal(parseField(cert, '1234567').ok, false);
+  assert.equal(parseField(cert, '00099').value, '99');
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail' }, sourced: { 'loan.fdicCert': { value: parseField(cert, '012345').value, source: 'principal_estimate', asOf: '2026-12-01' } } } });
+  assert.equal(readDeal(dir, id).loan.fdicCert.value, '12345');
+  assert.equal(parseForm(form({ 'v:loan.fdicCert': '012345' }), readDeal(dir, id), { now: NOW }).patch.sourced['loan.fdicCert'].value, '12345');
+});
+
+test('the list\'s summary can be built from a result already worked out, and gives the same answer', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  const deal = readDeal(dir, id);
+  const result = underwrite({ deal, rules, now: '2026-12-10' });
+  assert.deepEqual(summaryOf(deal, { rules, now: '2026-12-10', result }), summaryOf(deal, { rules, now: '2026-12-10' }));
+  const poisoned = { ...result, values: { baseValue: { ok: true, base: 123 } }, position: { ltv: { ok: true, ltv: 0.5 } } };
+  assert.deepEqual([summaryOf(deal, { rules, now: '2026-12-10', result: poisoned }).baseValue, summaryOf(deal, { rules, now: '2026-12-10', result: poisoned }).ltv], [123, 0.5], 'the given result is the one used');
+});
+
+test('if the grade rules cannot be read or are not valid, a run is still saved: the calculator is unaffected, no frozen grade, and a short marker with no detail', () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  const broken = mkdtempSync(join(tmpdir(), 'grade-rules-'));
+  writeFileSync(join(broken, 'dealgrade.json'), '{ "secret-looking": "SHOULD NOT APPEAR", ');
+  for (const [name, loader] of [['not valid JSON', () => loadGradeInputs(broken)], ['a loader that throws', () => { throw new Error('boom with file contents SHOULD NOT APPEAR'); }]]) {
+    const r = saveRun({ dir, id, by: BY, now: NOW, rules, loadGrade: loader });
+    const run = readRuns(dir, id).at(-1);
+    assert.equal(r.n, run.n, name);
+    assert.equal(run.grade, undefined, name);
+    assert.equal(run.gradeUnavailable, GRADE_UNAVAILABLE_MARKER);
+    assert.doesNotMatch(JSON.stringify(run), /SHOULD NOT APPEAR|secret-looking/, 'no detail of the file or the error');
+    assert.deepEqual(run.result, underwrite({ deal: readDeal(dir, id), rules, now: '2026-12-10' }), 'the calculator\'s own output is the same');
+  }
+  // A rule file that parses but fails validation is the same.
+  const invalid = mkdtempSync(join(tmpdir(), 'grade-rules-'));
+  const text = JSON.parse(readFileSync(new URL('../dealgrade.json', import.meta.url), 'utf8')); text.place.components.occupancy.weight = 99;
+  writeFileSync(join(invalid, 'dealgrade.json'), JSON.stringify(text));
+  saveRun({ dir, id, by: BY, now: NOW, rules, loadGrade: () => loadGradeInputs(invalid) });
+  assert.equal(readRuns(dir, id).at(-1).gradeUnavailable, GRADE_UNAVAILABLE_MARKER);
+  assert.equal(readDeal(dir, id).latest.exitsWorked, 3, 'the deal\'s own summary is unaffected');
+  // And with the real rules the run has its grade and no marker.
+  saveRun({ dir, id, by: BY, now: NOW, rules });
+  const ok = readRuns(dir, id).at(-1);
+  assert.equal(ok.gradeUnavailable, undefined);
+  assert.equal(ok.grade.holder, 'live');
+});
+
+test('the unit of work that saves a run writes only the deal and its run file: nothing under loans or sources, though it loaded the stored CMBS loans', async () => {
+  const dir = makeDir();
+  const id = gradedDeal(dir);
+  put(dir, 'sources/edgar/loans.json', { 'cmbs:1:1': { key: 'cmbs:1:1', properties: [] } });
+  put(dir, 'loans/docs/example-county.json', { x: 1 });
+  const { plan } = await withUnitOfWork({ load: async (p) => snapshotFromDir(dir, p), flush: async () => {} }, dealShowLoads(id), (root) => saveRun({ dir: root, id, by: BY, now: NOW, rules, loans: readJson(join(root, 'sources', 'edgar', 'loans.json'), null) }));
+  assert.deepEqual(plan.docs.map((d) => d.path).sort(), [`deals/${id}.json`, `deals/${id}/run-0001.json`].sort());
+  assert.deepEqual(plan.lines, []);
+  assert.ok(plan.docs.every((d) => d.path.startsWith('deals/')));
+});

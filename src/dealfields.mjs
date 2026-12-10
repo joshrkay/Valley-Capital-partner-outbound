@@ -117,7 +117,8 @@ export function parseField(field, raw, { now = '2100-01-01' } = {}) {
     case 'date': return parseDate(raw, label);
     case 'status': return Object.hasOwn(STATUSES, clean(raw)) ? ok(clean(raw)) : no(`${label}: choose one of the listed statuses.`);
     case 'lien': return Object.hasOwn(LIENS, clean(raw)) ? ok(clean(raw)) : no(`${label}: choose first, second or other.`);
-    case 'cert': { const t = clean(raw); return /^\d{1,6}$/.test(t) && Number(t) > 0 ? ok(t) : no(`${label}: the number only, up to 6 digits.`); }
+    case 'cert': { const t = clean(raw); return /^\d{1,6}$/.test(t) && Number(t) > 0 ? ok(String(Number(t))) :   // a certificate is a number: 012345 is stored as 12345
+     no(`${label}: the number only, up to 6 digits.`); }
     default: return no(`${label}: unknown kind of field.`);
   }
   if (!r.ok) return r;

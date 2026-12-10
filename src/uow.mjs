@@ -153,8 +153,8 @@ export const LOADS = Object.freeze({
   // Deals and the underwriting calculator (docs/underwriting.md, src/deals.mjs): one loan and its property, with sourced numbers, and the
   // saved runs of the calculator. Asset and loan detail for principals only: no model-facing action (research, draft, approve, call prep,
   // call notes, the call desk, the sweep, the triage, scoring, routes, the people directory) loads deals/ (test/deals-handoff.test.mjs).
-  // deals: creating, editing and saving a run (dealLoads() narrows it to one deal). dealShow: the same, read only, with the stored CMBS loans
-  // the comparables are built from (dealShowLoads() narrows to one deal). Starting a deal from a stored row adds exactly that row's own
+  // deals: creating, editing and saving a run (dealLoads() narrows it to one deal). dealShow: the same, plus the stored CMBS loans
+  // the comparables are built from (dealShowLoads() narrows to one deal; saving a run uses it, for the comparables the frozen grade reads, and writes only the deal and its run file). Starting a deal from a stored row adds exactly that row's own
   // document (dealStartLoads(rowId)). A deletion request (src/forget.mjs) loads deals/ too, because a deal's property name and street are
   // typed text: it blanks one that names the person.
   deals: ['deals/'],

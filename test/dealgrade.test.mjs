@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { loadGradeInputs, validateDealGrade, gradeDeal, gradeFromRun, freezeGrade, combineParts, lin, bandOf, axisMaxima, WORDS, PARTS } from '../src/dealgrade.mjs';
+import { loadGradeInputs, validateDealGrade, gradeDeal, gradeFromRun, freezeGrade, combineParts, certKey, roundShares, lin, bandOf, axisMaxima, WORDS, PARTS } from '../src/dealgrade.mjs';
 import { underwrite, loadUnderwriting, validateUnderwriting, FIXED_RULES } from '../src/underwrite.mjs';
 import { gradeHotel, gradeHotelComps, gradeHotelBank, gradeApartments, gradeApartmentsComps, retail, S, OV } from './deal-kit.mjs';
 
@@ -252,7 +252,7 @@ test('comparables-based components are rule until the three comparables values a
 test('the holder: a trust, "other", no certificate, no stored row and a failed read each say so; holderKind is read, and a CMBS start without one is a trust', () => {
   const hold = (mutate, o = {}) => { const d = gradeHotel(); mutate(d); return grade(d, { comps: gradeHotelComps(), bank: gradeHotelBank(), ...o }).parts.holder; };
   assert.equal(hold((d) => { d.loan.holderKind = 'trust'; }).status, 'not_applicable');
-  assert.match(hold((d) => { d.loan.holderKind = 'other'; }).reason, /neither a bank nor a securitised trust/);
+  assert.match(hold((d) => { d.loan.holderKind = 'other'; }).reason, /The bank score covers banks only, so a holder that is not a bank cannot be graded on it/);
   assert.equal(hold((d) => { delete d.loan.holderKind; d.startedFrom = { kind: 'cmbs', rowId: 'cmbs:1:1' }; }).status, 'not_applicable', 'derived from where the deal was started');
   assert.equal(hold((d) => { delete d.loan.holderKind; d.startedFrom = { kind: 'county', rowId: 'x:1' }; }).status, 'ok', 'a county start is not a trust');
   assert.equal(hold((d) => { d.loan.holderKind = 'bank'; d.startedFrom = { kind: 'cmbs', rowId: 'cmbs:1:1' }; }).status, 'ok', 'what the principal said wins');
@@ -260,7 +260,7 @@ test('the holder: a trust, "other", no certificate, no stored row and a failed r
   assert.deepEqual([none.status, none.points, none.coveragePercent], ['not_enough_data', null, 0]);
   assert.match(none.reason, /names no bank/);
   assert.match(hold(() => {}, { bank: null }).reason, /No stored bank score was found/);
-  assert.match(hold(() => {}, { bank: null, over: { bankError: true } }).reason, /could not be read just now/);
+  assert.match(hold(() => {}, { bank: null, over: { bankError: true } }).reason, /^The bank score could not be read\.$/);
   // Not enough data in the holder leaves the overall on place and position, and says why.
   const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: null });
   assert.equal(g.overall.status, 'ok');
@@ -315,10 +315,171 @@ test('a saved run freezes the place and position parts with the rule file\'s has
   const text = JSON.stringify(fz);
   for (const leak of ['Zephyr', '100 Example Street', 'Testville', 'Example', 'fdic']) assert.ok(!text.includes(leak), `the frozen grade holds "${leak}"`);
   // The run page: frozen place and position, the holder read live now, the overall from the three.
-  const live = gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: NOW });
+  const live = gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: NOW, rulesHash: G.rulesHash });
   assert.deepEqual([live.parts.place.points, live.parts.position.points, live.parts.holder.points, live.overall.points, live.fromRun], [54.3, 90.5, 68.9, 74.2, true]);
-  const changed = gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: { ...gradeHotelBank(), distress: 0, timing: 0, tier: null }, now: NOW });
+  const changed = gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: { ...gradeHotelBank(), distress: 0, timing: 0, tier: null }, now: NOW, rulesHash: G.rulesHash });
   assert.deepEqual([changed.parts.place.points, changed.parts.holder.points], [54.3, 0], 'the holder moves with the bank score; the frozen parts do not');
-  assert.equal(gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: null, now: NOW }).parts.holder.status, 'not_enough_data');
+  assert.equal(gradeFromRun({ frozen: fz, deal: d, rules: G.rules, buybox: G.buybox, scoring: G.scoring, bank: null, now: NOW, rulesHash: G.rulesHash }).parts.holder.status, 'not_enough_data');
   assert.equal(combineParts({ place: fz.place, position: fz.position, holder: { status: 'not_applicable' } }, G.rules).basis.length, 2);
+});
+
+// ---- Fix round 1 ---------------------------------------------------------------------------------------------------------------------------------------------
+const walkNumbers = (x, path, out) => { if (typeof x === 'number') out.push([path, x]); else if (Array.isArray(x)) x.forEach((v, i) => walkNumbers(v, `${path}[${i}]`, out)); else if (x && typeof x === 'object') for (const [k, v] of Object.entries(x)) walkNumbers(v, `${path}.${k}`, out); return out; };
+const sparse = () => ({ ...clone(gradeHotel()), id: 'deal-3d4e5f6a7b', property: { type: 'retail', state: 'AZ', metro: '38060' }, loan: {}, income: {}, startedFrom: null });
+
+test('a deal where every part reads "not enough data" counts the minimum-share rule as used, so it is provisional, and never claims confirmed values', () => {
+  const g = grade(sparse());
+  assert.deepEqual(PARTS.map((p) => g.parts[p].status), ['not_enough_data', 'not_enough_data', 'not_enough_data']);
+  assert.equal(g.graded, false);
+  assert.equal(g.provisional, true);
+  assert.deepEqual(g.provisionalBecause, ['minShare']);
+  assert.equal(g.overall.status, 'not_enough_data');
+  // Even with the minimum share confirmed, nothing was graded: the page never claims confirmed values for it.
+  const conf = grade(sparse(), { rules: validateDealGrade({ ...clone(G.rules), confirmed: ['minShare'] }) });
+  assert.deepEqual([conf.graded, conf.provisional, conf.provisionalBecause], [false, false, []]);
+  // One part with a grade and one without: minShare is used once, and bands are used because a part was graded.
+  const half = gradeHotel(); for (const k of ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien']) delete half.loan[k]; delete half.income.noi;
+  const h = grade(half, { comps: gradeHotelComps(), bank: gradeHotelBank() });
+  assert.equal(h.parts.position.status, 'not_enough_data');
+  assert.ok(h.graded && h.provisionalBecause.includes('minShare') && h.provisionalBecause.includes('bands'));
+  assert.equal(h.provisionalBecause.filter((x) => x === 'minShare').length, 1);
+});
+
+test('a saved run read under changed grade rules shows the frozen parts with their old bands and no overall; under the same rules the overall is worked out as before', () => {
+  const d = gradeHotel();
+  const fz = freezeGrade({ deal: d, result: run(d), comps: gradeHotelComps(), compsConfirmed: false, minCount: 5, rules: G.rules, buybox: G.buybox, scoring: G.scoring, now: NOW, rulesHash: G.rulesHash });
+  const later = clone(G.rules); later.bands.fairFrom = 55; later.bands.strongFrom = 60; later.overall = { ...later.overall, place: 0.6, position: 0.2, holder: 0.2 };
+  const args = { frozen: fz, deal: d, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: '2027-01-10' };
+  const g = gradeFromRun({ ...args, rules: later, rulesHash: 'ffffffffffffffff' });
+  assert.equal(g.rulesChanged, true);
+  assert.equal(g.overall, null, 'no overall is made from old part points under new rules');
+  assert.deepEqual([g.parts.place.points, g.parts.place.band, g.parts.position.points, g.parts.position.band], [54.3, 'fair', 90.5, 'strong'], 'the bands they had then, not weak or recomputed');
+  assert.equal(g.parts.holder.points, 68.9, 'the holder is read today');
+  assert.equal(g.parts.holder.band, 'strong', 'banded under today\'s bands (strong from 60 in the changed rules), because it is read today');
+  assert.equal(g.fromRun, true);
+  const same = gradeFromRun({ ...args, rules: G.rules, rulesHash: G.rulesHash });
+  assert.deepEqual([same.rulesChanged, same.overall.points, same.overall.band], [false, 74.2, 'strong']);
+  // A run saved with no hash cannot be told from today's rules, so it is treated as changed.
+  assert.equal(gradeFromRun({ ...args, frozen: { ...fz, rulesHash: null }, rules: G.rules, rulesHash: G.rulesHash }).overall, null);
+});
+
+test('the holder\'s reasons: a trust keeps the trust reason, "other" says the bank score covers banks only, and a typed certificate that is not used is said not to be', () => {
+  const trust = gradeHotel(); trust.loan.holderKind = 'trust';
+  const other = gradeHotel(); other.loan.holderKind = 'other';
+  const t = grade(trust, { comps: gradeHotelComps(), bank: gradeHotelBank() }).parts.holder;
+  const o = grade(other, { comps: gradeHotelComps(), bank: gradeHotelBank() }).parts.holder;
+  assert.equal(t.status, 'not_applicable'); assert.equal(o.status, 'not_applicable');
+  assert.match(t.reason, /^Held in a securitised trust\./);
+  assert.equal(o.reason, 'The bank score covers banks only, so a holder that is not a bank cannot be graded on it.');
+  for (const p of [t, o]) assert.equal(p.note, 'The FDIC certificate on the deal is not used, because the holder is not a bank.');
+  const noCert = gradeHotel(); noCert.loan.holderKind = 'other'; delete noCert.loan.fdicCert;
+  assert.equal(grade(noCert, { comps: gradeHotelComps() }).parts.holder.note, undefined);
+  assert.equal(grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() }).parts.holder.note, undefined, 'a bank uses it');
+  assert.doesNotMatch(JSON.stringify(G.rules) + readFileSync(new URL('../docs/underwriting.md', import.meta.url), 'utf8'), /neither a bank nor a securitised trust/);
+});
+
+test('a bank figure that is absent, null, a string or NaN is a missing component, never 0 and never NaN, anywhere in the result', () => {
+  for (const field of ['distress', 'timing']) for (const bad of ['absent', null, 'high', NaN, Infinity]) {
+    const bank = gradeHotelBank();
+    if (bad === 'absent') delete bank[field]; else bank[field] = bad;
+    const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank });
+    const c = comp(g, 'holder', field);
+    assert.equal(c.status, 'missing', `${field} = ${String(bad)}`);
+    assert.match(c.missing, new RegExp(`no ${field} figure`));
+    assert.equal(c.points, undefined);
+    assert.ok(g.parts.holder.available < 100);
+    for (const [path, n] of walkNumbers(g, 'grade', [])) assert.ok(Number.isFinite(n), `${field} = ${String(bad)}: ${path} is ${n}`);
+  }
+  // Both missing: only the tier is left (25 of 100), so the part has too little data.
+  const both = { ...gradeHotelBank(), distress: null, timing: undefined };
+  const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: both });
+  assert.equal(g.parts.holder.status, 'not_enough_data');
+  assert.equal(g.parts.holder.points, null);
+  // The fit and the score are shown only when they are numbers.
+  const odd = grade(gradeHotel(), { comps: gradeHotelComps(), bank: { ...gradeHotelBank(), fit: 'x', score: NaN } }).parts.holder;
+  assert.deepEqual([odd.notScored.fit, odd.bank.score], [null, null]);
+  // The same for a deal's own figures: a number that is not a number is missing.
+  const bad = gradeHotel(); bad.income.occupancy = S(NaN);
+  assert.equal(comp(grade(bad, { comps: gradeHotelComps() }), 'place', 'occupancy').status, 'missing');
+  for (const [path, n] of walkNumbers(grade(bad, { comps: gradeHotelComps() }), 'grade', [])) assert.ok(Number.isFinite(n), path);
+});
+
+test('the bank row must be exactly the deal\'s bank: another bank\'s row is no row, and a certificate typed with a leading zero is the same bank', () => {
+  const d = gradeHotel();
+  const other = { ...gradeHotelBank(), key: 'fdic:11111', distress: 1 };
+  const g = grade(d, { comps: gradeHotelComps(), bank: other });
+  assert.equal(g.parts.holder.status, 'not_enough_data');
+  assert.match(g.parts.holder.reason, /No stored bank score was found/);
+  assert.equal(grade(d, { comps: gradeHotelComps(), bank: { ...gradeHotelBank(), key: 'fdic:999990' } }).parts.holder.status, 'not_enough_data', 'a longer number is not the same bank');
+  assert.equal(certKey('012345'), 'fdic:12345');
+  assert.equal(certKey('12345'), 'fdic:12345');
+  assert.equal(certKey(12345), 'fdic:12345');
+  for (const bad of ['0', '', 'x', '1234567', null, undefined, '12.5']) assert.equal(certKey(bad), null, String(bad));
+  const zero = gradeHotel(); zero.loan.fdicCert = S('099999');   // as an older record might hold it
+  assert.equal(grade(zero, { comps: gradeHotelComps(), bank: gradeHotelBank() }).parts.holder.status, 'ok');
+  const none = gradeHotel(); none.loan.fdicCert = S('abc');
+  assert.equal(grade(none, { comps: gradeHotelComps(), bank: gradeHotelBank() }).parts.holder.status, 'not_enough_data');
+});
+
+test('a failed bank read says it failed, distinct from a bank with no row, and the overall still shows its coverage', () => {
+  const failed = grade(gradeHotel(), { comps: gradeHotelComps(), bank: null, over: { bankError: true } });
+  const missing = grade(gradeHotel(), { comps: gradeHotelComps(), bank: null });
+  assert.equal(failed.parts.holder.readFailed, true);
+  assert.equal(missing.parts.holder.readFailed, undefined);
+  assert.equal(failed.parts.holder.reason, 'The bank score could not be read.');
+  assert.notEqual(failed.parts.holder.reason, missing.parts.holder.reason);
+  assert.equal(failed.overall.coveragePercent, 75);
+  assert.equal(failed.overall.status, 'ok');
+});
+
+test('the displayed confidence shares add up to exactly 100.00 in every part and the overall: largest remainder, built from exact shares, over a few hundred random cases', () => {
+  const sum = (c) => Math.round(Object.values(c).reduce((a, b) => a + b, 0) * 100);
+  assert.deepEqual(roundShares({ sourced: 1, estimate: 1, imprecise: 0, rule: 1 }), { sourced: 33.34, estimate: 33.33, imprecise: 0, rule: 33.33 });
+  assert.equal(sum(roundShares({ sourced: 0, estimate: 0, imprecise: 0, rule: 0 })), 0);
+  let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let i = 0; i < 400; i++) {
+    const exact = { sourced: rnd() * 100, estimate: rnd() * 40, imprecise: 0, rule: rnd() * 100 };
+    const r = roundShares(exact);
+    assert.equal(sum(r), 10000, JSON.stringify(exact));
+    for (const b of Object.keys(r)) assert.ok(Math.abs(r[b] - exact[b] / (exact.sourced + exact.estimate + exact.rule) * 100) < 0.0101);
+  }
+  // Random deals: every part's and the overall's shares add to 100.00.
+  for (let i = 0; i < 300; i++) {
+    const d = gradeHotel();
+    d.income.occupancy = S(0.5 + rnd() * 0.5, { source: rnd() < 0.4 ? 'principal_estimate' : 'broker' });
+    d.property.yearBuilt = S(1950 + Math.floor(rnd() * 70), { source: rnd() < 0.4 ? 'principal_estimate' : 'public_record' });
+    d.property.size = S(20 + Math.floor(rnd() * 200), { source: rnd() < 0.4 ? 'principal_estimate' : 'broker' });
+    if (rnd() < 0.3) delete d.property.metro;
+    if (rnd() < 0.3) d.overrides = { capRate: OV(0.08 + rnd() * 0.04) };
+    const g = grade(d, { comps: rnd() < 0.5 ? gradeHotelComps() : null, bank: rnd() < 0.7 ? gradeHotelBank() : null });
+    for (const c of [...PARTS.map((p) => g.parts[p].confidence), g.overall.confidence]) if (c) assert.equal(sum(c), 10000, JSON.stringify(c));
+  }
+  // The worked examples did not move.
+  const h = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
+  assert.deepEqual(h.overall.confidence, { sourced: 35.25, estimate: 1.5, imprecise: 0, rule: 63.25 });
+});
+
+test('a part is banded by the figure shown: 69.95 shows 70.0 and is strong, 69.94 shows 69.9 and is fair; 44.95 shows 45.0 and is fair, 44.94 shows 44.9 and is weak', () => {
+  const rules = clone(G.rules);
+  for (const [id, c] of Object.entries(rules.place.components)) c.weight = id === 'occupancy' ? 100 : 0;
+  const at = (points) => { const d = gradeHotel(); d.income.occupancy = S(0.6 + (points / 100) * 0.32); const p = grade(d, { rules }).parts.place; return [p.points, p.band]; };
+  assert.deepEqual(at(69.95), [70, 'strong']);
+  assert.deepEqual(at(69.94), [69.9, 'fair']);
+  assert.deepEqual(at(44.95), [45, 'fair']);
+  assert.deepEqual(at(44.94), [44.9, 'weak']);
+  assert.deepEqual(at(70), [70, 'strong']);
+  for (const [points, band] of [[69.95, 'strong'], [69.94, 'fair'], [44.95, 'fair'], [44.94, 'weak']]) assert.equal(bandOf(Math.round(points * 10 + 1e-9) / 10, G.rules), band);
+});
+
+test('every component lists the inputs it read: loan to value lists the balance and the value it was measured against', () => {
+  const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
+  const ltv = comp(g, 'position', 'ltv');
+  assert.ok(ltv.inputs.some((i) => i.path === 'loan.balance'));
+  assert.ok(ltv.inputs.some((i) => i.path === 'income.noi'), 'the income the base value came from');
+  assert.ok(ltv.inputs.some((i) => i.path === 'property.size'), 'the size the base value came from');
+  for (const id of ['ltv', 'dscr', 'bidRoom', 'incomeSupport']) {
+    const part = id === 'incomeSupport' ? 'place' : 'position';
+    const c = comp(g, part, id);
+    for (const p of ['income.noi', 'property.size']) assert.ok(c.inputs.some((i) => i.path === p), `${id} lists ${p}`);
+  }
 });

@@ -149,12 +149,12 @@ const READERS = {
     ltv(c, def) {
       const l = c.result?.position?.ltv;
       if (!l?.ok) return { missing: 'Loan to value could not be worked out.' };
-      return { value: l.ltv, fraction: lin(l.ltv, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), { note: 'Unpaid balance over the base value, from the calculator.' }].filter(Boolean), kind: 'run', paths: ['loan.balance', 'income.noi', 'property.size'] };
+      return { value: l.ltv, fraction: lin(l.ltv, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), inp(c.deal, 'income.noi'), inp(c.deal, 'property.size'), { note: 'Unpaid balance over the base value, from the calculator; the base value comes from the income and size above.' }].filter(Boolean), kind: 'run', paths: ['loan.balance', 'income.noi', 'property.size'] };
     },
     dscr(c, def) {
       const d = c.result?.position?.dscr;
       if (!d?.ok) return { missing: 'Debt service coverage could not be worked out.' };
-      return { value: d.dscr, fraction: lin(d.dscr, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), inp(c.deal, 'loan.rate'), inp(c.deal, 'income.noi')].filter(Boolean), kind: 'run', paths: ['loan.balance', 'loan.rate', 'income.noi', 'property.size'] };
+      return { value: d.dscr, fraction: lin(d.dscr, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), inp(c.deal, 'loan.rate'), inp(c.deal, 'income.noi'), inp(c.deal, 'property.size')].filter(Boolean), kind: 'run', paths: ['loan.balance', 'loan.rate', 'income.noi', 'property.size'] };
     },
     debtYield(c, def) {
       const noi = getPath(c.deal, 'income.noi'), bal = getPath(c.deal, 'loan.balance');
@@ -173,7 +173,7 @@ const READERS = {
       const share = real.length ? Math.max(...real) / claim : 0;
       const notes = [owed ? { note: 'Share of the total owed figure.' } : { note: 'No total owed figure: the unpaid balance was used.' }];
       if (!real.length) notes.push({ note: 'No way out has a bid that meets the target return, so the share is 0.' });
-      return { value: share, fraction: lin(share, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), inp(c.deal, 'loan.owed'), ...notes].filter(Boolean), kind: 'run', paths: ['loan.balance', 'loan.owed', 'loan.rate', 'income.noi', 'property.size'] };
+      return { value: share, fraction: lin(share, def.worst, def.best), inputs: [inp(c.deal, 'loan.balance'), inp(c.deal, 'loan.owed'), inp(c.deal, 'loan.rate'), inp(c.deal, 'income.noi'), inp(c.deal, 'property.size'), ...notes].filter(Boolean), kind: 'run', paths: ['loan.balance', 'loan.owed', 'loan.rate', 'income.noi', 'property.size'] };
     },
     lien(c, def) {
       const s = need(c.deal, 'loan.lien', 'The lien position'); if (s.missing) return s;
@@ -197,10 +197,12 @@ const READERS = {
   },
   holder: {
     distress(c, def) {
+      if (!Number.isFinite(c.bank.distress)) return { missing: 'The stored bank score has no distress figure.' };
       const full = axisMaxima(c.scoring).distress * c.rules.holder.axisFullShare;
       return { value: c.bank.distress, fraction: lin(c.bank.distress, 0, full), inputs: [{ note: `Bank distress points ${c.bank.distress}, full marks at ${r2(full)}.` }], kind: 'bank', paths: [] };
     },
     timing(c, def) {
+      if (!Number.isFinite(c.bank.timing)) return { missing: 'The stored bank score has no timing figure.' };
       const full = axisMaxima(c.scoring).timing * c.rules.holder.axisFullShare;
       return { value: c.bank.timing, fraction: lin(c.bank.timing, 0, full), inputs: [{ note: `Bank timing points ${c.bank.timing}, full marks at ${r2(full)}.` }], kind: 'bank', paths: [] };
     },
@@ -224,6 +226,17 @@ function basisOf(r, c) {
   }
 }
 const emptyShares = () => ({ sourced: 0, estimate: 0, imprecise: 0, rule: 0 });
+// Shares in percent, rounded to 2 places by the largest remainder so the displayed shares add up to exactly 100.00 (in hundredths: 10000).
+export function roundShares(exact) {
+  const total = BASES.reduce((s, b) => s + exact[b], 0);
+  if (!(total > 0)) return Object.fromEntries(BASES.map((b) => [b, 0]));
+  const scaled = BASES.map((b) => ({ b, v: exact[b] / total * 10000 }));   // in hundredths of a percent
+  const floors = scaled.map((x) => ({ ...x, f: Math.floor(x.v + 1e-9) }));
+  let left = 10000 - floors.reduce((s, x) => s + x.f, 0);
+  const order = [...floors].sort((a, b) => (b.v - b.f) - (a.v - a.f) || BASES.indexOf(a.b) - BASES.indexOf(b.b));
+  for (const x of order) { if (left <= 0) break; x.f += 1; left -= 1; }
+  return Object.fromEntries(floors.map((x) => [x.b, x.f / 100]));
+}
 
 // ---- A part --------------------------------------------------------------------------------------------------------------------------------------------------
 function buildPart(part, c) {
@@ -232,7 +245,9 @@ function buildPart(part, c) {
   for (const [id, def] of Object.entries(defs)) {
     const base = { id, label: LABELS[id] ?? id, weight: def.weight, appliesTo: def.appliesTo };
     if (c.type && !def.appliesTo.includes(c.type)) { components.push({ ...base, status: 'not_applicable', reason: `Does not apply to ${TYPES[c.type].label.toLowerCase()} properties.` }); continue; }
-    const r = READERS[part][id](c, def);
+    let r = READERS[part][id](c, def);
+    // A value or a fraction that is not a finite number (a bank figure that is null, absent, a string or NaN) is missing, never 0 and never NaN.
+    if (!r.missing && ((typeof r.value === 'number' && !Number.isFinite(r.value)) || !Number.isFinite(r.fraction))) r = { missing: 'The figure is missing or is not a number.', inputs: [] };
     if (r.missing) { components.push({ ...base, status: 'missing', missing: r.missing, inputs: (r.inputs ?? []).filter(Boolean) }); continue; }
     const basis = basisOf(r, c);
     const worst = def.worst === undefined ? null : perType(def.worst, c.type), best = def.best === undefined ? null : perType(def.best, c.type);
@@ -252,24 +267,32 @@ function buildPart(part, c) {
   const shares = emptyShares();
   for (const x of scored) shares[x.basis] += x.weight / available * 100;
   out.points = points; out.exact = r6(100 * earned / available); out.band = bandOf(points, c.rules);
-  out.confidence = Object.fromEntries(BASES.map((b) => [b, r2(shares[b])]));
-  out._shares = shares;
+  out.confidence = roundShares(shares);
+  out.exactShares = Object.fromEntries(BASES.map((b) => [b, r6(shares[b])]));
   return out;
 }
 
+// A certificate is a number: "012345" and "12345" are the same bank. The key a stored bank row must have is exactly fdic:<that number>.
+export const certKey = (cert) => (/^\d{1,6}$/.test(String(cert ?? '')) && Number(cert) > 0 ? `fdic:${Number(cert)}` : null);
+
 function holderPart(c) {
   const kind = holderKindOf(c.deal);
-  const none = (status, reason) => ({ status, points: null, band: null, coverage: status === 'not_applicable' ? null : 0, coveragePercent: status === 'not_applicable' ? null : 0, reason, components: [], confidence: null });
-  if (kind === 'trust') return none('not_applicable', 'Held in a securitised trust. A special servicer decides, and the bank score does not apply. No servicer scoring exists yet.');
-  if (kind === 'other') return none('not_applicable', 'Held by someone who is neither a bank nor a securitised trust. The bank score does not apply.');
   const cert = getPath(c.deal, 'loan.fdicCert')?.value;
+  const none = (status, reason, extra = {}) => ({ status, points: null, band: null, coverage: status === 'not_applicable' ? null : 0, coveragePercent: status === 'not_applicable' ? null : 0, reason, components: [], confidence: null, ...extra });
+  // A certificate typed on a deal whose holder is not a bank is not used, and the page says so (no silent ignoring).
+  const unused = cert ? { note: 'The FDIC certificate on the deal is not used, because the holder is not a bank.' } : {};
+  if (kind === 'trust') return none('not_applicable', 'Held in a securitised trust. A special servicer decides, and the bank score does not apply. No servicer scoring exists yet.', unused);
+  if (kind === 'other') return none('not_applicable', 'The bank score covers banks only, so a holder that is not a bank cannot be graded on it.', unused);
   if (!cert) return none('not_enough_data', 'The deal names no bank (FDIC certificate), so there is no bank score to read.');
-  if (c.bankError) return none('not_enough_data', 'The bank score could not be read just now.');
-  if (!c.bank) return none('not_enough_data', 'No stored bank score was found for this certificate.');
-  const part = buildPart('holder', c);
-  part.bank = { key: c.bank.key, tier: c.bank.tier ?? null, score: c.bank.score ?? null, period: c.bank.period ?? null, provisional: !!c.bank.provisional, filtered: !!c.bank.filtered, ...(c.bank.name ? { name: c.bank.name } : {}) };
-  part.notScored = { fit: c.bank.fit ?? null };
-  if (c.bank.filtered) part.flag = 'Outside the bank filters.';
+  if (c.bankError) return none('not_enough_data', 'The bank score could not be read.', { readFailed: true });
+  // The row must be the right bank: its key is exactly fdic:<the deal's certificate>. Any other row is no row.
+  const want = certKey(cert);
+  const row = c.bank && want && c.bank.key === want ? c.bank : null;
+  if (!row) return none('not_enough_data', 'No stored bank score was found for this certificate.');
+  const part = buildPart('holder', { ...c, bank: row });
+  part.bank = { key: row.key, tier: row.tier ?? null, score: Number.isFinite(row.score) ? row.score : null, period: row.period ?? null, provisional: !!row.provisional, filtered: !!row.filtered, ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}) };
+  part.notScored = { fit: Number.isFinite(row.fit) ? row.fit : null };
+  if (row.filtered) part.flag = 'Outside the bank filters.';
   part.live = true;
   return part;
 }
@@ -289,9 +312,9 @@ export function combineParts(parts, rules) {
   // Coverage of the overall: the weight of each part that has a grade, times that part's own coverage, over the weight of every part that can apply.
   const applicable = PARTS.filter((p) => parts[p] && parts[p].status !== 'not_applicable');
   const cov = applicable.reduce((s, p) => s + rules.overall[p] * (parts[p].status === 'ok' ? parts[p].coverage : 0), 0) / applicable.reduce((s, p) => s + rules.overall[p], 0);
-  const conf = emptyShares();
-  for (const p of basis) for (const b of BASES) conf[b] += rules.overall[p] / wsum * (parts[p].confidence?.[b] ?? 0);
-  return { status: 'ok', points, exact: r6(exact), band: bandOf(points, rules), basis, excluded, coverage: r4(cov), coveragePercent: Math.round(cov * 100), confidence: Object.fromEntries(BASES.map((b) => [b, r2(conf[b])])) };
+  const conf = emptyShares();   // from the parts' exact shares, rounded once at the end
+  for (const p of basis) for (const b of BASES) conf[b] += rules.overall[p] / wsum * ((parts[p].exactShares ?? parts[p].confidence)?.[b] ?? 0);
+  return { status: 'ok', points, exact: r6(exact), band: bandOf(points, rules), basis, excluded, coverage: r4(cov), coveragePercent: Math.round(cov * 100), confidence: roundShares(conf) };
 }
 
 // ---- The grade ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -310,16 +333,19 @@ export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = 
   const because = [];
   for (const p of only) if (parts[p].status === 'ok') for (const x of parts[p].components) if (x.status === 'scored') usedPaths.add(`${p}.${x.id}`);
   if (only.includes('holder') && parts.holder?.status === 'ok') usedPaths.add('holder.axisFullShare');
-  if (usedPaths.size) { usedPaths.add('bands'); usedPaths.add('minShare'); }
+  const anyGraded = only.some((p) => parts[p].status === 'ok');
+  if (anyGraded) { usedPaths.add('bands'); usedPaths.add('minShare'); }
+  // A part that reads "not enough data" was decided by the minimum share, so that value counts as used, even when nothing at all was graded.
+  if (only.some((p) => parts[p].status === 'not_enough_data')) usedPaths.add('minShare');
   const overall = combineParts(parts, rules);
   if (only.length === PARTS.length && overall.status === 'ok') usedPaths.add('overall');
   for (const p of usedPaths) if (!confirmed.has(p)) because.push(p);
   const kindsUsed = new Set(only.flatMap((p) => scored(p).map((k) => k.kind)));
   if (kindsUsed.has('run') && result?.provisional) for (const k of result.provisionalBecause ?? []) because.push(`underwriting: ${k}`);
   if (kindsUsed.has('comps') && !compsConfirmed) because.push('comps: the comparables values are placeholders');
-  if (kindsUsed.has('bank')) { if (!scoring?._calibration) because.push('scoring.json has no calibration note'); if (bank?.provisional) because.push('the bank score row is provisional'); }
-  const grade = { schema: 1, asOf: now, words: WORDS.grade, parts, ...(only.length === PARTS.length ? { overall } : {}), provisional: because.length > 0, provisionalBecause: because };
-  for (const p of only) { delete grade.parts[p].kinds; delete grade.parts[p]._shares; }
+  if (kindsUsed.has('bank')) { if (!scoring?._calibration) because.push('scoring.json has no calibration note'); if (parts.holder?.bank?.provisional) because.push('the bank score row is provisional'); }
+  const grade = { schema: 1, asOf: now, words: WORDS.grade, graded: anyGraded, parts, ...(only.length === PARTS.length ? { overall } : {}), provisional: because.length > 0, provisionalBecause: because };
+  for (const p of only) delete grade.parts[p].kinds;
   return grade;
 }
 
@@ -331,12 +357,20 @@ export function freezeGrade(args) {
   return { schema: g.schema, asOf: g.asOf, rulesHash: args.rulesHash ?? null, provisional: g.provisional, provisionalBecause: g.provisionalBecause, place: g.parts.place, position: g.parts.position, holder: 'live' };
 }
 
-// The grade as a saved run shows it: the frozen place and position parts, and the holder part read live now (the run page says so). The overall is
-// worked out from those three, and the provisional mark takes in what the frozen parts rested on and what the live holder part rests on.
-export function gradeFromRun({ frozen, deal, rules, buybox, scoring, bank = null, bankError = false, now }) {
+// The grade as a saved run shows it. The place and position parts are the frozen ones, with the bands they had when the run was saved. The holder part is
+// read today, with today's rules and bank score, and is labelled so. If the grade rules are the same as when the run was saved (same hash), the overall is
+// worked out from the three parts as before. If they have changed, the frozen parts are never put under today's bands or weights: there is NO overall
+// for the saved run (the current grade is the place to look), and the page says the rules have changed.
+export function gradeFromRun({ frozen, deal, rules, buybox, scoring, bank = null, bankError = false, now, rulesHash = null }) {
   const h = gradeDeal({ deal, result: null, comps: null, bank, bankError, rules, buybox, scoring, now, only: ['holder'] });
   const parts = { place: frozen.place, position: frozen.position, holder: h.parts.holder };
+  const same = !!frozen.rulesHash && frozen.rulesHash === rulesHash;
+  const base = { schema: 1, asOf: frozen.asOf, words: WORDS.grade, parts, rulesHash: frozen.rulesHash ?? null, fromRun: true, rulesChanged: !same };
+  if (!same) {
+    const because = [...new Set([...(frozen.provisionalBecause ?? []), ...h.provisionalBecause])];
+    return { ...base, graded: PARTS.some((p) => parts[p]?.status === 'ok'), overall: null, provisional: because.length > 0, provisionalBecause: because };
+  }
   const overall = combineParts(parts, rules);
   const because = [...new Set([...(frozen.provisionalBecause ?? []), ...h.provisionalBecause, ...(overall.status === 'ok' && !rules.confirmed.includes('overall') ? ['overall'] : [])])];
-  return { schema: 1, asOf: frozen.asOf, words: WORDS.grade, parts, overall, provisional: because.length > 0, provisionalBecause: because, rulesHash: frozen.rulesHash ?? null, fromRun: true };
+  return { ...base, graded: PARTS.some((p) => parts[p]?.status === 'ok'), overall, provisional: because.length > 0, provisionalBecause: because };
 }
