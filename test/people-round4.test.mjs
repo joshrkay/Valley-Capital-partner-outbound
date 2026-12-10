@@ -155,7 +155,7 @@ test('a deletion request takes the removed records\' own keys and the target\'s 
   assert.deepEqual(after.rejected, [personKey('Lee Demo', KEY)], 'only another person\'s rejection is left');
 });
 // ---- E: a page address that names them (the matcher is forget's shared one) -------------------------------------------------------------------
-test('a page address that spells the person another way ("j-sample", "sample_jordan") does not survive in another person\'s source at their own bank', { todo: 'forget\'s shared matcher does not catch these forms yet (the other builder is changing it)' }, () => {
+test('a page address that spells the person another way ("j-sample", "sample_jordan") does not survive in another person\'s source at their own bank', () => {
   const dir = worldWith([F('E1', 'https://acmebank.test/team/j-sample', 'Lee Demo', 'Chief Credit Officer'), F('E2', 'https://acmebank.test/leaders/sample_jordan', 'Lee Demo', 'Chief Credit Officer'), F('E3', 'https://acmebank.test/team/lee', 'Lee Demo', 'Chief Credit Officer')]);
   build(dir);
   forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'deletion request', confirm: BANK, name: 'Jordan Sample', rules: R, now: NOW });
