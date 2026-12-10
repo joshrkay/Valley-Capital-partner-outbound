@@ -137,7 +137,7 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
   if(!input.validThrough||input.validThrough<day||!limit||input.validThrough>limit||reviewDay>day)fail('review-expired-or-undated');
   const basis=sha({id,type,chain,source:snapshot.source,identity:identity.basisFingerprint,rules:rules.buybox,selectedRubric,inst,account,input});
   if(storedBasis!==null&&storedBasis!==basis)fail('review-basis-changed');
-  return {status:reasons.length?'research-lead':'qualified',reasons,basis,accountId:reasons.length?null:account.id,reportedAsOf,
+  return {status:reasons.length?'research-lead':'qualified',reasons,basis,identityBasisFingerprint:isLoan?identity.basisFingerprint??null:null,accountId:reasons.length?null:account.id,reportedAsOf,
     ...(isLoan?{loanFit:{balanceUsd:resolved.balance??null,status:resolved.performance??null,reportedAsOf}}:{propertyFit:{valueUsd:resolved.value??null,reportedAsOf}})};
 }
 function loadCandidate(dir,candidate,opts){
@@ -167,7 +167,7 @@ export function reviewRecordedOpportunity({dir,id,input,by,expectedToken,rules=l
   const result=evaluate({...opts,dir,candidate,input:clean,by:person(by),reviewDay});
   const path=pathFor(dir,id),history=readJson(path,null),isLoan=candidate.type==='bank-loan';
   const record={by:person(by),at:new Date(now).toISOString(),input:clean,basis:result.basis,status:result.status,reasons:result.reasons,
-    ...(isLoan?{loanReportedAsOf:result.reportedAsOf}:{propertyReportedAsOf:result.reportedAsOf})};
+    ...(isLoan?{loanReportedAsOf:result.reportedAsOf,identityBasisFingerprint:result.identityBasisFingerprint}:{propertyReportedAsOf:result.reportedAsOf})};
   writeJson(path,{id,type:candidate.type,[isLoan?'loanId':'assetId']:isLoan?candidate.chain.id:assetRef(candidate.chain),reviews:[...(history?.reviews??[]),record]});
   audit(dir,{type:'recorded_opportunity_review',reviewId:id,status:result.status,unresolvedCount:result.reasons.length});
   return result;
