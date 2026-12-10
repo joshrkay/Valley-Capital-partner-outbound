@@ -178,7 +178,7 @@ export const LOADS = Object.freeze({
   deals: ['deals/'],
   dealShow: ['deals/', 'sources/edgar/loans.json'],
   // Property-first opportunity projection; principal-only, no model or job reads the derived rows.
-  opportunities: ['sources/edgar/loans.json', 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json'],
+  opportunities: ['sources/edgar/loans.json', 'place/maricopa-origination/snapshot.json', 'place/maricopa-origination/recorded-debt.json','place/pinal-origination/snapshot.json','place/pinal-origination/recorded-debt.json'],
 });
 
 // One opportunity review, with source evidence and existing institutional accounts
