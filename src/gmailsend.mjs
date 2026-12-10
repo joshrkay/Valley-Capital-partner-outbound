@@ -124,7 +124,7 @@ async function gate({ dir, rules, id, step, principal, getAccessToken, now, env 
   if (errors.length) return refuse('OPTOUT_OR_ADDRESS', 'The email lacks the fixed opt-out sentence or the sender\'s postal address. Draft it again and approve it again.');
   let token;
   try { token = await getAccessToken({ email: principal.email, name: principal.name }); } catch { token = null; }
-  if (!token?.accessToken || !token?.mailbox) return refuse('NO_CONNECTION', 'Your Gmail is not connected, or the connection could not be used. Connect Gmail again.');
+  if (!token?.accessToken || !token?.mailbox) return refuse('NO_CONNECTION', 'Your Gmail connection is missing or no longer valid. Connect again on the Mail page.');
   if (lower(token.mailbox) !== lower(mine.mailbox)) return refuse('MAILBOX_MISMATCH', 'The connected Gmail is not the sender\'s mailbox. Connect the right account.');
   let raw;
   try { raw = buildRaw({ from: mine.mailbox, to: rec.recipient, text: rec.text }); } catch (e) { if (e?.subject) return refuse('SUBJECT_INVALID', 'The subject is blank or holds an invisible formatting character. Draft it again.'); return refuse('MESSAGE_INVALID', 'The message cannot be built safely (a control character in the subject, an address or the body).'); }

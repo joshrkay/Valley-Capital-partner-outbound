@@ -74,7 +74,7 @@ export function sendingLine(kill) {
   const where = [kill?.config ? 'the setting in config.json' : null, kill?.document ? 'the KILL document' : null].filter(Boolean);
   return where.length
     ? { paused: true, text: 'Sending is paused.', detail: `No draft is created and no mailbox is touched until it is turned off (${where.join(' and ')}).` }
-    : { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. Nothing is ever sent from this app: a principal sends from their own mailbox.' };
+    : { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. This app sends nothing by itself. An email goes out only when its own sender presses Send on one approved draft, and only once the owner has switched sending on.' };
 }
 
 // The people directory build's failure codes (src/platform/worker.mjs runPeopleBuild) in plain words. Counts and fixed wording only.

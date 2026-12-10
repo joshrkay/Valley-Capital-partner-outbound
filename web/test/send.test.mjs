@@ -1,0 +1,192 @@
+// Phase B2: the Send and Settle buttons, their words, the rules the web code must keep, and the page's limits. Invented names and
+// example addresses only. No network: the engine's send and settle are stubs here (test/gmailsend.test.mjs tests the real ones).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { makeDir, put, SENDER } from '../../test/kit.mjs';
+import { draftRef, sendWords, settleWords, sendButtonState, SWITCHED_OFF, CONFIRM_SENTENCE, STUCK } from '../lib/send-view.mjs';
+import { listSendable, sendNow, settleNow } from '../lib/send-ops.mjs';
+
+const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const REPO = resolve(WEB, '..');
+const src = (p) => readFileSync(p, 'utf8');
+const walk = (d, out = []) => {
+  for (const n of readdirSync(d)) {
+    if (['node_modules', '.next'].includes(n)) continue;
+    const p = join(d, n);
+    statSync(p).isDirectory() ? walk(p, out) : /\.(mjs|js|jsx|json)$/.test(n) && out.push(p);
+  }
+  return out;
+};
+const WEB_FILES = walk(WEB).filter((f) => !/package(-lock)?\.json$/.test(f));
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
+// The word is built from pieces so this file does not contain it as a token itself.
+const CLOCK = ['cl', 'ock'].join('');
+
+// ---- carry-over a: the web code never passes a clock --------------------------------------------------------------------------------------
+test('no file under web/ passes a time source to the send engine: none that names sendDraft, resolveSend or the engine\'s send module holds the word at all (outside comments)', () => {
+  const names = /sendDraft|resolveSend|gmailsend|sendNow|settleNow/;
+  const word = new RegExp(`\\b${CLOCK}\\b`);
+  const naming = WEB_FILES.filter((f) => names.test(src(f)));
+  assert.ok(naming.length >= 4, `the scan found the send code (${naming.length} files)`);
+  assert.ok(naming.some((f) => f.endsWith('send-ops.mjs')) && naming.some((f) => f.endsWith('send-actions.js')) && naming.some((f) => f.endsWith('send.test.mjs')), 'it includes the tests and the actions');
+  const hits = naming.filter((f) => word.test(stripComments(src(f)))).map((f) => relative(WEB, f));
+  assert.deepEqual(hits, []);
+  // and no call passes any of the engine's other timing or network overrides
+  for (const f of naming.filter((x) => !/\.test\.mjs$/.test(x))) assert.doesNotMatch(stripComments(src(f)), /\btimeoutMs\b/, relative(WEB, f));
+});
+
+test('the scan itself works: a file that passes the word to sendDraft is caught', () => {
+  const bad = `await sendDraft({ client, id, step, principal, rules, ${CLOCK}: () => new Date() });`;
+  assert.match(stripComments(bad), new RegExp(`\\b${CLOCK}\\b`));
+  assert.doesNotMatch(stripComments(`// the engine uses its own ${CLOCK}\nawait sendDraft({ client });`), new RegExp(`\\b${CLOCK}\\b`));
+});
+
+test('sendNow and settleNow hand the engine ids and the principal, and nothing that moves its time or network', async () => {
+  const seen = [];
+  const principal = { email: 'pat@example.com', name: 'Pat Example', active: true, extra: 'x' };
+  const rules = { config: { sending: { enabled: false } } };
+  const getAccessToken = async () => ({});
+  await sendNow({ client: 'C', principal, id: 'acme-bank', step: 2, getAccessToken, deps: { rules, sendDraft: async (a) => { seen.push(a); return { ok: false, code: 'SENDING_OFF' }; } } });
+  await settleNow({ client: 'C', principal, id: 'acme-bank', step: 2, outcome: 'sent', deps: { rules, resolveSend: async (a) => { seen.push(a); return { ok: true }; } } });
+  assert.deepEqual(Object.keys(seen[0]).sort(), ['client', 'getAccessToken', 'id', 'principal', 'rules', 'step']);
+  assert.deepEqual(Object.keys(seen[1]).sort(), ['client', 'draft', 'outcome', 'principal', 'rules']);
+  assert.deepEqual(seen[0].principal, { email: 'pat@example.com', name: 'Pat Example' });
+  assert.deepEqual(seen[1].draft, { account: 'acme-bank', step: 2 });
+});
+
+// ---- the words ---------------------------------------------------------------------------------------------------------------------------
+test('every code the engine can answer has plain words, with no code name, address or jargon', () => {
+  const codes = [...new Set([...src(join(REPO, 'src', 'gmailsend.mjs')).matchAll(/refuse\('([A-Z_]+)'/g)].map((m) => m[1]))];
+  assert.ok(codes.length >= 25);
+  for (const code of codes) {
+    const w = sendWords({ ok: false, code }); const s = settleWords({ ok: false, code }, 'sent');
+    assert.ok(!/unexpected/.test(w.text) || !/unexpected/.test(s.text), `${code} has words`);
+    for (const t of [w.text, s.text].filter((x) => !/unexpected/.test(x))) {
+      assert.doesNotMatch(t, /[A-Z]{3,}_[A-Z]{2,}|@|senders\.json|config\.json|\bcode\b|guard record/, `${code}: ${t}`);
+      assert.match(t, /^[A-Z]/); assert.match(t, /[.]$/);
+    }
+  }
+  assert.equal(sendWords({ ok: false, code: 'NO_CONNECTION' }).text, 'Your Gmail connection is missing or no longer valid. Connect again on the Mail page.');
+});
+
+test('the outcomes: sent, sent but not recorded, unknown, refused and released, release failed, settle', () => {
+  assert.deepEqual(sendWords({ ok: true, sent: true, recorded: true, messageId: 'm1' }).kind, 'ok');
+  assert.match(sendWords({ ok: true, sent: true, recorded: true }).text, /^Sent\./);
+  const lost = sendWords({ ok: true, sent: true, recorded: false, code: 'RECORD_FAILED', messageId: 'm1' });
+  assert.equal(lost.kind, 'error'); assert.match(lost.text, /WAS sent.*Do not press Send again/);
+  assert.ok(!lost.text.includes('m1'), 'no message id');
+  const unk = sendWords({ ok: false, code: 'NO_ANSWER', unknown: true });
+  assert.match(unk.text, /not known whether the email went out.*Sent folder/);
+  assert.match(sendWords({ ok: false, code: 'GMAIL_403', released: true }).text, /nothing went out.*press Send again/i);
+  assert.match(sendWords({ ok: false, code: 'TOO_SLOW', released: true }).text, /took too long to start.*Press Send again/);
+  assert.match(sendWords({ ok: false, code: 'RELEASE_FAILED', released: false, cause: 'GMAIL_403' }).text, /still shows as being sent.*not sent/);
+  assert.match(settleWords({ ok: false, code: 'IN_PROGRESS' }, 'sent').text, /still be running.*Wait a minute/);
+  assert.match(settleWords({ ok: true }, 'sent').text, /Marked as sent/);
+  assert.match(settleWords({ ok: true }, 'not_sent').text, /Marked as not sent/);
+  assert.equal(sendWords(undefined).kind, 'error');
+  assert.match(CONFIRM_SENTENCE, /sends one real email now/);
+  assert.match(STUCK.send_unknown, /Sent folder/); assert.match(STUCK.sending, /Sent folder/);
+});
+
+test('the Send button is enabled only when sending is switched on (the boolean true) and Gmail is connected; otherwise disabled with the reason', () => {
+  assert.deepEqual(sendButtonState({ sendingOn: false, connection: 'CONNECTED' }), { disabled: true, note: 'Sending is switched off' });
+  assert.equal(SWITCHED_OFF, 'Sending is switched off');
+  for (const on of ['true', 1, undefined, null, 'yes']) assert.equal(sendButtonState({ sendingOn: on, connection: 'CONNECTED' }).disabled, true, String(on));
+  for (const c of ['NOT_SET_UP', 'NOT_CONNECTED', 'REVOKED', 'UNREACHABLE', undefined]) { const s = sendButtonState({ sendingOn: true, connection: c }); assert.equal(s.disabled, true, String(c)); assert.match(s.note, /Mail page/); }
+  assert.deepEqual(sendButtonState({ sendingOn: true, connection: 'CONNECTED' }), { disabled: false, note: '' });
+});
+
+test('actions take ids only, validated before anything runs: a bad id or step is refused', () => {
+  const fd = (o) => ({ get: (k) => o[k] ?? null });
+  assert.deepEqual(draftRef(fd({ id: 'acme-bank', step: '2' })), { id: 'acme-bank', step: 2 });
+  for (const bad of [{ id: '../x', step: '2' }, { id: 'Acme', step: '2' }, { id: 'acme-bank', step: '0' }, { id: 'acme-bank', step: '2x' }, { id: 'acme-bank', step: '100' }, { id: '', step: '2' }, { id: 'a'.repeat(65), step: '1' }, {}]) assert.equal(draftRef(fd(bad)), null, JSON.stringify(bad));
+});
+
+// ---- the list ------------------------------------------------------------------------------------------------------------------------------
+test('the send list holds only the principal\'s own email drafts that are approved or unsettled, and shows what the Approvals list shows and no address', async () => {
+  const dir = makeDir();
+  const SECOND = { ...SENDER, id: 'sam', name: 'Sam Example', mailbox: 'sam@example.test' };
+  put(dir, 'senders.json', { senders: [SENDER, SECOND] });
+  put(dir, 'accounts/acme-bank.json', { id: 'acme-bank', name: 'Acme Community Bank', person: { name: 'Jordan Sample', email: 'jordan@acmebank.example.com' } });
+  put(dir, 'accounts/zed-bank.json', { id: 'zed-bank', name: 'Zed Bank', person: { name: 'Alex Sample', email: 'alex@zedbank.example.com' } });
+  const d = (o) => ({ channel: 'email', step: 2, sender: 'pat', status: 'approved', subject: 'Hello', text: 'Subject: Hello\n\nBody text.', recipient: 'jordan@acmebank.example.com', approvedAt: '2026-12-01T00:00:00Z', ...o });
+  put(dir, 'drafts/acme-bank/2-email.json', d());
+  put(dir, 'drafts/acme-bank/3-email.json', d({ step: 3, status: 'send_unknown' }));
+  put(dir, 'drafts/acme-bank/4-email.json', d({ step: 4, status: 'sent' }));
+  put(dir, 'drafts/acme-bank/5-email.json', d({ step: 5, status: 'draft' }));
+  put(dir, 'drafts/acme-bank/6-letter.json', d({ step: 6, channel: 'letter' }));
+  put(dir, 'drafts/zed-bank/2-email.json', d({ sender: 'sam', recipient: 'alex@zedbank.example.com' }));
+  const client = { unitOfWork: async (loads, fn) => ({ result: fn(dir) }) };
+  const mine = await listSendable(client, { email: 'Pat@Example.test', name: 'Pat Example' });
+  assert.equal(mine.noSender, false);
+  assert.deepEqual(mine.items.map((i) => [i.account, i.step, i.status]).sort(), [['acme-bank', 2, 'approved'], ['acme-bank', 3, 'send_unknown']]);
+  assert.deepEqual(Object.keys(mine.items[0]).sort(), ['account', 'accountName', 'approvedAt', 'person', 'status', 'step', 'subject', 'text']);
+  assert.equal(mine.items[0].person, 'Jordan Sample');
+  assert.ok(!JSON.stringify(mine).includes('@acmebank') && !JSON.stringify(mine).includes('recipient'), 'no address');
+  const sam = await listSendable(client, { email: 'sam@example.test' });
+  assert.deepEqual(sam.items.map((i) => i.account), ['zed-bank']);
+  assert.deepEqual(await listSendable(client, { email: 'nobody@example.test' }), { noSender: true, items: [] });
+});
+
+// ---- the pages and their limits ----------------------------------------------------------------------------------------------------------------
+test('the actions are server actions that each start with requirePrincipal; sending needs the confirming field; none builds a message from an address', () => {
+  const s = src(join(WEB, 'app/drafts/send-actions.js'));
+  assert.match(s, /^'use server';/m);
+  for (const fn of ['askSendAction', 'sendAction', 'settleAction']) assert.match(s, new RegExp(`export async function ${fn}\\(fd\\)`));
+  assert.equal((stripComments(s).match(/requirePrincipal\(\)/g) ?? []).length, 1, 'through the one guarded() helper');
+  assert.equal((s.match(/await guarded\(fd\)/g) ?? []).length, 3, 'every action uses it');
+  assert.match(s, /fd\.get\('confirm'\) !== 'yes'/);
+  assert.doesNotMatch(stripComments(s), /recipient|subject|\.email\b/, 'a flash never takes an address, subject or body');
+  const m = src(join(WEB, 'app/mail/actions.js'));
+  assert.match(m, /^'use server';/m);
+  assert.equal((stripComments(m).match(/await requirePrincipal\(\)/g) ?? []).length, 2);
+});
+
+test('the callback redirects only to fixed in-app paths with a relative Location; nothing in the mail code reads the Host header', () => {
+  const files = ['app/mail/google/callback/route.js', 'app/mail/actions.js', 'app/mail/page.jsx', 'lib/mailconn.mjs', 'lib/mailconf.mjs', 'lib/google.mjs'];
+  for (const f of files) assert.doesNotMatch(stripComments(src(join(WEB, f))), /\bhost\b|x-forwarded|headers\(|\.origin|NextResponse\.redirect|request\.url\.(host|origin)/i, f);
+  const route = src(join(WEB, 'app/mail/google/callback/route.js'));
+  assert.deepEqual([...route.matchAll(/Location: '([^']*)'/g)].map((m) => m[1]).sort(), ['/login', '/mail']);
+  assert.match(route, /export async function GET/);
+  assert.doesNotMatch(route, /export async function (POST|PUT|DELETE|PATCH)/);
+});
+
+test('the limits: the pages that run the actions set maxDuration to 60 (valid on every plan), and the send fits it', () => {
+  for (const f of ['app/drafts/page.jsx', 'app/mail/page.jsx', 'app/mail/google/callback/route.js']) assert.match(src(join(WEB, f)), /^export const maxDuration = 60;$/m, f);
+  // 8 s per Google call (refresh, in the claim) + the claim + a post of at most 30 s + the record: the engine's own caps.
+  const send = src(join(REPO, 'src', 'gmailsend.mjs'));
+  assert.match(send, /export const SEND_TIMEOUT_MS = 30000;/);
+  assert.match(src(join(WEB, 'lib/google.mjs')), /export const GOOGLE_TIMEOUT_MS = 8000;/);
+  assert.ok(8000 + 30000 + 5000 < 60000);
+});
+
+test('no page may be shown inside another site\'s frame: both headers, on every path', async () => {
+  const cfg = (await import('../next.config.mjs')).default;
+  const rules = await cfg.headers();
+  const all = rules.find((r) => r.source === '/:path*');
+  assert.ok(all, 'a rule for every path');
+  const h = Object.fromEntries(all.headers.map((x) => [x.key, x.value]));
+  assert.equal(h['X-Frame-Options'], 'DENY');
+  assert.match(h['Content-Security-Policy'], /frame-ancestors 'none'/);
+  assert.match(src(join(WEB, 'proxy.js')), /matcher: \['\/\(\(\?!_next\/static\|_next\/image\|favicon\.ico\|robots\.txt\)\.\*\)'\]/, 'the proxy covers every page, so the callback needs a sign-in');
+  assert.ok(!/OPEN = \[[^\]]*mail/.test(src(join(WEB, 'proxy.js'))), 'the Mail pages are not open');
+});
+
+test('the engine\'s send module is imported by the web app only, never by the command line or the worker', () => {
+  for (const f of ['cli.mjs', 'src/platform/worker.mjs']) assert.doesNotMatch(src(join(REPO, f)), /gmailsend/, f);
+  assert.equal(JSON.parse(src(join(REPO, 'config.json'))).sending.enabled, false, 'sending ships off');
+});
+
+test('no secret, key or real address ships in the new files', () => {
+  // (this file holds the patterns themselves, so it is the one file not scanned)
+  const files = [...WEB_FILES.filter((f) => /\/(mail[^/]*|send-[^/]*|google\.mjs)$|\/app\/mail\//.test(f) && !f.endsWith('send.test.mjs')), join(REPO, 'supabase/migrations/20261211120000_mail_connections.sql')];
+  assert.ok(files.length >= 8);
+  for (const f of files) {
+    const s = src(f);
+    assert.doesNotMatch(s, /GOCSPX-|ya29\.|AIza[0-9A-Za-z_-]{20}|1\/\/0[0-9A-Za-z_-]{20}|-----BEGIN|sk-[A-Za-z0-9]{20}|[A-Za-z0-9+/]{43}=(?![A-Za-z0-9])/, relative(REPO, f));
+    for (const m of s.matchAll(/[\w.+-]+@([\w-]+\.)+[a-z]{2,}/gi)) assert.match(m[0], /@([\w-]+\.)*example\.(com|test)$/i, `${relative(REPO, f)}: ${m[0]}`);
+  }
+});

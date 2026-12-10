@@ -388,7 +388,7 @@ export async function countDrafts(rest) {
   return Array.isArray(rows) ? rows.length : 0;
 }
 
-// Approving re-runs the linter and the guard on the saved draft (src/draft.mjs). It never sends: a principal sends from their mailbox.
+// Approving re-runs the linter and the guard on the saved draft (src/draft.mjs). It never sends: sending is a separate press by the draft's own sender (lib/send-ops.mjs).
 export async function approve(client, { id, channel, step, by }) {
   const { LOADS, store, guard, draft } = await mods();
   const rules = await loadRules();

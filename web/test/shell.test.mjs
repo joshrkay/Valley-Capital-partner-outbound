@@ -102,8 +102,13 @@ test('no runtime third-party request, no send button, and the shell keeps the in
   for (const f of [...APP, join(WEB, 'app/globals.css')]) {
     const s = src(f);
     assert.doesNotMatch(s, /fonts\.googleapis|fonts\.gstatic|next\/font|cdn\.|unpkg|jsdelivr|<script\s+src/i, f);
-    assert.doesNotMatch(s, />\s*Send( it| now| email)?\s*</, `${f}: a send button`);
+    // A Send button exists in exactly one file (phase B2), and nowhere else.
+    if (f !== join(WEB, 'app/drafts/send-view.jsx')) assert.doesNotMatch(s, />\s*Send( it| now| email)?\s*</, `${f}: a send button`);
   }
+  const sendView = src(join(WEB, 'app/drafts/send-view.jsx'));
+  assert.match(sendView, />\s*Send email\s*</, 'the one Send button is in send-view.jsx');
+  assert.match(sendView, /const btn = sendButtonState\(\{ sendingOn, connection \}\)/, 'its state comes from sendButtonState');
+  assert.equal((sendView.match(/disabled=\{btn\.disabled\}/g) ?? []).length, 2, 'both the Send button and the confirming button are disabled by that state');
   assert.match(src(join(WEB, 'app/layout.jsx')), /countDrafts/);
   assert.match(src(join(WEB, 'app/ui.jsx')), /export function InternalNotice[\s\S]*PAPER_CONTEXT[\s\S]*CONTEXT_ONLY/);
   assert.match(src(join(WEB, 'app/globals.css')), /body:has\(#codes:checked\) \.code \{ display: block; \}/, 'the codes switch is one CSS rule');

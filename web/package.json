@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "The principals' web app for the outbound platform (PRD E12-S5). Private. Nothing here can send a message.",
+  "description": "The principals' web app for the outbound platform (PRD E12-S5). Private. Nothing here sends by itself: an email goes out only when a signed-in principal presses Send on one approved draft, and only if the owner has switched sending on (config.json, off by default).",
   "engines": {
     "node": ">=22.12.0"
   },
