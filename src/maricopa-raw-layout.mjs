@@ -19,17 +19,21 @@ const count=v=>Number.isSafeInteger(v)&&v>=0&&v<=1000000;
 const units=v=>/^\d{1,7}$/.test(v)&&count(Number(v))?Number(v):null;
 const states=['active','split','retired','unknown'];
 const error=m=>{throw new Error(m+' Nothing normalized.');};
-function get(path,max){
+export function readPrivateRawFile(path,max){
  try {const st=lstatSync(path);if(!st.isFile()||st.size>max)throw Error();const b=readFileSync(path);if(b.length>max)throw Error();return b;}
  catch {error('Private layout input is unreadable or too large.');}
 }
-function validate(m,now){
- if(!object(m)||m.schema!==1||m.countyFips!=='04013'||m.scope!=='pilot-sample'||!Object.hasOwn(LAYOUTS,m.product)||!d(m.asOf)||m.asOf>now||
+export function validateLayoutReceipt(m,now,layouts=LAYOUTS){
+ if(!object(m)||m.schema!==1||m.countyFips!=='04013'||m.scope!=='pilot-sample'||!Object.hasOwn(layouts,m.product)||!d(m.asOf)||m.asOf>now||
  !Number.isInteger(m.taxYear)||m.taxYear<1900||m.taxYear>Number(now.slice(0,4))+1||!Number.isSafeInteger(m.expectedRows)||m.expectedRows<1||m.expectedRows>10000||!shaOk(m.expectedSha256))error('Invalid source receipt, year or pilot row count.');
  const l=m.layout,r=m.rights,j=m.receipt;
- if(!object(l)||l.sha256!==LAYOUTS[m.product].sha256||!txt(l.reviewedBy)||!txt(l.reference)||!d(l.reviewedOn)||l.reviewedOn<m.asOf||l.reviewedOn>now||l.headerless!==true||l.encoding!=='utf-8'||m.product==='R117'&&!/^\d{2}$/.test(l.countyId??''))error('Separately reviewed exact official layout and delivered format required.');
+ if(!object(l)||l.sha256!==layouts[m.product].sha256||!txt(l.reviewedBy)||!txt(l.reference)||!d(l.reviewedOn)||l.reviewedOn<m.asOf||l.reviewedOn>now||l.headerless!==true||l.encoding!=='utf-8'||m.product==='R117'&&!/^\d{2}$/.test(l.countyId??''))error('Separately reviewed exact official layout and delivered format required.');
  if(!object(r)||!txt(r.approvedBy)||!txt(r.reference)||!d(r.approvedOn)||!d(r.validThrough)||r.approvedOn>now||r.validThrough<now||r.commercialPurpose!==true||r.internalRetention!==true||r.normalize!==true||r.source!=='direct-custodian-file')error('Current direct custodian commercial-use and normalization rights required.');
  if(!object(j)||!txt(j.verifiedBy)||j.verifiedBy===r.approvedBy||!txt(j.reference)||j.reference===r.reference)error('Independently reviewed exact file receipt required.');
+ return m;
+}
+function validate(m,now){
+ validateLayoutReceipt(m,now);
  if(!object(m.classMap)||!Object.keys(m.classMap).length||Object.keys(m.classMap).length>500||Object.entries(m.classMap).some(([k,v])=>!code(k)||!['multifamily','retail','hospitality','out-of-scope'].includes(v))||!d(m.classMapReviewedOn)||m.classMapReviewedOn<m.asOf||m.classMapReviewedOn>now)error('Independent reviewed class mapping required.');
  if(!Array.isArray(m.apnEvidence)||m.apnEvidence.length>10000)error('Independent parcel evidence list required (may be empty).');
  const evidence=new Map();
@@ -40,24 +44,29 @@ function validate(m,now){
  }
  return evidence;
 }
-function parse(b,m){
+export function rawLayoutRows(b,m,layouts=LAYOUTS){
  let s;try{s=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b);}catch{error('Delivered file encoding does not match reviewed layout.');}
  if(s.startsWith('\ufeff')||/[^\t\r\n\x20-\x7e\u00a0-\uffff]/.test(s)||/\r(?!\n)/.test(s))error('Unexpected byte or line framing in reviewed layout.');
  const lines=s.split(/\r?\n/);if(lines.at(-1)==='')lines.pop();
  if(lines.length!==m.expectedRows||sha(b)!==m.expectedSha256)error('Exact raw file hash or row count differs from independent receipt.');
  return lines.map(line=>{
   const c=line.split('|').map(x=>x.trim());
-  if(c.length!==LAYOUTS[m.product].columns)error('Delivered record has wrong layout column count.');
+  if(c.length!==layouts[m.product].columns)error('Delivered record has wrong layout column count.');
+  return {c,fingerprint:sha(line)};
+ });
+}
+function parse(b,m){
+ return rawLayoutRows(b,m).map(({c,fingerprint})=>{
   const apn=maricopaApn(c[1]);if(!apn||c[1].length>9)error('Delivered record has invalid exact APN.');
   if(m.product==='R117'){
    if(c[0]!==m.layout.countyId||!id(c[2],6))error('County code or improvement identity does not match reviewed layout.');
    // OccupNum, OccupRank and structural data are not PUCs. Keep only a private in-memory signature for component conflict checks.
-   return {apn,component:c[2],fingerprint:sha(line)};
+   return {apn,component:c[2],fingerprint};
   }
   if(!id(c[0],10))error('Economic unit identity does not match reviewed layout.');
   const breakdown=c.slice(8,13).map(units),total=units(c[38]),puc=code(c[3])&&c[3].length<=4?c[3]:null;
   const verifiedTotal=total!==null&&breakdown.every(n=>n!==null)&&breakdown.reduce((a,b)=>a+b,0)===total?total:null;
-  return {apn,component:c[0],puc,units:verifiedTotal,fingerprint:sha(line)};
+  return {apn,component:c[0],puc,units:verifiedTotal,fingerprint};
  });
 }
 // Output can be imported by the existing assessor adapter only after a separately approved normalized receipt.
@@ -65,8 +74,8 @@ export function normalizeMaricopaRaw({dir,file,manifest,out,config,now=new Date(
  const gate=placeDecision(config,'maricopaOrigination','A principal has not recorded a decision on Maricopa assessor access; no file was read.');
  if(!gate.allowed)throw new Error(gate.reason);
  if(!d(now)||typeof dir!=='string'||insideRepo(dir)||[file,manifest,out].some(p=>typeof p!=='string'||insideRepo(p)||insideRepo(p,dir)))error('All files and data must be private; raw receipt and output must be outside both repository and OUTBOUND_DATA_DIR.');
- let m,manifestBytes;try{manifestBytes=get(manifest,8*1024*1024);m=JSON.parse(manifestBytes.toString('utf8'));}catch{error('Private source receipt is unreadable.');}
- const evidence=validate(m,now),raw=get(file,20*1024*1024),rows=parse(raw,m),parcels=new Map(),economics=new Map();
+ let m,manifestBytes;try{manifestBytes=readPrivateRawFile(manifest,8*1024*1024);m=JSON.parse(manifestBytes.toString('utf8'));}catch{error('Private source receipt is unreadable.');}
+ const evidence=validate(m,now),raw=readPrivateRawFile(file,20*1024*1024),rows=parse(raw,m),parcels=new Map(),economics=new Map();
  let exactDuplicates=0,conflictingComponents=0,distinctComponents=0,verifiedUnitParcels=0,multiComponentParcels=0,ambiguousEconomicUnits=0;
  for(const row of rows){
   if(!parcels.has(row.apn))parcels.set(row.apn,new Map());

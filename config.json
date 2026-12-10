@@ -121,6 +121,7 @@
     "denver": { "enabled": false, "waitingOn": "A principal's decision on the terms of the City and County of Denver's open data. The item text on both layers is a disclaimer only; Denver's own terms page has not been read." },
     "austin": { "enabled": false, "waitingOn": "A principal's decision on the terms of the City of Austin's open data. The dataset licence is Public Domain U.S. Government; the City's Terms of Use page has not been read." },
     "maricopaOrigination": { "enabled": false, "waitingOn": "Direct assessor rights and commercial-purpose clearance, approved hand file, receipt and reviewed state codes. This gate permits offline import only; no network route exists." },
+    "maricopaSalesAffidavit": { "enabled": false, "waitingOn": "Separate direct custodian commercial-purpose R102 sales affidavit clearance, exact approved sample receipt and independently reviewed flag codes. Offline only; no network route." },
     "maricopaRecordedDebt": { "enabled": false, "waitingOn": "Direct recorder rights and commercial-purpose clearance, approved hand file and receipt and verified source schema. This gate permits offline import only; no network route exists." },
     "pinalOrigination": { "enabled": false, "waitingOn": "Separate Pinal direct CAMA commercial-purpose clearance and approved offline assessor receipt/crosswalk; no network adapter." },
     "pinalRecordedDebt": { "enabled": false, "waitingOn": "Separate Pinal Recorder commercial-purpose clearance and approved offline document receipt; no network adapter." }
