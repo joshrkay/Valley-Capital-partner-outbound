@@ -203,14 +203,14 @@ test('latest run wins and the previous run\'s date and verdicts are kept in a sh
   const dir = world();
   await run(dir, { candidate: 'fdic:101' }, fake());
   const later = new Date('2026-12-16T12:00:00Z');
-  await run(dir, { candidate: 'fdic:101' }, fake({}, () => agentOut({ facts: [] })), { now: later });
+  await run(dir, { candidate: 'fdic:101', force: true }, fake({}, () => agentOut({ facts: [] })), { now: later });
   const rec = readSweep({ dir, key: 'fdic:101' });
   assert.equal(rec.date, '2026-12-16');
-  assert.deepEqual(rec.history, [{ date: '2026-12-09', effort: 'low', verdicts: { inBox: 'yes', sellerBehavior: 'none_seen', decisionMaker: false, publishesFilings: true } }]);
-  for (let i = 0; i < 7; i++) await run(dir, { candidate: 'fdic:101' }, fake(), { now: new Date(later.getTime() + (i + 1) * 86400000) });
+  assert.deepEqual(rec.history, [{ date: '2026-12-09', lane: 'general', effort: 'low', verdicts: { inBox: 'yes', sellerBehavior: 'none_seen', decisionMaker: false, publishesFilings: true } }]);
+  for (let i = 0; i < 7; i++) await run(dir, { candidate: 'fdic:101', force: true }, fake(), { now: new Date(later.getTime() + (i + 1) * 86400000) });
   assert.equal(readSweep({ dir, key: 'fdic:101' }).history.length, 5);
   const bad = { fetchImpl: async () => ({ status: 401, text: async () => '{}' }) };
-  const r = await run(dir, { candidate: 'fdic:101' }, bad);
+  const r = await run(dir, { candidate: 'fdic:101', force: true }, bad);
   assert.deepEqual([r.ok, r.failed, r.failures], [false, 1, { auth: 1 }]);
   assert.equal(readSweep({ dir, key: 'fdic:101' }).date, '2026-12-23', 'the last good run is still stored');
   assert.equal(sweepRel('fdic:101'), 'sweeps/fdic-101.json');

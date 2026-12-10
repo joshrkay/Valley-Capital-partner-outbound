@@ -17,7 +17,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
-import { runSweepOn, sweepSummary } from '../sweep.mjs';
+import { runSweepOn, sweepSummary, resolveLane } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -221,6 +221,14 @@ export async function runJob({ client, job, rules, deps = {} }) {
     }
     case 'sweep.run': {   // the disclosure sweep: internal, for the principals; its result holds counts, verdict counts and cost, never names
       const env = deps.env ?? process.env;
+      // The lane (param `lane`, default general) and `force` are checked before anything is loaded or spent: a lane that is unknown, not turned
+      // on or not a lane id, or a `force` that is not a boolean, is the bad-parameters shape (an unusable lanes.json its own reason).
+      if (p.force !== undefined && p.force !== null && typeof p.force !== 'boolean') return { ok: false, summary: { reason: 'bad_parameters' } };
+      if (p.lane !== undefined && p.lane !== null && p.lane !== '') {
+        if (typeof p.lane !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(p.lane)) return { ok: false, summary: { reason: 'bad_parameters' } };
+      }
+      const picked = resolveLane({ params: { lane: p.lane ?? undefined } });
+      if (!picked.ok) return { ok: false, summary: { reason: picked.reason === 'lanes_invalid' ? 'lanes_invalid' : 'bad_parameters' } };
       if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
       // Not one big unit of work: the banks are chosen in a read-only one, each paid call is made outside any, and each bank is written in its
       // own unit of work over its one document (src/sweep.mjs runSweepOn), so a crash or a conflict never loses a result already paid for.

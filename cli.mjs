@@ -286,10 +286,12 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
                                                   score run. For principals only: never in a message. --json prints the record itself
 
   Disclosure sweep: what a bank has publicly disclosed and who decides there, from the Perplexity Agent API. Internal, for principals only.
-  outbound sweep run [--candidate fdic:CERT] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--dry-run]
+  outbound sweep run [--lane ID] [--force] [--candidate fdic:CERT] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--dry-run]
                                                   costs money (about 1 cent a bank at low effort); needs PERPLEXITY_API_KEY; --dry-run prints the request
                                                   for one bank and spends nothing; --escalate reruns at medium the banks whose result cites securities filings.
-                                                  Writes sweeps/fdic-<CERT>.json; models.json "sweep" holds the cost cap
+                                                  Writes sweeps/fdic-<CERT>.json; models.json "sweep" holds the cost cap.
+                                                  --lane picks a source lane from lanes.json (default general; a lane that is off is refused);
+                                                  a bank already asked that lane within its cadenceDays is skipped, --force asks it anyway
   outbound sweep show --candidate fdic:CERT       print a stored sweep
 
   Weekly triage (PRD E6-S5): what changed since the last triage, for the firm's principals only. It is never sent to anyone.
@@ -397,7 +399,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
-  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--bank fdic:CERT (people.build)]
+  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--lane ID] [--force] [--bank fdic:CERT (people.build)]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
   outbound platform pull --to DIR                 write everything back to a new or empty folder outside this repository
   outbound platform verify [fdic|edgar|filings|fdicsales|enforcement|occorders|mergerapps|sales] [--sample N]   the same checks on the platform's data (read-only); no spot-check list unless asked
@@ -481,7 +483,7 @@ async function main() {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
       const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}),
         ...(flags.candidate && flags.candidate !== true ? { candidate: String(flags.candidate) } : {}), ...(flags.tier && flags.tier !== true ? { tier: String(flags.tier) } : {}), ...(flags.limit && flags.limit !== true ? { limit: Number(flags.limit) } : {}),
-        ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}),
+        ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}), ...(flags.lane && flags.lane !== true ? { lane: String(flags.lane) } : {}), ...(flags.force ? { force: true } : {}),
         ...(sub === 'sources.sba504' ? sba504Params(flags) : {}), ...(sub === 'people.build' && flags.bank && flags.bank !== true ? { bank: String(flags.bank) } : {}) };
       if (sub === 'call.extract' && (!params.account || !params.date || !params.by)) throw new Error('call.extract needs --account, --date and --by. The notes must already be saved in the platform.');
       return out(`Queued job ${await client.enqueue(sub, params)} (${sub}).`);
@@ -1072,10 +1074,14 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     if (sub === 'show') { const k = need(flags, 'candidate'); const r = readSweep({ dir, key: k }); return out(r ? (flags.json ? r : renderSweep(r)) : `No sweep for ${k} yet. Run: outbound sweep run --candidate ${k}`); }
     if (sub === 'run') {
       const r = await runSweep({ dir, models: rules.models, buybox: rules.buybox, dryRun: !!flags['dry-run'], now: new Date(),
-        params: { candidate: opt(flags, 'candidate'), tier: opt(flags, 'tier'), limit: opt(flags, 'limit'), effort: opt(flags, 'effort'), escalate: !!flags.escalate } });
+        params: { candidate: opt(flags, 'candidate'), tier: opt(flags, 'tier'), limit: opt(flags, 'limit'), effort: opt(flags, 'effort'), escalate: !!flags.escalate, lane: opt(flags, 'lane'), force: !!flags.force } });
       if (r.dryRun) return out(r.request ? `--- REQUEST for one bank (nothing sent, nothing spent; ${r.selected} bank(s) would be swept) ---\n${JSON.stringify(r.request, null, 2)}` : 'No bank selected.');
       if (!r.ok) process.exitCode = 1;
-      return out(r.reason ? `${r.reason}: ${r.detail}` : sweepSummary(r));
+      if (r.reason) return out(`${r.reason}: ${r.detail}`);
+      out(sweepSummary(r));
+      if (r.skippedNotDue) out(`${r.skippedNotDue} bank(s) skipped: the lane "${r.lane}" was asked for them within its cadence. --force asks them anyway.`);
+      if (r.skippedNoSite) out(`${r.skippedNoSite} bank(s) skipped: the lane "${r.lane}" reads only the bank's own site and they have none on file.`);
+      return;
     }
   }
   if (cmd === 'triage') {   // internal, for the principals only: written to the data folder, never sent (PRD E6-S5, Q13)

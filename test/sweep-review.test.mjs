@@ -55,7 +55,7 @@ test('a deletion request scrubs the sweep of the bank, the next sweep drops the 
   put(dir, 'accounts/zephyr-bank.json', account({ id: 'zephyr-bank', name: 'Zephyr Test Bank 101', aliases: [], institutionKey: 'fdic:101', domains: [], person: { name: 'Pat Sample', title: 'Chief Credit Officer', email: 'pat@zephyr101.test' },
     contact: { emailStatus: 'unverified', roleConfirmed: false, provenance: [] } }));
   const answer = () => agentOut({ facts: [person(), fact({ topic: 'event', scope: 'category', statement: 'Pat Sample was named chief credit officer in June.', sourceUrl: SEC, quote: 'Pat Sample was named chief credit officer', amountUsd: null, propertyType: null }), fact()] });
-  await run(dir, { candidate: 'fdic:101' }, fake(answer));
+  await run(dir, { candidate: 'fdic:101', force: true }, fake(answer));
   const before = readSweep({ dir, key: 'fdic:101' });
   assert.deepEqual([before.facts.length, before.verdicts.decisionMaker, before.basis.decisionMaker.length], [3, true, 1]);
   const r = await forgetInFolder({ dir, id: 'zephyr-bank', by: 'Pat Example', reason: 'asked to be removed', confirm: 'Zephyr Test Bank 101', rules: { ...loadJsonRules(), models: M(), buybox } });
@@ -66,7 +66,7 @@ test('a deletion request scrubs the sweep of the bank, the next sweep drops the 
   assert.doesNotMatch(JSON.stringify(after), /Pat Sample|pat@zephyr/);
   // The same answer again: the person and the event are dropped as suppressed, the other fact stays.
   const f2 = fake(answer);
-  await run(dir, { candidate: 'fdic:101' }, f2);
+  await run(dir, { candidate: 'fdic:101', force: true }, f2);
   const again = readSweep({ dir, key: 'fdic:101' });
   assert.deepEqual([again.checks.dropped.suppressedPerson, again.facts.length, again.verdicts.decisionMaker], [2, 1, false]);
   assert.doesNotMatch(JSON.stringify(again), /Pat Sample/);
@@ -146,8 +146,9 @@ test('on the platform: banks are chosen read-only, every paid call is outside a 
   const f = fake(() => { assert.equal(inside, 0, 'a paid call inside a unit of work'); return agentOut({ facts: [fact()] }); });
   const r = await runSweepOn({ client, models: M(), buybox, env: KEY, fetchImpl: f.fetchImpl, now: NOW, sleep: async () => {} });
   assert.deepEqual([r.swept, r.writeFailed, f.calls.length, r.ok], [3, 0, 3, true]);
-  assert.deepEqual(units.map((u) => u.load), [LOADS.sweepSelect, ['sweeps/fdic-101.json', 'suppression.json'], ['sweeps/fdic-102.json', 'suppression.json'], ['sweeps/fdic-103.json', 'suppression.json']]);
-  assert.deepEqual(units.slice(1).map((u) => u.o), [{ retries: 1 }, { retries: 1 }, { retries: 1 }]);
+  // the select, then one read-only unit per bank for the already-asked check (that bank's document alone), then one write unit per bank
+  assert.deepEqual(units.map((u) => u.load), [LOADS.sweepSelect, ['sweeps/fdic-101.json'], ['sweeps/fdic-102.json'], ['sweeps/fdic-103.json'], ['sweeps/fdic-101.json', 'suppression.json'], ['sweeps/fdic-102.json', 'suppression.json'], ['sweeps/fdic-103.json', 'suppression.json']]);
+  assert.deepEqual(units.slice(1).map((u) => u.o), Array(6).fill({ retries: 1 }));
   for (const k of ['101', '102', '103']) assert.equal(fakePg.docs.get(`sweeps/fdic-${k}.json`).body.key, `fdic:${k}`);
   assert.deepEqual(fakePg.docs.get('sweeps/fdic-103.json').body.history, [], 'a corrupt prior document is replaced');
 });
@@ -250,7 +251,7 @@ test('only identity "identified" yields facts; "unsure", an unknown value and a 
   for (const identity of ['unsure', 'maybe', null, '']) {
     const dir = world();
     const f = fake(() => agentOut({ facts: [fact()], identity }));
-    const r = await run(dir, { candidate: 'fdic:101' }, f);
+    const r = await run(dir, { candidate: 'fdic:101', force: true }, f);
     const rec = readSweep({ dir, key: 'fdic:101' });
     assert.deepEqual([r.ambiguous, rec.status, rec.facts.length, rec.verdicts.inBox], [1, 'ambiguous', 0, 'unclear'], String(identity));
   }

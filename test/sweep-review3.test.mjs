@@ -24,7 +24,7 @@ function setup(bankName, accountName, key) {
   put(dir, 'accounts/zb.json', account({ id: 'zb', name: accountName, aliases: [], institutionKey: key, domains: [], person: { name: 'Pat Sample', title: 'CCO', email: 'pat@zephyr101.test' }, contact: { emailStatus: 'unverified', roleConfirmed: false, provenance: [] } }));
   return dir;
 }
-const sweep = (dir, facts) => runSweep({ dir, models: M(), buybox, params: { candidate: 'fdic:101' }, env: { PERPLEXITY_API_KEY: 'k' }, fetchImpl: async () => out(facts), now: NOW, sleep: async () => {} });
+const sweep = (dir, facts) => runSweep({ dir, models: M(), buybox, params: { candidate: 'fdic:101', force: true }, env: { PERPLEXITY_API_KEY: 'k' }, fetchImpl: async () => out(facts), now: NOW, sleep: async () => {} });
 const forget = (dir, accountName) => forgetInFolder({ dir, id: 'zb', by: 'Pat Example', reason: 'asked', confirm: accountName, rules: rules() });
 const people = (dir) => readSweep({ dir, key: 'fdic:101' }).facts.map((f) => f.personName);
 
