@@ -39,6 +39,10 @@ test('freeze once before comparison, count unknowns instead of changing the coho
  const groups=r.sources.public.groups;
  assert.deepEqual(groups.find(g=>g.stratum==='R'&&g.kind==='property'&&g.sector==='hospitality').metrics.parcelRecord,{applicable:1,valid:1,unknown:0,stale:0,conflicted:0,unavailable:0,notApplicable:0,coverage:1,vintage:{earliest:'2026-11-01',latest:'2026-11-01'},notApplicableReasons:{hospitalityDoesNotHaveLeaseRates:0,independentlyDocumented:0}});
  assert.equal(groups.find(g=>g.stratum==='R'&&g.kind==='property'&&g.sector==='hospitality').metrics.executedLeaseRate.notApplicable,1);
+ const withheld=groups.find(g=>g.stratum==='R'&&g.kind==='property'&&g.sector==='hospitality').metrics.qualifiedOpportunity;
+ assert.equal(withheld.coverage,null,'unlinked property qualification is not a measured zero');
+ assert.equal(withheld.unknown,1);
+ assert.equal(withheld.withheld,'property-to-loan-link-unverified');
  assert.equal(groups.find(g=>g.stratum==='R'&&g.kind==='property'&&g.sector==='retail').metrics.parcelRecord.stale,1);
  assert.doesNotMatch(JSON.stringify(r),/opaque-|Invented private independent|Independent Reviewer/);
 }));
@@ -92,6 +96,10 @@ test('public positive qualification must be an actual existing, dated accepted p
   const criteria={location:{decision:'fit',...e('DOC-1')},property:{decision:'fit',...e('DOC-2')},liquidity:{decision:'fit',...e('DOC-3','market_report')},economics:{decision:'fit',...e('DOC-4','bank_tape')}};
   const decision=qualification.reviewOpportunity({dir,id:reviewId,by:'Example Principal',rubric:approvedRubric,now:new Date(day+'T12:00:00Z'),input:{criteria,loanReviewed:true,lien:{position:'first',...e('LIEN-1','title_report')},route:{accountId:'example-servicer',role:'special-servicer',...e('ROUTE-1','servicing_document')},validThrough:'2026-12-20'}});
   assert.equal(decision.status,'qualified');
+  // A genuine accepted review of this loan is not evidence that it secures an unrelated sampled parcel.
+  const unrelated={...q,id:'opaque-rp1'};
+  assert.throws(()=>record(dir,{...input,outcomes:[unrelated]}),/property.*loan.*link/i);
+  assert.throws(()=>record(dir,{...input,source:'trial',kind:'vendor',outcomes:[unrelated]}),/property.*loan.*link/i);
   assert.equal(record(dir,input).observations,1);
   assert.equal(coveragePilotReport({dir}).sources.public.groups.find(g=>g.stratum==='R'&&g.kind==='loan').metrics.qualifiedOpportunity.valid,1);
 }));

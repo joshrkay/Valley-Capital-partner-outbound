@@ -28,6 +28,12 @@ export async function qualificationSummaries(ctx,ids) {
     return result;
   } catch {return {};}
 }
+// Qualification gates, not underlying raw source field completeness. The list
+// uses the freshly re-evaluated qualification status, not a historical flag.
+export function qualificationRowPresentation(row,status){
+  if(status==='qualified')return {statusLabel:'Qualified opportunity',qualificationNote:'Review existing route; no send approved',rubricNote:'Principal review completed',unresolved:[],unresolvedText:'Qualification gates resolved as of current review; source-field uncertainties may remain.'};
+  return {statusLabel:'Research lead',qualificationNote:'Not yet qualified',rubricNote:row.collateralFit.rubric.approved?'Principal review required':'Rubric approval pending',unresolved:row.unknowns,unresolvedText:null};
+}
 function formInput(fd) {
   const value=(k)=>String(fd.get(k)??'');
   const proof=(prefix)=>({sourceKind:value(prefix+'.sourceKind'),documentRef:value(prefix+'.documentRef'),asOf:value(prefix+'.asOf')});

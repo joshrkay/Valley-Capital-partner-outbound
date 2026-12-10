@@ -25,9 +25,9 @@ const prepare=(dir,fips)=>{
   return{assessor,assessorReceipt,debt,debtReceipt};
 };
 test('Pinal offline pilot reuses parcel and recorded-debt seams with independent county gates and identities',()=>{
-  const dir=mkdtempSync(join(tmpdir(),'pinal-rollout-test-'));
+  const root=mkdtempSync(join(tmpdir(),'pinal-rollout-test-')),dir=join(root,'outbound-data');mkdirSync(dir);
   try {
-    const m=prepare(dir,'04013'),p=prepare(dir,'04021');
+    const m=prepare(root,'04013'),p=prepare(root,'04021');
     put(dir,'sources/fdic/institutions.json',{'9001':{NAME:'Invented First Bank',CERT:9001,STALP:'AZ'}});
     assert.throws(()=>importPinal({dir,file:p.assessor,manifest:p.assessorReceipt,config:loadRules().config}),/principal.*decision/i);
     assert.equal(existsSync(join(dir,PINAL_SNAPSHOT_REL)),false);
@@ -49,7 +49,7 @@ test('Pinal offline pilot reuses parcel and recorded-debt seams with independent
     for(const rel of [PINAL_SNAPSHOT_REL,PINAL_RECORDED_DEBT_REL]){
       assert.deepEqual(Object.entries(LOADS).filter(([,paths])=>paths.some(x=>covers(x,rel))).map(([k])=>k),['opportunities']);
     }
-  } finally {rmSync(dir,{recursive:true,force:true});}
+  } finally {rmSync(root,{recursive:true,force:true});}
 });
 test('rollout assessment keeps actual production rollout blocked on unmeasured sources and separate rights/live gates',()=>{
   const dir=mkdtempSync(join(tmpdir(),'rollout-gate-test-'));
@@ -77,7 +77,7 @@ test('complete counts-only measurement can surface county coverage and yield, no
   const report=summarizeCountyRollout({pilot,rules:loadRules(),snapshots:{}});
   const p=report.counties.find(c=>c.fips==='04021');
   assert.equal(p.eligibleFrameN,150);assert.equal(p.representativeSampleN,15);
-  assert.equal(p.debtCoverage,0.6);assert.equal(p.verifiedRouteCoverage,0.4);assert.equal(p.qualifiedPropertyYield,0.2);
+  assert.equal(p.debtCoverage,0.6);assert.equal(p.verifiedRouteCoverage,0.4);assert.equal(p.qualifiedPropertyYield,null,'no verified property-to-loan linkage contract');
   assert.deepEqual(p.qualifiedLoanUnits,{R:null,E:1});
   assert.equal(report.rankingStatus,'cost-unallocated');assert.equal(p.costPerIncrementalLeadUsd,null);
   assert.equal(report.activationAuthorized,false);

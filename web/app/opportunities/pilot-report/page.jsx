@@ -34,7 +34,7 @@ export default async function PilotReport(){
       <h3>{g.stratum} · {g.kind} · {g.sector} · {g.county} ({g.count} units)</h3>
       <p className="small muted">Independently checked route assertions: {g.routeAccuracy.correct}/{g.routeAccuracy.checked} ({percent(g.routeAccuracy.rate)}).</p>
       <div className="scroll"><table className="plain"><thead><tr><th>Field</th><th>Applicable</th><th>Valid</th><th>Unknown</th><th>Stale</th><th>Conflict</th><th>Unavailable</th><th>N/A</th><th>Coverage</th><th>Vintage</th></tr></thead><tbody>
-       {Object.entries(g.metrics).map(([name,m])=><tr key={name}><td>{name}</td><td>{m.applicable}</td><td>{m.valid}</td><td>{m.unknown}</td><td>{m.stale}</td><td>{m.conflicted}</td><td>{m.unavailable}</td><td>{m.notApplicable}</td><td>{percent(m.coverage)}</td><td>{m.vintage.earliest??'Unknown'} – {m.vintage.latest??'Unknown'}</td></tr>)}
+       {Object.entries(g.metrics).map(([name,m])=><tr key={name}><td>{name}</td><td>{m.applicable}</td><td>{m.valid}</td><td>{m.unknown}</td><td>{m.stale}</td><td>{m.conflicted}</td><td>{m.unavailable}</td><td>{m.notApplicable}</td><td>{m.withheld==='property-to-loan-link-unverified'?'Withheld — property-to-loan link unverified':percent(m.coverage)}</td><td>{m.vintage.earliest??'Unknown'} – {m.vintage.latest??'Unknown'}</td></tr>)}
       </tbody></table></div>
      </section>)}
     </section>)}

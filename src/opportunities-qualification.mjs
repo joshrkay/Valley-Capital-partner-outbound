@@ -13,6 +13,16 @@ import { loadContext, checkTouch, touchFromAccount, norm } from './guard.mjs';
 import { suppressedBy } from './candidates.mjs';
 
 export const REVIEW_ID = /^deal-[0-9a-f]{10}$/;
+// Monthly CMBS filings: conservative hard cap matches the existing 35-day
+// EDGAR health window (triage.json). A principal review expires sooner if
+// the underlying filing becomes stale, even if it was just downloaded again.
+export const MAX_FILING_AGE_DAYS=35;
+export const MAX_REVIEW_DAYS=30;
+const addDays=(day,n)=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
+export function qualificationValidityThrough(reviewDay,reportingDay){
+  if(!validYmd(reviewDay)||!validYmd(reportingDay)||reportingDay>reviewDay)return null;
+  return [addDays(reviewDay,MAX_REVIEW_DAYS),addDays(reportingDay,MAX_FILING_AGE_DAYS)].sort()[0];
+}
 const ACCOUNT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 export const EVIDENCE_KINDS = Object.freeze({
@@ -101,16 +111,17 @@ function reviewToken(dir,row,loan,rules,rubric,accounts,history) {
   const deal=matchingDeal(dir,row);
   return digest([currentBasis(row,loan,rules,rubric,null,deal),...accounts.map(a=>currentBasis(row,loan,rules,rubric,a,deal)),history]);
 }
-function evaluate({dir,row,loan,input,rules,rubric,now,accounts,storedBasis=null}) {
+function evaluate({dir,row,loan,input,rules,rubric,now,accounts,storedBasis=null,reviewedOn=today(now)}) {
   const day=today(now), reasons=[], add=(r)=>reasons.push(r), approved=rubricApproval(rubric);
   const source=row.source, reported=row.reportedLoan, date=reported.reportedAsOf;
   if(!approved.approved||approved.approvedOn>day)add('rubric-unapproved');
   if(!source.url||!source.retrievedAt||!date||date>day||source.retrievedAt.slice(0,10)>day||source.retrievedAt.slice(0,10)<date)add('filing-evidence-incomplete');
+  else if(addDays(date,MAX_FILING_AGE_DAYS)<day)add('filing-evidence-stale');
   if(row.properties.length!==row.collateralCount||row.properties.some(p=>!rules.buybox.sectors.include.includes(p.sector)))add('collateral-scope-unresolved');
   for(const [k,e] of Object.entries(input.criteria))if(e.decision!=='fit'||!complete(e,day))add(`collateral-${k}-unresolved`);
   const loanFit={ balanceUsd:reported.outstandingBalanceUsd,status:payStatus[reported.paymentStatus?.code]??null,reportedAsOf:date };
   if(!input.loanReviewed)add('loan-review-missing');
-  if(!Number.isFinite(loanFit.balanceUsd)||loanFit.balanceUsd<rules.buybox.loanSize.minUsd||loanFit.balanceUsd>rules.buybox.loanSize.maxUsd)add('loan-size-unresolved-or-outside-buybox');
+  if(!Number.isFinite(rules.buybox.loanSize.minUsd)||!Number.isFinite(rules.buybox.loanSize.maxUsd)||rules.buybox.loanSize.minUsd<=0||rules.buybox.loanSize.maxUsd<rules.buybox.loanSize.minUsd||!Number.isFinite(loanFit.balanceUsd)||loanFit.balanceUsd<rules.buybox.loanSize.minUsd||loanFit.balanceUsd>rules.buybox.loanSize.maxUsd)add('loan-size-unresolved-or-outside-buybox');
   if(!loanFit.status||!rules.buybox.statuses.includes(loanFit.status))add('loan-status-unresolved-or-outside-buybox');
   if(row.properties.some(p=>p.reportedStatus?.code==='2'))add('reo-requires-property-review');
   if(rules.buybox.lien!=='first'||input.lien.position!=='first'||!complete(input.lien,day,date))add('current-first-lien-not-documented');
@@ -120,7 +131,9 @@ function evaluate({dir,row,loan,input,rules,rubric,now,accounts,storedBasis=null
   if(conflictingDeal(deal,input,loanFit,day))add('linked-deal-conflicting-loan-evidence');
   const basis=currentBasis(row,loan,rules,rubric,account,deal);
   if(storedBasis!==null&&storedBasis!==basis)add('review-basis-changed');
-  if(!input.validThrough||input.validThrough<day)add('review-expired-or-undated');
+  if(!input.validThrough||input.validThrough<day||reviewedOn>day)add('review-expired-or-undated');
+  const latestAllowed=qualificationValidityThrough(reviewedOn,date);
+  if(input.validThrough&&(!latestAllowed||input.validThrough>latestAllowed))add('review-validity-too-long');
   if(account) {
     const ctx=loadContext({dir,config:rules.config});
     const sent=ctx.touches.filter(t=>t.accountId===account.id&&t.type==='touch').length;
@@ -140,12 +153,13 @@ export function readQualification({dir,id,rules=loadRules(),rubric=loadCollatera
   const record=latest&&typeof latest.by==='string'&&latest.by.trim()&&/^[a-f0-9]{64}$/.test(latest.basis??'')&&typeof latest.at==='string'&&validYmd(latest.at.slice(0,10))?latest:null;
   const accounts=eligibleAccounts(dir,loan);
   const input=inputOf(record?.input);
-  const decision=evaluate({dir,row,loan,input,rules,rubric,accounts,now,storedBasis:record?.basis??null});
+  const decision=evaluate({dir,row,loan,input,rules,rubric,accounts,now,storedBasis:record?.basis??null,reviewedOn:record?.at.slice(0,10)??today(now)});
   if(record?.status!=='qualified'&&decision.status==='qualified') {
     decision.status=RESEARCH_LEAD; decision.accountId=null; decision.reasons.push('explicit-new-review-required');
   }
   return {id,loanId:row.id,source:row.source,rubric:rubricApproval(rubric),input,
     reviewToken:reviewToken(dir,row,loan,rules,rubric,accounts,history),
+    validityLimits:{maxReviewDays:MAX_REVIEW_DAYS,maxFilingAgeDays:MAX_FILING_AGE_DAYS,latestAllowed:qualificationValidityThrough(today(now),row.reportedLoan.reportedAsOf)},
     accounts:accounts.map(a=>({id:a.id,name:a.name})),decision,
     latestReview:record?{reviewedBy:record.by,reviewedAt:record.at,revision:history.reviews.length}:null,
     fields:QUALIFICATION_FIELDS,kinds:EVIDENCE_KINDS};
@@ -159,7 +173,7 @@ export function reviewOpportunity({dir,id,input,by,expectedToken=null,rules=load
   if(expectedToken!==null&&expectedToken!==reviewToken(dir,row,loan,rules,rubric,accounts,previous))throw new Error('Opportunity evidence changed; reload and review the updated sources.');
   const clean=inputOf(input);
   const result=evaluate({dir,row,loan,input:clean,rules,rubric,accounts,now});
-  const review={by:reviewer,at:new Date(now).toISOString(),input:clean,basis:result.basis,status:result.status,reasons:result.reasons};
+  const review={by:reviewer,at:new Date(now).toISOString(),input:clean,basis:result.basis,loanReportedAsOf:result.loanFit.reportedAsOf,status:result.status,reasons:result.reasons};
   writeJson(path,{id,loanId:row.id,reviews:[...(previous?.reviews??[]),review]});
   audit(dir,{type:'opportunity_review',reviewId:id,status:result.status,unresolvedCount:result.reasons.length});
   return result;

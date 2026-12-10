@@ -12,7 +12,7 @@ The normalized input is **not the asserted layout of the actual assessor's expor
 
 Principal records an affirmative dated decision under `config.json place.maricopaOrigination` (same gate convention as Denver). It must cover direct custodian data, authorized commercial purpose, scope of internal storage and joins, reviewed code crosswalk, approved receipt and exact schema. Leave disabled until rights are confirmed. This gate authorizes **only this offline import**; no network source exists.
 
-The operator passes two separate private JSON files: approved normalized rows and a receipt reviewed independently against the actual source counts and file. Never put either file or an actual APN in Git. For illustration only, invented sample:
+The operator passes two separate private JSON files: approved normalized rows and a receipt reviewed independently against the actual source counts and file. Keep both inputs outside the repository **and** outside OUTBOUND_DATA_DIR, including through symlinks, so only the normalized output enters the private platform snapshot. Never put either file or an actual APN in Git. For illustration only, invented sample:
 
 ```json
 {
@@ -28,7 +28,7 @@ The operator passes two separate private JSON files: approved normalized rows an
 Receipt metadata: schema 1, FIPS 04013, `scope: "pilot-sample"`, `asOf` date YYYY-MM-DD, `expectedRows` integer from independent count, `expectedSha256` SHA-256 of approved normalized file bytes, `classMapReviewedOn` date, and `classMap` object of reviewed class code → hospitality/multifamily/retail/out-of-scope. No invented sample code is accepted by default because the gate is off. Review the count against the real permitted dataset/export before recording receipt, not by counting the imported payload after the fact. Receipt hash validates stable bytes, not completeness of the source; note limitations in the principal review.
 
 ```sh
-OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities import-maricopa --file /path/to/private-data/pilot.json --manifest /path/to/private-data/approved-receipt.json
+OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities import-maricopa --file /path/to/private-input/pilot.json --manifest /path/to/private-input/approved-receipt.json
 OUTBOUND_DATA_DIR=/path/to/private-data npm run outbound -- opportunities list
 ```
 

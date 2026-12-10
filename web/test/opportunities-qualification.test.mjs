@@ -49,3 +49,16 @@ test('reviewed queue summaries re-evaluate the stored decision and do not send p
  assert.deepEqual(summary,{[id]:'research-lead'});
  assert.doesNotMatch(JSON.stringify(summary),/PRIVATE-DOC|Invented Collateral/);
 });
+
+test('queue presentation does not show qualification gates as unresolved after a current approved review',()=>{
+ const row={unknowns:['collateral fit','loan fit','lien position','loan status','institutional route'],collateralFit:{rubric:{approved:true}}};
+ const done=q.qualificationRowPresentation(row,'qualified');
+ assert.equal(done.statusLabel,'Qualified opportunity');
+ assert.equal(done.rubricNote,'Principal review completed');
+ assert.deepEqual(done.unresolved,[]);
+ assert.match(done.unresolvedText,/qualification gates resolved/i);
+ assert.doesNotMatch(done.unresolvedText,/all fields/i);
+ const pending=q.qualificationRowPresentation(row,'research-lead');
+ assert.deepEqual(pending.unresolved,row.unknowns);
+ assert.equal(pending.rubricNote,'Principal review required');
+});

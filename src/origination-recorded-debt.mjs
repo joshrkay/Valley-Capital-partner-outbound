@@ -181,6 +181,7 @@ function importCountyDebt({dir,file,manifest,config},county){
   const gate=placeDecision(config,county.gate,`A principal has not recorded a decision on ${county.name} recorder file access; no file was read.`);
   if(!gate.allowed) throw new Error(gate.reason);
   if(insideRepo(dir)||insideRepo(join(dir,county.rel))) throw new Error('Recorder snapshot must be stored outside the repository.');
+  if([file,manifest].some(p=>typeof p!=='string'||insideRepo(p)||insideRepo(p,dir))) throw new Error('Recorder raw input and receipt must be outside both the repository and OUTBOUND_DATA_DIR.');
   const assessor=county.readAssessor(dir);
   if(!assessor.sourcePresent||assessor.countyFips!==county.fips) throw new Error(`An approved ${county.name} assessor pilot file is required before linking recorder records.`);
   const m=privateFile(manifest,128*1024).value;
