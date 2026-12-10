@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import * as qualification from '../src/opportunities-qualification.mjs';
 import * as deals from '../src/deals.mjs';
 import * as store from '../src/store.mjs';
-import { freezeCoveragePilot,recordCoverageWeek,coveragePilotReport,rankSample } from '../src/opportunities-pilot.mjs';
+import { freezeCoveragePilot,recordCoverageWeek,coveragePilotReport,rankSample,rolloutPilotEvidence } from '../src/opportunities-pilot.mjs';
 
 const member=(id,kind,stratum,sector='hospitality')=>({id,kind,stratum,sector,county:'04013',assetReference:'Invented-'+id,eligibilityEvidence:'Invented private independent frame record'});
 const cohort={
@@ -144,4 +144,26 @@ test('private CLI freezes a new cohort and reports only counts, not the source/m
   assert.equal(report.sources.public.weeksRecorded,1);
   assert.doesNotMatch(JSON.stringify(report),/opaque-|Invented private independent|Example Principal/);
  }finally{rmSync(inputDir,{recursive:true,force:true});}
+}));
+
+test('rollout comparison requires all four verified comparable weeks and separates distinct loan yield',()=>withPilot(dir=>{
+ const manifest={...cohort,recorder:'authorized'};
+ freezeCoveragePilot({dir,manifest,by:'Example Principal',now:'2026-11-01'});
+ const fields={property:['parcelRecord','debtRecord','currentRoute','qualifiedOpportunity'],loan:['currentHolder','verifiedServicer','qualifiedOpportunity']};
+ function outcomes(trial){
+  return cohort.members.flatMap(m=>fields[m.kind].map(field=>{
+   const evidence={asOf:'2026-11-01',verifiedBy:'Independent Reviewer',evidence:'Invented verification'};
+   if(trial&&m.kind==='loan'&&field==='qualifiedOpportunity')return obs(m.id,field,'valid',{...evidence,principalAccepted:true,principalAcceptedBy:'Example Principal',verifiedRoute:true,eligible:true,qualificationRef:'Invented qualified loan review',qualifiedLoanRef:m.assetReference,qualificationRubricVersion:'1'});
+   return obs(m.id,field,'unknown',evidence);
+  }));
+ }
+ for(let n=1;n<=4;n++){
+  record(dir,week(n,'public',outcomes(false)));record(dir,week(n,'trial',outcomes(true)));
+  if(n<4)assert.equal(rolloutPilotEvidence({dir,source:'trial',now:'2026-12-10'}).complete,false);
+ }
+ const e=rolloutPilotEvidence({dir,source:'trial',now:'2026-12-10'});
+ assert.equal(e.complete,true);assert.equal(e.byCounty['04013'].comparable,true);
+ assert.deepEqual(e.byCounty['04013'].incremental,{R:1,E:1,total:2});
+ assert.equal(e.totals.trial.costUsd,80);assert.equal(e.marginalCeilingUsd,100);
+ assert.equal(rolloutPilotEvidence({dir,source:'trial',now:'2027-04-01'}).complete,false);
 }));
