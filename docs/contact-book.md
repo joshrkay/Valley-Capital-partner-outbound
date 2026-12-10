@@ -249,6 +249,10 @@ those phases need, so the document does not change again for them.
 - A rule file that is not valid JSON stops every command at `loadRules()`; the message names the file.
 - Two writes at the same moment can lose one (`saveBook` is a plain write); two single-kind items observed on the same day are ordered by when
   they were recorded.
+- A deletion request looks for an initial with the surname ("j-sample", "sample_j", "jsample") only inside a page address (an http or https
+  address in a text or a field), on each path segment, never in free text. When an initial and a surname spell a word ("lender"), a page address
+  whose segment is exactly that word is removed too. A request typed with one spelling also finds the other spellings of the same person already on
+  file (account, contacts, network, people records); a middle name, "J. Sample" in free text and full-width text are not looked for.
 - English only.
 
 ## Decisions for a principal and counsel
