@@ -4,14 +4,21 @@
 //   - every entry of LOADS, and every narrowing function, is walked: deals/ is read by exactly `deals`, `dealShow`, the start-from-a-row lists
 //     (dealStartLoads) and `forget`, and by no other;
 //   - the test can fail: a deliberately widened copy of each model-facing list is caught by the same check;
-//   - no source file outside the deal modules (and the two lists, uow.mjs and forget.mjs) names deals/ or imports the calculator, and no worker
-//     job kind runs on it;
+//   - every exported *Loads function in the source (found by reading the source, called with a range of arguments, none skipped) is checked, not a
+//     named list, so a new narrowing function that names deals/ is caught;
+//   - no source file outside the deal modules (and the two lists, uow.mjs and forget.mjs) names the deals folder in quotes (deals, deals/), a deal
+//     module (deals-*.mjs, deals.mjs, underwrite.mjs, comps.mjs, dealfields.mjs) or a deal load function, and no worker job kind runs on it;
+//   - the scan and the walk are themselves checked: each of the forms they exist to catch is fed to them and must be caught.
+//   What it does NOT prove: that no code builds the path at run time (a folder name assembled from pieces). The unit of work is what stops that: an
+//   action reads only what its load list names, so such a read throws "was not loaded" (the end-to-end test below runs the model-facing actions
+//   under exactly their lists).
 //   - end to end: the briefer, the drafter and call prep, in a unit of work with exactly their load lists, cannot read a deal, and what they
 //     send holds nothing from it.
 // The names, streets and numbers are invented and distinctive, so a leak is easy to spot.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { models, put } from './kit.mjs';
 import { rules, ID, setup } from './calls-kit.mjs';
@@ -28,12 +35,46 @@ import { peopleLoads } from '../src/people.mjs';
 import { contactbookLoads } from '../src/contactbook.mjs';
 import { createDeal, saveRun } from '../src/deals.mjs';
 
+const walk = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); if (f === 'node_modules' || f === '.next') return []; return statSync(p).isDirectory() ? walk(p) : [p]; });
+const ROOT = new URL('..', import.meta.url).pathname;
 const NOW = new Date('2026-11-14T15:00:00Z');
 const PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
 const LEAKS = ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'deal-0a1b2c3d4e', 'deals/', '9000000', '8,000,000', 'Zephyr'];
 const OWN = ['deals', 'dealShow', 'forget'];
 const KEY = 'fdic:99999';
 const ROWS = ['cmbs:1234567:7', 'sba504:0123456789abcdef0123', 'example-county:2026-777001'];
+
+// ---- The two checks, as functions, so they can be checked themselves ----------------------------------------------------------------------------------
+// Text that names the deals folder in quotes ('deals', "deals/", `deals/${id}`), a deal module, or a deal load function.
+export const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
+const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
+// Argument lists to try on every *Loads function: ids, dates, hashes, kinds, banks. A function that none of them satisfies fails the test, so it is looked at.
+const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
+  ['callPrep', 'acme-bank'], ['callNotes', 'acme-bank'], ['callExtract', 'acme-bank'], ['callConfirm', 'acme-bank'], ['person', 'acme-bank'], ['write', 'acme-bank'], ['show', 'acme-bank'], ['acme-bank', 'fdic:99999'],
+  ['build', 'fdic:99999', ['acme-bank']], ['build', 'fdic:99999'], ['show', 'fdic:99999'], [['19740'], 'my-search'], [[], 'my-search'], ['fdic:99999']];
+// Every *Loads function in `table` ({ name: fn }), with the union of the lists it returned for the arguments that worked, or null when none worked.
+export function runLoads(table) {
+  const out = {};
+  for (const [name, fn] of Object.entries(table)) {
+    let got = null;
+    for (const args of TRIES) { try { const r = fn(...args); if (Array.isArray(r)) got = [...(got ?? []), ...r]; } catch { /* wrong arguments for this function */ } }
+    out[name] = got;
+  }
+  return out;
+}
+// The functions of `table` whose lists cover a deals path, other than the allowed ones.
+export const readersOfDeals = (table, allowed) => Object.entries(runLoads(table)).filter(([name, list]) => !allowed.includes(name) && (list ?? []).some((x) => DEALS_PATHS.some((p) => covers(x, p)))).map(([name]) => name);
+// Every exported *Loads function in the source: the names are read from the files, the functions imported.
+export async function allLoadsFunctions() {
+  const table = {};
+  for (const f of walk(join(ROOT, 'src')).filter((x) => x.endsWith('.mjs'))) {
+    const names = [...readFileSync(f, 'utf8').matchAll(/export (?:async )?(?:function|const) ([A-Za-z]+Loads)\b/g)].map((m) => m[1]);
+    if (!names.length) continue;
+    const mod = await import(pathToFileURL(f).href);
+    for (const n of names) { assert.equal(typeof mod[n], 'function', `${relative(ROOT, f)}: ${n}`); table[`${relative(ROOT, f)}:${n}`] = mod[n]; }
+  }
+  return table;
+}
 
 const MODEL_FACING = () => ({
   research: LOADS.research, draft: LOADS.draft, approve: LOADS.approve, pilot: LOADS.pilot, callDesk: LOADS.callDesk, callDeskNarrowed: callDeskLoads(ID),
@@ -45,7 +86,7 @@ const MODEL_FACING = () => ({
   ...Object.fromEntries(['callPrep', 'callNotes', 'callExtract', 'callConfirm'].flatMap((k) => [[k, LOADS[k]], [`${k}Narrowed`, callLoads(k, ID)]])),
 });
 
-test('LOADS: deals/ is read by exactly `deals`, `dealShow`, the start-from-a-row lists and `forget`, and by no model-facing list, narrowed or not', () => {
+test('LOADS: deals/ is read by exactly `deals`, `dealShow`, the start-from-a-row lists and `forget`, and by no model-facing list, narrowed or not', async () => {
   for (const [kind, list] of Object.entries(MODEL_FACING())) for (const p of PATHS) assert.ok(!list.some((x) => covers(x, p)), `${kind} covers ${p}`);
   const seen = [];
   for (const [kind, list] of Object.entries(LOADS)) {
@@ -61,6 +102,13 @@ test('LOADS: deals/ is read by exactly `deals`, `dealShow`, the start-from-a-row
   assert.deepEqual(dealLoads('deal-0a1b2c3d4e'), ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/']);
   assert.deepEqual(dealShowLoads('deal-0a1b2c3d4e'), [...dealLoads('deal-0a1b2c3d4e'), 'sources/edgar/loans.json']);
   for (const row of ROWS) assert.ok(dealStartLoads(row).every((p) => p === 'deals/' || !p.startsWith('deals')), row);
+  // Every exported *Loads function in the source, not a named list: only the three deal functions may cover deals/.
+  const table = await allLoadsFunctions();
+  const ran = runLoads(table);
+  for (const [name, list] of Object.entries(ran)) assert.ok(list && list.length, `${name}: none of the argument lists in TRIES worked; add one so the function is checked`);
+  assert.ok(Object.keys(table).length >= 14, `found ${Object.keys(table).length} functions`);
+  assert.deepEqual(readersOfDeals(table, ['src/uow.mjs:dealLoads', 'src/uow.mjs:dealShowLoads', 'src/uow.mjs:dealStartLoads']), []);
+  for (const name of ['src/uow.mjs:dealLoads', 'src/uow.mjs:dealShowLoads', 'src/uow.mjs:dealStartLoads', 'src/uow.mjs:callDeskLoads', 'src/people.mjs:peopleLoads', 'src/sba504.mjs:searchLoads']) assert.ok(name in table, `${name} was found`);
   // The lists deals reads from, besides its own folder, are single documents (a county's, the stored CMBS loans, the SBA 504 loans): never a folder of them.
   for (const row of ROWS) for (const p of dealStartLoads(row).slice(1)) assert.ok(p.endsWith('.json'), `${row}: ${p}`);
   // The model-facing lists read none of the stores deals read from by this route either: the briefer, the drafter and call prep cannot see the stored CMBS loans.
@@ -79,11 +127,8 @@ test('the test can fail: with "deals" added to any model-facing list, the engine
   }
 });
 
-const walk = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); if (f === 'node_modules' || f === '.next') return []; return statSync(p).isDirectory() ? walk(p) : [p]; });
-const ROOT = new URL('..', import.meta.url).pathname;
 
 test('no source file outside the deal modules names deals/ or imports the calculator, no web file outside the deals pages and their helpers does, and no worker job runs on deals', () => {
-  const NAMED = /['"`]deals\/|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal|\/(?:deals|underwrite|comps|dealfields)\.mjs/;
   const SRC_OK = new Set(['src/deals.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealfields.mjs', 'src/uow.mjs', 'src/forget.mjs']);
   const files = [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'scripts'))].filter((f) => /\.m?js$/.test(f));
   let checked = 0;
@@ -143,4 +188,27 @@ test('end to end: the briefer, the drafter and call prep, with exactly their loa
   // The same prep on the plain data folder (no unit of work), where only the code decides what it reads: still nothing.
   const plain = await runCallPrep({ client: null, dir, account: a, date: '2026-11-17', rules, now: NOW, dryRun: true });
   for (const leak of LEAKS) assert.ok(!sees(plain).includes(leak), `call prep input leaked "${leak}" on the data folder`);
+});
+
+test('the scan and the walk can fail: each way into deals that they exist to catch is caught, and ordinary code is not', () => {
+  const MISSED_BEFORE = [
+    "const f = join(dir, 'deals', `${id}.json`);",                     // a path joined from pieces, deals as its own quoted piece
+    "import { dealsList } from '../deals-ops.mjs';",                   // an import of the web helper
+    'const folder = "deals";',                                         // the folder name in double quotes
+    'readJson(`deals/${id}.json`)',                                    // a template literal path
+    "readdirSync('deals/')",
+    "import { saveRun } from './deals.mjs';",
+    "import { underwrite } from '../src/underwrite.mjs';",
+    "const l = LOADS.dealShow;",
+  ];
+  for (const t of MISSED_BEFORE) assert.match(t, NAMED, t);
+  // The pattern this test used before missed the first three of these (and a new narrowing function in uow.mjs was not walked at all).
+  const OLD_NAMED = /['"`]deals\/|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal|\/(?:deals|underwrite|comps|dealfields)\.mjs/;
+  for (const t of MISSED_BEFORE.slice(0, 3)) assert.doesNotMatch(t, OLD_NAMED, `the old pattern missed: ${t}`);
+  for (const t of ["const x = 'dealing with it';", 'a deal is a loan', "join(dir, 'accounts', 'a.json')", 'the deals page', "import { x } from './dealer.mjs';", "const title = 'Deals';"]) assert.doesNotMatch(t, NAMED, t);
+  // A new narrowing function that names deals/ is caught by the walk, whatever it is called, and one that does not is not.
+  const evil = { 'src/new.mjs:newLoads': (id) => [`accounts/${id}.json`, 'deals/'], 'src/new.mjs:dealLoads': () => ['deals/'], 'src/new.mjs:quietLoads': (id) => [`accounts/${id}.json`] };
+  assert.deepEqual(readersOfDeals(evil, ['src/new.mjs:dealLoads']), ['src/new.mjs:newLoads']);
+  assert.deepEqual(readersOfDeals({ 'x:oddLoads': (a, b, c, d) => { if (d) return []; throw new Error('wrong arguments'); } }, []), []);
+  assert.deepEqual(Object.values(runLoads({ 'x:oddLoads': () => { throw new Error('never works'); } })), [null], 'a function no argument list satisfies is reported, not skipped');
 });
