@@ -13,6 +13,7 @@ import { makeDir, put, account } from './kit.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { readJson } from '../src/store.mjs';
 import { personMatcher, forgetPerson } from '../src/forget.mjs';
+import { roleWordsOf } from '../src/contactcheck.mjs';
 import { nameTokens, foldText } from '../src/guard.mjs';
 import { personMatcher as frozenMatcher, nameTokens as frozenTokens } from './fixtures/frozen-matcher-2b192db.mjs';
 
@@ -50,6 +51,7 @@ const SUF = ['', '', '', '', '', ' Jr.', ', PhD', ' (王伟)', ' (李明)'];
 const strip = (s) => s.normalize('NFD').replace(/\p{M}/gu, '');
 const ascii = (s) => foldText(s).replace(/[^a-z0-9]+/g, '');
 
+const TITLE_INITIALS = ['c', 'm', 'a', 'p', 's'];
 const textsFor = (name) => {
   const clean = name.replace(/\([^)]*\)/g, ' ').replace(/,?\s*(?:PhD|Jr\.)/g, ' ').replace(/^(?:Dr\.|Ms)\s+/, '').replace(/\s+/g, ' ').trim();
   const w = clean.split(' ');
@@ -65,7 +67,7 @@ const textsFor = (name) => {
     `https://samplebank.test/wealth/${l}`, `https://samplebank.test/${f[0]}${l}?x=1#top`, `see https://samplebank.test/trust, https://samplebank.test/lender; and ${full}`,
     `https://samplebank.test/${l}/${f}`, `https://samplebank.test/about/${f[0]}${l}`, `https://samplebank.test/team/${l}${f[0]}.html`,
     // A colleague whose name is the requester's two words reversed ("Sam Jordan" for "Jordan Sample"): never read.
-    `https://samplebank.test/team/${l[0]}-${f}`, `https://samplebank.test/team/${l[0]}${f}`, `https://samplebank.test/team/${l[0]}${f}.html`, `https://samplebank.test/people/${l[0]}_${f}/`,
+    `https://samplebank.test/team/${l[0]}-${f}`, ...TITLE_INITIALS.map((c) => `https://samplebank.test/team/${c}${l}`), `https://samplebank.test/team/${l[0]}${f}`, `https://samplebank.test/team/${l[0]}${f}.html`, `https://samplebank.test/people/${l[0]}_${f}/`,
     // The bank's own pages.
     'Sample Bank & Trust', 'https://samplebank.test/wealth/trust', 'https://samplebank.test/about/trust', 'https://samplebank.test/about/cash and https://samplebank.test/board/price',
   ];
@@ -131,7 +133,9 @@ test('differential: the current matcher redacts everything the frozen one of 2b1
     const first0 = FIRST[pick(FIRST.length)], last0 = LAST[pick(LAST.length)], pre0 = PRE[pick(PRE.length)], suf0 = SUF[pick(SUF.length)];
     const natural = `${pre0}${first0} ${last0}${suf0}`;
     // One name in six is typed or on file surname-first with a comma ("Sample, Jordan"); the texts are still about the natural order.
-    const name = pick(6) === 0 ? `${last0}, ${first0}${suf0.startsWith(' (') ? suf0 : ''}` : natural;
+    const CRED = ['CCO', 'MBA', 'Chief Credit Officer', 'Acme Bank', 'Phoenix', 'CPA', 'SVP'];
+    const titled = pick(8) === 0 ? CRED[pick(CRED.length)] : '';
+    const name = titled ? `${first0} ${last0}, ${titled}` : pick(6) === 0 ? `${last0}, ${first0}${suf0.startsWith(' (') ? suf0 : ''}` : natural;
     const inst = pick(2) ? { institutionNames: ['Sample Bank & Trust'] } : { institutionNames: [] };
     const newM = personMatcher({ name }, inst);
     const latin = name.replace(/\([^)]*\)/g, ' ');
@@ -145,7 +149,7 @@ test('differential: the current matcher redacts everything the frozen one of 2b1
     const t0 = textsFor(natural)[0];
     // (A name in three scripts, "Noé Петров (王伟)", is stored whole and found only whole: a stated limit of the two-script rule.)
     // (A surname-first comma spelling is checked when it has two words and no apostrophe: "Le, Ana-María" and "O'Brien, Ole" are not found in natural order; a stated limit that is older than this test.)
-    const commaOk = name === natural || (toks.length === 2 && !/'/.test(name));
+    const commaOk = !titled && (name === natural || (toks.length === 2 && !/'/.test(name)));
     if (commaOk && !(name !== latin && /\p{Script=Cyrillic}/u.test(latin))) for (const t of [t0, plain(t0), t0.toUpperCase()]) if (newM.redact(t, 'strong') === t) failC.push(`${name} | ${t}`);
     for (const [ti, text] of textsFor(natural).entries()) for (const level of ['strong', 'weak']) {
       compare(asTyped, newM, text, level, ti, name, words, toks, f, l, faithful && plain(name) === name);
@@ -221,6 +225,26 @@ test('"/about", "/board" and "/management" are not people sections: ordinary pag
     const m = personMatcher({ name }, {});
     for (const sec of ['about', 'about-us', 'who-we-are', 'board', 'management']) assert.equal(m.mentions(`https://acmebank.test/${sec}/${seg}`, 'strong'), false, `${sec}/${seg}`);
     assert.equal(m.mentions(`https://acmebank.test/team/${seg}`, 'strong'), true, `team/${seg}`);
+  }
+});
+
+test('a title or a credential after a comma is never read as a first name', () => {
+  const roleWords = roleWordsOf(rules.contacts?.knowledge, rules.contacts?.seats);
+  const hits = (name, ts) => { const m = personMatcher({ name }, { institutionNames: ['Acme Community Bank'], roleWords }); return ts.map((x) => m.mentions(`https://acme.test/team/${x}`, 'strong')); };
+  for (const name of ['Jordan Sample, CCO', 'Jordan Sample, Chief Credit Officer', 'Jordan Sample, MBA', 'Jordan Sample, Acme Bank', 'Jordan Sample, Phoenix'])
+    assert.deepEqual(hits(name, ['csample', 'c-sample', 'msample', 'asample', 'psample', 's-jordan']), [false, false, false, false, false, false], name);
+  for (const name of ['Sample, Jordan', 'Sample, Jordan A.']) assert.deepEqual(hits(name, ['j-sample', 'jsample', 's-jordan', 'sjordan']), [true, true, false, false], name);
+  assert.deepEqual(hits('Sample-Example, Jordan', ['s-example', 's-jordan', 'sjordan', 'jsample']), [false, false, false, false]);
+  assert.deepEqual(hits('Sample, CCO', ['csample', 'c-sample']), [false, false], 'a title after a one-word surname is not a first name');
+  for (const name of ['Jordan Sample, PhD', 'Jordan Sample']) assert.deepEqual(hits(name, ['jsample', 'j-sample', 's-jordan', 'sjordan', 'csample']), [true, true, false, false, false], name);
+  // The same on file, end to end: the spelling is the account's person.
+  for (const onFile of ['Jordan Sample, CCO', 'Jordan Sample, MBA']) {
+    const dir = makeDir();
+    put(dir, 'suppression.json', { entries: [] });
+    const P = (n, email) => ({ name: n, title: 'CCO', email, phone: '', phoneType: '', timezone: '', mailingAddress: '' });
+    put(dir, 'accounts/acme-bank.json', account({ id: 'acme-bank', institutionKey: 'fdic:99999', person: P(onFile, 'js@acmebank.test'), notes: 'Mina https://acmebank.test/team/msample and Casey https://acmebank.test/team/csample.' }));
+    forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'r', confirm: 'Acme Community Bank', rules, now: NOW });
+    assert.equal(readJson(join(dir, 'accounts', 'acme-bank.json')).notes, 'Mina https://acmebank.test/team/msample and Casey https://acmebank.test/team/csample.', onFile);
   }
 });
 

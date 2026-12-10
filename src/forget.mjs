@@ -63,7 +63,7 @@ const EMPTY_PERSON = Object.freeze({ name: '', title: '', email: '', phone: '', 
 // ---- Finding a person in text ---------------------------------------------------------------------------------------------------
 // Levels: 'contact' (address, phone, street address), 'strong' (those and the full name, as written, reversed, or as a page slug), and
 // 'weak' (those and a first or last name alone, capitalized, unless the word is part of the institution's own name).
-export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [], alsoNames = [] } = {}) {
+export function personMatcher({ name = '', email = '', phone = '', mailingAddress = '' }, { institutionNames = [], alsoNames = [], roleWords = new Set() } = {}) {
   // Every spelling of the person that is known: the one typed, and the stored name of each record that `sameName` says is the same person
   // ("Jose Garcia" typed, "José García" on the account). No new fuzzy patterns: each spelling gets the patterns the typed one gets.
   const spellings = [name, ...alsoNames].filter((n, i, all) => typeof n === 'string' && n.trim() && all.findIndex((x) => x === n) === i);
@@ -89,10 +89,17 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
       if (l.length >= 2) {
         names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
         names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
-        // First word, last word, as typed; `segmentHits` checks both orders. With a comma ("Sample, Jordan A.") the first name is the first word after
-        // it and the surname the last word before it. A credential after a comma ("Jordan Sample, PhD") is not a name, so the written order stays.
-        const [left, right] = String(nm).split(/,(.*)/s).map((x) => nameTokens(x ?? ''));
-        pairs.push(left?.length && right?.length ? [right[0], left.at(-1)] : [l[0], l.at(-1)]);
+        // The pair of words for the page-address rule: the first word and the last word as typed, and `segmentHits` checks both orders. A doubtful
+        // spelling gets NO pair (no initial forms; the full-name patterns above are unchanged), because reading a title or a credential as a first name
+        // would remove a colleague's page ("Jordan Sample, CCO" is not "C. Sample").
+        //   no comma, or nothing left after it once known credentials are dropped ("Jordan Sample, PhD"): the written order;
+        //   one word before the comma and some after ("Sample, Jordan A."): the first word after it and the word before it, unless that word is a
+        //     title or credential word;
+        //   two or more words before the comma and a word after ("Jordan Sample, CCO", "Sample-Example, Jordan"): it can be read two ways, no pair.
+        const comma = String(nm).indexOf(',');
+        const left = comma >= 0 ? nameTokens(String(nm).slice(0, comma)) : [], right = comma >= 0 ? nameTokens(String(nm).slice(comma + 1)) : [];
+        if (!right.length) pairs.push([l[0], l.at(-1)]);
+        else if (left.length === 1 && !roleWords.has(right[0])) pairs.push([right[0], left[0]]);
       } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
     }
     single.push(...toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`));
@@ -228,7 +235,8 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     for (const f of listFiles(join(dir, 'people'), '.json')) walk(safe(() => readJson(join(dir, 'people', f), null)));
     return [...out];
   })();
-  const m = personMatcher(target, { institutionNames: instNames, alsoNames });
+  const roles = (() => { try { const c = routeRules().contacts; return roleWordsOf(c?.knowledge, c?.seats); } catch { return new Set(); } })();
+  const m = personMatcher(target, { institutionNames: instNames, alsoNames, roleWords: roles });
   const at = now.toISOString();
   const accounts = listFiles(join(dir, 'accounts'), '.json').map((f) => readJson(join(dir, 'accounts', f), null)).filter((a) => a && typeof a.id === 'string');
   const byId = new Map(accounts.map((a) => [a.id, a]));
@@ -419,7 +427,6 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const damaged = [];
   const skipped = [];
   const bookRemoved = {};
-  const roles = (() => { try { const c = routeRules().contacts; return roleWordsOf(c?.knowledge, c?.seats); } catch { return new Set(); } })();
   for (const f of listFiles(join(dir, 'contactbook'), '.json')) {
     const aid = f.replace(/\.json$/, '');
     const p = join(dir, 'contactbook', f);
