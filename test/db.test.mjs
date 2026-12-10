@@ -331,7 +331,25 @@ test('mail sign-in attempt: one live attempt per principal, spent once, only by 
 // ---- the job kinds: read only from each migration's constraint text, never from its comments --------------------------------------------------
 // The list of kinds the jobs table accepts TODAY. Adding a job kind means adding it here too, which is a reviewed change to this test.
 const CURRENT_KINDS = ['call.extract', 'call.prep', 'draft.run', 'loans.watch', 'people.build', 'research.run', 'score.run', 'sources.area', 'sources.edgar', 'sources.enforcement', 'sources.fdic', 'sources.fdicsales', 'sources.filings', 'sources.mergerapps', 'sources.sba504', 'sweep.run', 'triage.run'];
-const sqlWithoutComments = (sql) => sql.replace(/--[^\n]*/g, '');
+// SQL with its comments removed, read the way Postgres reads them: `--` to the end of the line, and `/* ... */` blocks, which NEST (a `/*` inside a block opens an
+// inner one, and the block ends only when every one is closed). Quoted text ('...' with '' for a quote) is left as it is, so a `--` or `/*` inside a string is not a
+// comment. An unclosed block comment swallows the rest of the file, as it does in Postgres.
+export function sqlWithoutComments(sql) {
+  let out = '', i = 0;
+  while (i < sql.length) {
+    const c = sql[i], d = sql[i + 1];
+    if (c === "'") { let j = i + 1; while (j < sql.length && !(sql[j] === "'" && sql[j + 1] !== "'")) j += sql[j] === "'" ? 2 : 1; out += sql.slice(i, j + 1); i = j + 1; continue; }
+    if (c === '-' && d === '-') { while (i < sql.length && sql[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') {
+      let depth = 1; i += 2;
+      while (i < sql.length && depth > 0) { if (sql[i] === '/' && sql[i + 1] === '*') { depth++; i += 2; } else if (sql[i] === '*' && sql[i + 1] === '/') { depth--; i += 2; } else i++; }
+      out += ' ';
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
 // The kinds a jobs migration's `add constraint jobs_kind_check check (kind in (...))` lists, or null when it has no such statement.
 function constraintKinds(sql) {
   const m = sqlWithoutComments(sql).match(/add\s+constraint\s+jobs_kind_check\s+check\s*\(\s*kind\s+in\s*\(([^)]*)\)\s*\)/i);
@@ -370,4 +388,27 @@ test('job kinds: a kind dropped from the constraint but still named in a comment
 test('job kinds: the database holds exactly the current kinds after every migration, and none that sends', { skip }, () => {
   const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
   assert.deepEqual([...constraint.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort(), CURRENT_KINDS);
+});
+
+test('job kinds: block comments are not SQL: a constraint inside one does not count, a kind named only in one is not a kind, and they nest as Postgres reads them', () => {
+  const real = "alter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic', 'score.run'));";
+  // The whole constraint sits inside a block comment: there is no constraint to read.
+  assert.equal(constraintKinds(`/* ${real} */`), null);
+  assert.equal(constraintKinds(`/* old:\n${real}\n*/\n-- and a line comment\n`), null);
+  // A kind named only in a block comment (inside or beside the live constraint) is not in the list.
+  assert.deepEqual(constraintKinds(`/* sweep.run and people.build were here */ ${real}`), ['sources.fdic', 'score.run']);
+  assert.deepEqual(constraintKinds(`alter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic', /* 'sweep.run', */ 'score.run'));`), ['sources.fdic', 'score.run']);
+  // Nested comments, as Postgres reads them: the inner close does not end the outer comment.
+  assert.equal(constraintKinds(`/* outer /* inner */ still outer: ${real} */`), null);
+  assert.deepEqual(constraintKinds(`/* a /* b */ c */ ${real}`), ['sources.fdic', 'score.run']);
+  assert.equal(sqlWithoutComments('select 1 /* a /* b */ c */ + 2').replace(/\s+/g, ' '), 'select 1 + 2');
+  // Quoted text is not a comment: a kind name or a string holding the comment markers stays.
+  assert.deepEqual(constraintKinds("alter table public.jobs add constraint jobs_kind_check check (kind in ('a--b', 'c/*d', 'e'));"), ['a--b', 'c/*d', 'e']);
+  assert.equal(sqlWithoutComments("select '/* not a comment */', 'it''s -- fine' -- real comment"), "select '/* not a comment */', 'it''s -- fine' ");
+  // An unclosed block comment swallows the rest, as in Postgres.
+  assert.equal(constraintKinds(`/* never closed ${real}`), null);
+  // The chain check ignores a dropped kind that survives only in a block comment.
+  const a = { name: 'a_jobs_one.sql', sql: "alter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic', 'sweep.run'));" };
+  const b = { name: 'b_jobs_two.sql', sql: "/* keeps sweep.run: add constraint jobs_kind_check check (kind in ('sources.fdic', 'sweep.run')) */ alter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic'));" };
+  assert.deepEqual(chainProblems([a, b]), ['b_jobs_two.sql drops the kind sweep.run']);
 });

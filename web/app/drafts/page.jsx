@@ -21,7 +21,7 @@ export default async function Drafts({ searchParams }) {
   const confirm = typeof sp.confirm === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(sp.confirm) && /^[1-9][0-9]?$/.test(String(sp.step ?? '')) ? { id: sp.confirm, step: Number(sp.step) } : null;
   let send = null;
   try {
-    const [data, sendingOn, conn] = await Promise.all([listSendable(ctx.client, ctx.principal), sendingIsOn(), connectionState({ rpc: ctx.rest.rpc })]);
+    const [data, sendingOn, conn] = await Promise.all([listSendable(ctx.client, ctx.principal), sendingIsOn(ctx.rest), connectionState({ rpc: ctx.rest.rpc })]);
     send = <SendView data={data} sendingOn={sendingOn} connection={conn.state} confirm={confirm} />;
   } catch { send = <Problem text="The approved drafts could not be loaded. Nothing was sent." />; }
   return (<><ApprovalsView rows={rows} />{send}</>);

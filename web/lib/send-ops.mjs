@@ -30,7 +30,14 @@ export async function listSendable(client, principal) {
   return result;
 }
 
-export async function sendingIsOn() { return (await engine('src/gmailsend.mjs')).sendingEnabled((await loadRules()).config); }
+// The decision the engine's send gate makes (src/gmailsend.mjs sendDecision): sending switched on, and no kill switch (config, the KILL document, OUTBOUND_KILL). `rest`, when
+// given, is read for the KILL document; without it only the config and the environment are known.
+export async function sendingState(rest = null, env = process.env) {
+  const { sendDecision } = await engine('src/gmailsend.mjs');
+  const killFile = rest?.killDocument ? await rest.killDocument().catch(() => false) : false;
+  return sendDecision({ config: (await loadRules()).config, killFile, env });
+}
+export async function sendingIsOn(rest = null, env = process.env) { return (await sendingState(rest, env)).allowed; }
 
 // One press. Returns the engine's answer unchanged (codes), for lib/send-view.mjs to put into words.
 export async function sendNow({ client, principal, id, step, getAccessToken, deps }) {

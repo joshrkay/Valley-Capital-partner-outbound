@@ -209,7 +209,41 @@ test('the status line is true in every combination of the sending switch and the
   assert.deepEqual([allowed.paused, allowed.text], [false, 'Sending is allowed.']);
   assert.doesNotMatch(allowed.detail, /Nothing is ever sent/);
   assert.match(src(join(WEB, 'app/status/status-view.jsx')), /sendingLine\(s\.kill, s\.sendingOn\)/);
-  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendingOn: rules\.config\.sending\?\.enabled === true/);
+  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendDecision\(\{ config: rules\.config, killFile: killDoc \}\)/);
+  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendingOn: send\.on/);
+});
+
+test('with sending on and OUTBOUND_KILL set, the status line and the approve message say sending is not allowed, as the engine does; with it unset they say allowed', async () => {
+  const { sendDecision } = await import('../../src/gmailsend.mjs');
+  const { sendingState } = await import('../lib/send-ops.mjs');
+  const on = { sending: { enabled: true } };
+  const line = (d) => sendingLine({ config: d.kill.config, document: d.kill.file, env: d.kill.env }, d.on);
+  const words = (d) => approvedWords(d);
+  // Unset: allowed.
+  const free = sendDecision({ config: on, env: {} });
+  assert.equal(free.allowed, true);
+  assert.equal(line(free).text, 'Sending is allowed.');
+  assert.match(words(free), /^Approved\. Nothing was sent\. The sender presses Send/);
+  // Set: the engine refuses (KILL_SWITCH), so neither page says allowed.
+  const killed = sendDecision({ config: on, env: { OUTBOUND_KILL: '1' } });
+  assert.deepEqual([killed.allowed, killed.code], [false, 'KILL_SWITCH']);
+  assert.deepEqual([line(killed).paused, line(killed).text], [true, 'Sending is paused.']);
+  assert.match(line(killed).detail, /OUTBOUND_KILL in the environment/);
+  assert.equal(words(killed), 'Approved. Nothing was sent. The kill switch is on.');
+  assert.doesNotMatch(words(killed), /presses Send/);
+  // Only the exact value 1 is the switch, as in the engine.
+  assert.equal(sendDecision({ config: on, env: { OUTBOUND_KILL: '0' } }).allowed, true);
+  assert.equal(sendDecision({ config: on, env: { OUTBOUND_KILL: 'true' } }).allowed, true);
+  // The other kill sources, and sending off.
+  assert.equal(sendDecision({ config: { ...on, killSwitch: true }, env: {} }).code, 'KILL_SWITCH');
+  assert.equal(sendDecision({ config: on, killFile: true, env: {} }).code, 'KILL_SWITCH');
+  assert.equal(sendDecision({ config: { sending: { enabled: 'true' } }, env: {} }).code, 'SENDING_OFF');
+  assert.equal(words(sendDecision({ config: { sending: { enabled: false } }, env: { OUTBOUND_KILL: '1' } })), 'Approved. Nothing was sent. Sending is switched off.', 'off wins when both');
+  // The web's own reader of the decision, with the real config (sending stays off in config.json): the environment is read.
+  const real = await sendingState(null, { OUTBOUND_KILL: '1' });
+  assert.deepEqual([real.on, real.kill.env, real.allowed], [false, true, false]);
+  assert.equal((await sendingState({ killDocument: async () => true }, {})).kill.file, true);
+  assert.equal((await sendingState({ killDocument: async () => { throw new Error('boom'); } }, {})).kill.file, false, 'an unreadable KILL document is not read as set (the engine reads it where it sends)');
 });
 
 test('the approve flash says sending is switched off when it is, and points at the Send button only when that button can be pressed', () => {
@@ -217,5 +251,5 @@ test('the approve flash says sending is switched off when it is, and points at t
   assert.equal(approvedWords(undefined), 'Approved. Nothing was sent. Sending is switched off.');
   assert.match(approvedWords(true), /^Approved\. Nothing was sent\. The sender presses Send under Ready to send/);
   assert.doesNotMatch(approvedWords(false), /presses Send/);
-  assert.match(src(join(WEB, 'app/drafts/actions.js')), /approvedWords\(await sendingIsOn\(\)\.catch\(\(\) => false\)\)/, 'a failed read of the switch counts as off');
+  assert.match(src(join(WEB, 'app/drafts/actions.js')), /approvedWords\(await sendingState\(ctx\.rest\)\.catch\(\(\) => false\)\)/, 'a failed read of the switch counts as off');
 });

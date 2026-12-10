@@ -3,7 +3,7 @@
 import { redirect } from 'next/navigation';
 import { requirePrincipal, flash } from '../../lib/session.mjs';
 import * as ops from '../../lib/ops.mjs';
-import { sendingIsOn } from '../../lib/send-ops.mjs';
+import { sendingState } from '../../lib/send-ops.mjs';
 import { approvedWords } from '../../lib/send-view.mjs';
 
 export async function approveAction(fd) {
@@ -11,7 +11,7 @@ export async function approveAction(fd) {
   if (ctx.denied) redirect('/login');
   try {
     const r = await ops.approve(ctx.client, { id: String(fd.get('id') ?? ''), channel: String(fd.get('channel') ?? ''), step: String(fd.get('step') ?? ''), by: ctx.principal.name });
-    if (r?.ok) await flash('ok', approvedWords(await sendingIsOn().catch(() => false)));
+    if (r?.ok) await flash('ok', approvedWords(await sendingState(ctx.rest).catch(() => false)));
     else await flash('error', `Not approved: ${(r?.errors ?? []).map((e) => `${e.code}: ${e.message}`).join(' ')}`);
   } catch (e) { await flash('error', e.message); }
   redirect('/drafts');

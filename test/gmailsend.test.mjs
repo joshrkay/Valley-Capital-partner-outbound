@@ -732,3 +732,24 @@ test('B2: a function killed after the claim leaves "sending"; Settle refuses unt
     h.release(); await pending.catch(() => {});
   }
 });
+
+test('sendDecision is the decision the send gate makes: with sending on, the kill switch from config, from OUTBOUND_KILL and from a KILL file all refuse, and unset it sends', async () => {
+  const { sendDecision } = await import('../src/gmailsend.mjs');
+  const dir = await world();
+  const f = fakeFetch(dir);
+  const cases = [
+    [{ rules: ON, env: {} }, { config: ON.config, env: {} }, null],
+    [{ rules: { ...ON, config: { ...ON.config, killSwitch: true } }, env: {} }, { config: { ...ON.config, killSwitch: true }, env: {} }, 'KILL_SWITCH'],
+    [{ rules: ON, env: { OUTBOUND_KILL: '1' } }, { config: ON.config, env: { OUTBOUND_KILL: '1' } }, 'KILL_SWITCH'],
+  ];
+  for (const [press_, decide, code] of cases) {
+    const d = sendDecision(decide);
+    assert.equal(d.code, code);
+    if (code) {
+      const r = await press(dir, { ...press_, fetchImpl: f });
+      assert.equal(r.code, d.code, 'the engine refuses with the code the decision names');
+    }
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
+});

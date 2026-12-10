@@ -13,9 +13,11 @@ export function draftRef(fd) {
 export const SWITCHED_OFF = 'Sending is switched off';
 
 // What approving says. Approving never sends; the pointer to the Send button is given only when that button can be pressed.
-export const approvedWords = (sendingOn) => (sendingOn === true
+// `state` is the engine's decision (web/lib/send-ops.mjs sendingState) or, as before, just true or false.
+export const approvedWords = (state) => (state === true || state?.allowed === true
   ? 'Approved. Nothing was sent. The sender presses Send under Ready to send on this page.'
-  : 'Approved. Nothing was sent. Sending is switched off.');
+  : state?.on === true && state?.killed === true ? 'Approved. Nothing was sent. The kill switch is on.'
+    : 'Approved. Nothing was sent. Sending is switched off.');
 export const NOT_CONNECTED_NOTE = 'Connect your Gmail on the Mail page first.';
 
 // The Send button's state. Enabled only when sending is switched on AND the principal's Gmail is connected.

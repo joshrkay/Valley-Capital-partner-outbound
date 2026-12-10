@@ -40,6 +40,16 @@ const refuse = (code, reason) => ({ ok: false, code, reason });
 
 // THE SWITCH, read in one place. Anything but the boolean true is off.
 export const sendingEnabled = (config) => config?.sending?.enabled === true;
+// Whether sending is allowed, and why not, by the rules the send gate applies (gate() below): the sending switch (config.json sending.enabled, true only when it is the
+// boolean true), then the kill switch (config.json killSwitch, a KILL file or document, or OUTBOUND_KILL=1). The pages that say whether sending is allowed (the status
+// line, the approve message, the Send button) read THIS function, so they cannot say "allowed" when the engine would refuse. `killFile`: a KILL file in the data folder,
+// or the KILL document on the platform. It does not change the engine's own refusal.
+export function sendDecision({ config, killFile = false, env = process.env } = {}) {
+  const kill = { config: !!config?.killSwitch, file: !!killFile, env: env?.OUTBOUND_KILL === '1' };
+  const on = sendingEnabled(config);
+  const killed = kill.config || kill.file || kill.env;
+  return { on, killed, kill, allowed: on && !killed, code: !on ? 'SENDING_OFF' : killed ? 'KILL_SWITCH' : null };
+}
 
 // The one sender whose mailbox is the principal's sign-in address (case-insensitive), or null when there is none or more than one.
 export function senderForPrincipal(senders, principal) {
