@@ -1,0 +1,61 @@
+{
+  "_note": "Source lanes for the disclosure sweep (src/lanes.mjs, src/sweep.mjs; docs/research-agenda.md, 'Source lanes'). A lane is one kind of public information with its own fixed question, topics, site list, look-back window, schedule and per-run budget. To add a source, add an entry here; it ships with enabled false and a principal turns it on. The question is the TASK wording only: the sweep's code adds the bank line, the same-name warning, the confirmed SEC filer sentence, the definitions of the lane's topics and the closing 'professional information only' rules sentence. Placeholders allowed: {bank}, {where}, {cert}, {from}, {to}. sites: null means no site list (the blocked list in models.json and research.fetchBlockedDomains applies); otherwise { bankSite, hosts } is an allow list of the bank's own site and bare host names, at most 20 entries, and the blocked list still applies in code. effort and maxSteps null mean the models.json 'sweep' values. cadenceDays: a bank is not asked this lane again before that many days have passed, unless the run is forced. maxCostUsdPerRun caps this lane's spend in one run, alongside models.json sweep.maxCostUsd (the smaller wins). The 'general' lane is today's single question and must stay.",
+  "lanes": [
+    {
+      "id": "general",
+      "name": "General disclosures",
+      "purpose": "Everything a bank has publicly disclosed in the last year: loans, sales, charge-offs, owned real estate, who decides, and corporate events.",
+      "topics": ["problem_loan", "sale", "charge_off", "owned_real_estate", "person", "event"],
+      "question": "Task: find what this bank has disclosed publicly between {from} and {to}. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.",
+      "sites": null,
+      "windowMonths": 12,
+      "cadenceDays": 30,
+      "effort": null,
+      "maxSteps": null,
+      "maxCostUsdPerRun": 1.0,
+      "enabled": true
+    },
+    {
+      "id": "disclosures",
+      "name": "Loan disclosures",
+      "purpose": "Problem loans, loans held for sale, charge-offs and owned real estate, from the bank's own site and SEC filings only.",
+      "topics": ["problem_loan", "sale", "charge_off", "owned_real_estate"],
+      "question": "Task: find what this bank has disclosed publicly between {from} and {to} about its problem loans, loans held for sale or sold, charge-offs and owned real estate, on its own website or in its SEC filings. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.",
+      "sites": { "bankSite": true, "hosts": ["sec.gov"] },
+      "windowMonths": 12,
+      "cadenceDays": 30,
+      "effort": "low",
+      "maxSteps": 6,
+      "maxCostUsdPerRun": 0.5,
+      "enabled": false
+    },
+    {
+      "id": "regulator-actions",
+      "name": "Regulator actions",
+      "purpose": "Consent orders, written agreements and similar public enforcement actions, from the federal bank regulators' own sites.",
+      "topics": ["event"],
+      "question": "Task: find the public enforcement actions against this bank, such as consent orders, written agreements, cease and desist orders, prompt corrective action directives and civil money penalties, published between {from} and {to} by a federal bank regulator. Report FACTS ONLY. Give no opinion, no ranking and no yes or no verdict. Each fact has: topic (always event), scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.",
+      "sites": { "bankSite": false, "hosts": ["federalreserve.gov", "fdic.gov", "occ.gov", "occ.treas.gov"] },
+      "windowMonths": 12,
+      "cadenceDays": 30,
+      "effort": "low",
+      "maxSteps": 6,
+      "maxCostUsdPerRun": 0.5,
+      "enabled": false
+    },
+    {
+      "id": "mergers-capital",
+      "name": "Mergers and capital",
+      "purpose": "Merger announcements, capital raises and dividend cuts, from the bank's own site and SEC filings only.",
+      "topics": ["event"],
+      "question": "Task: find the corporate events this bank has announced publicly between {from} and {to}: a merger or acquisition (as buyer or target), a capital raise (stock, debt or preferred), or a cut or suspension of its dividend, on its own website or in its SEC filings. Report FACTS ONLY. Give no opinion, no ranking and no yes or no verdict. Each fact has: topic (always event), scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.",
+      "sites": { "bankSite": true, "hosts": ["sec.gov"] },
+      "windowMonths": 12,
+      "cadenceDays": 30,
+      "effort": "low",
+      "maxSteps": 6,
+      "maxCostUsdPerRun": 0.5,
+      "enabled": false
+    }
+  ]
+}

@@ -81,20 +81,29 @@ async function attempt({ body, apiKey, fetchImpl, timeoutMs }) {
     usage: { inputTokens: j.usage?.input_tokens ?? null, outputTokens: j.usage?.output_tokens ?? null } };
 }
 
+// The request body: one builder for the real call and the dry run (src/sweep.mjs). The search tool's `search_domain_filter` is one mode
+// per request: an allow list (bare hosts) OR a deny list (hosts with a leading "-"), at most 20 entries, never both. With `allowDomains`
+// the request sends only those bare hosts and no deny entries; the caller's own check of every returned URL is the authority.
+export function buildAgentBody({ input, effort = 'low', maxSteps = 6, schema = null, name = 'result', excludeDomains = [], allowDomains = [], model } = {}) {
+  const clean = (list) => [...new Set((list ?? []).map((d) => String(d).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_DOMAIN_FILTER);
+  const allow = clean(allowDomains), deny = clean(excludeDomains);
+  const filter = allow.length ? allow : deny.map((d) => `-${d}`);
+  const search = { type: 'web_search', ...(filter.length ? { filters: { search_domain_filter: filter } } : {}) };
+  return { effort, input: String(input ?? '').trim(), tools: [search, { type: 'fetch_url' }], max_steps: clampInt(maxSteps, 1, 20, 6),
+    ...(model ? { model: String(model) } : {}),
+    ...(schema ? { response_format: { type: 'json_schema', json_schema: { name, schema } } } : {}) };
+}
+
 // effort: "low" | "medium". schema: an optional JSON schema; sent as response_format. excludeDomains becomes the web_search tool's deny
-// list (a leading "-" excludes). One retry, only after an HTTP 429 (the call was refused, not run) or a connection error that
+// list (a leading "-" excludes); allowDomains, when given, is an allow list instead (buildAgentBody). One retry, only after an HTTP 429 (the call was refused, not run) or a connection error that
 // proves nothing was sent (refused, DNS). A 5xx, a dropped connection, a failed body read or a timeout is NOT retried: the call may have run
 // and been billed, so a retry can be paid for twice. Those failures carry costKnown: false.
-export async function callAgent({ input, effort = 'low', maxSteps = 6, schema = null, name = 'result', excludeDomains = [], model, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 180000, sleep = realSleep, retryDelayMs = 2000 } = {}) {
+export async function callAgent({ input, effort = 'low', maxSteps = 6, schema = null, name = 'result', excludeDomains = [], allowDomains = [], model, apiKey, fetchImpl = globalThis.fetch, timeoutMs = 180000, sleep = realSleep, retryDelayMs = 2000 } = {}) {
   const prompt = String(input ?? '').trim();
   if (!prompt) return fail('bad_request', 'no input');
   if (!EFFORTS.includes(effort)) return fail('bad_request', `effort must be ${EFFORTS.join(' or ')}`);
   if (!apiKey) return fail('missing_key');
-  const deny = [...new Set((excludeDomains ?? []).map((d) => String(d).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_DOMAIN_FILTER);
-  const search = { type: 'web_search', ...(deny.length ? { filters: { search_domain_filter: deny.map((d) => `-${d}`) } } : {}) };
-  const body = { effort, input: prompt, tools: [search, { type: 'fetch_url' }], max_steps: clampInt(maxSteps, 1, 20, 6),
-    ...(model ? { model: String(model) } : {}),
-    ...(schema ? { response_format: { type: 'json_schema', json_schema: { name, schema } } } : {}) };
+  const body = buildAgentBody({ input: prompt, effort, maxSteps, schema, name, excludeDomains, allowDomains, model });
   let r = await attempt({ body, apiKey, fetchImpl, timeoutMs });
   let attempts = 1;
   if (!r.ok && r.retry) { await sleep(retryDelayMs); r = await attempt({ body, apiKey, fetchImpl, timeoutMs }); attempts = 2; }
