@@ -130,3 +130,16 @@ test('when records are skipped, a seat with nobody does not say "Nobody found ye
   assert.doesNotMatch(renderPeople(t), /nobody found yet/i);
   assert.doesNotMatch(cli(dir, 'people', 'show', '--bank', KEY), /nobody found yet/i);
 });
+
+// ---- follow-ups: a phone number in a query, a staff host -----------------------------------------------------------------------------------
+test('a query is refused for a contact key with a value, an email address in any value, or a phone-shaped value; a bare run of digits passes', () => {
+  const B = 'https://acmebank.test/team';
+  for (const q of ['?phone=5551234567', '?Phone=5551234567', '?tel=1', '?contact_phone=5551234567', '?mobile_number=5551234567', '?FAX=5551234567', '?email=x', '?x=555-123-4567', '?x=(555)%20123-4567', '?x=%2B15551234567', '?note=a%40b.test']) assert.equal(addressPersonal(B + q, R), true, q);
+  for (const q of ['?CIK=0001234567', '?id=20261102001', '?phone=', '?page=2&lang=es', '?telephony=1x']) assert.equal(addressPersonal(B + q, R), false, q);
+  assert.equal(addressPersonal('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001234567', R), false);
+});
+test('"staff" is refused as a host label but not as a path segment', () => {
+  const w = R.people.signInWords, p = R.people.signInPrefixes;
+  for (const u of ['https://staff.acmebank.test/', 'https://staff.acmebank.test/team', 'https://a.staff.acmebank.test/x']) assert.ok(signInProblem(u, w, p), u);
+  for (const u of ['https://acmebank.test/about/staff', 'https://acmebank.test/staff/leadership', 'https://staffing.acmebank.test/x']) assert.ok(!signInProblem(u, w, p), u);
+});

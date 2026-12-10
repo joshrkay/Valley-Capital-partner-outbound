@@ -243,7 +243,7 @@ export function signInProblem(url, words, prefixes = SIGNIN_PREFIXES) {
   const set = new Set(words ?? []);
   const bad = (seg) => { const base = seg.replace(/\.[a-z0-9]{1,5}$/, ''); return pairsPeopleArea(seg) || set.has(seg) || set.has(base) || WEBMAIL_MAIL.test(base) || (prefixes ?? SIGNIN_PREFIXES).some((p) => base.startsWith(p)); };
   const labels = u.hostname.toLowerCase().replace(/\.$/, '').split('.').slice(0, -1);
-  if (labels.some((l) => set.has(l) || WEBMAIL_MAIL.test(l))) return true;
+  if (labels.some((l) => l === 'staff' || set.has(l) || WEBMAIL_MAIL.test(l))) return true;   // a bare /staff path segment is an ordinary page; a staff. host is a staff site
   return segmentsOf(`${decodeFully(u.pathname).value}?${decodeFully(u.search.slice(1)).value}#${decodeFully(u.hash.slice(1)).value}`).some(bad);
 }
 
@@ -450,6 +450,9 @@ export function addressPersonal(url, rules) {
   const dpath = decodeFully(u.pathname).value;
   const values = [...u.searchParams.entries()].flatMap(([k, v]) => [k, decodeFully(v).value]).concat(decodeFully(u.hash.slice(1)).value);
   if (AGE_IN_PATH.test(dpath.replace(/[/_.]+/g, ' ')) || FAMILY_IN_PATH.test(dpath.replace(/[/_.]+/g, ' '))) return true;
+  const CONTACT_KEY = /(?:^|[^a-z])(?:phone|tel|telephone|mobile|cell|fax|email|mail|contact)(?:$|[^a-z])/i;
+  const PHONE_SHAPE = /^\s*(?:\+\d[\d\s().-]{6,}\d|\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\s*$/;
+  for (const [k, v] of u.searchParams.entries()) { const d = decodeFully(v).value; if ((str(d) && CONTACT_KEY.test(k)) || PHONE_SHAPE.test(d)) return true; }
   if (values.some((v) => contactDetail(v) === 'email') || /[^\s@/]+@[^\s@/]+/.test(dpath)) return true;
   const noDigits = (t) => spaced(t).split(' ').filter((w) => w && !/\d/.test(w));
   const words = [...noDigits(dpath), ...values.flatMap(noDigits)];
