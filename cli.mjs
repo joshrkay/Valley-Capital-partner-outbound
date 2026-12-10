@@ -29,6 +29,7 @@ import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sou
 import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
 import { importMaricopa } from './src/origination-assessor.mjs';
+import { importRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
@@ -74,6 +75,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound status                                 what exists, and what is missing before anything can send
   outbound opportunities list                    private, read-only property-first research leads from stored data
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
+  outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
@@ -525,13 +527,14 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'collateral') {
       const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | import-maricopa --file FILE --manifest FILE');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | import-maricopa --file FILE --manifest FILE | import-maricopa-debt --file FILE --manifest FILE');
     return out(readOpportunities(dir, { rules }));
   }
 
