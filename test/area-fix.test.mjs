@@ -333,6 +333,36 @@ test('the spike shows what it exists to show: geography column names with their 
   assert.ok(cbp.header.names.includes('zip code'));
 });
 
+test('the spike prints a header name only when the request asked for it: a key split into two names, a long name with a space, and a name with many spaces are counted, never printed', async () => {
+  const { spikeArea } = await import('../src/sources/area.mjs');
+  const { respond } = await import('./area-fake.mjs');
+  const half1 = KEY.slice(0, 20), half2 = KEY.slice(20, 40);
+  assert.equal(half1.length + half2.length, 40, 'the test key is long enough to split into two 20-character names');
+  const spaced = `${'a'.repeat(19)} ${'b'.repeat(19)}`;
+  assert.equal(spaced.length, 39);
+  const base = fakeCensus();
+  const fetchImpl = async (input, init) => {
+    const r = await base.fetchImpl(input, init);
+    if (!String(input).includes('/cbp?') || !String(input).includes('zip')) return r;
+    const json = JSON.parse(await r.text());
+    json[0].push(half1, half2, spaced, 'x      y');
+    json.slice(1).forEach((row) => row.push('1', '2', '3', '4'));
+    return respond(200, json);
+  };
+  const asked = (await import('../src/area.mjs')).requestList(rules, metros).find((q) => q.id === 'cbp:zip:721');
+  const out = await spikeArea({ rules, metros, key: KEY, fetchImpl, sleep: async () => {} });
+  const cbp = out.shapes.find((s) => s.request === 'cbp:zip:721');
+  const text = JSON.stringify(out);
+  assert.ok(!text.includes(half1) && !text.includes(half2) && !text.includes(spaced) && !text.includes('x      y'));
+  assert.equal(cbp.header.otherNames, 4, 'all four unrequested names are counted');
+  const allowed = new Set([...asked.get, ...asked.geoCols, ...Object.keys(asked.predicates)]);
+  assert.ok(cbp.header.names.every((n) => allowed.has(n)), 'only asked-for names are printed');
+  for (const n of ['EMP', 'EMP_F', 'zip code']) assert.ok(cbp.header.names.includes(n), `${n} is requested, so it prints`);
+  assert.ok(cbp.header.names.includes('NAICS2017'), 'a predicate name prints');
+  // Not even a pattern-shaped name is printed unless asked for: a plain made-up column is counted.
+  assert.ok(!cbp.header.names.includes('x      y'));
+});
+
 test('the page-side boundaries of the judgement with a scale: a share of exactly 0.30 is normal, just above is wide, 1.00 is not used; and a thrown error\'s message is never repeated', async () => {
   // Both shares 0.30 exactly: normal; just over on both: wide. (The smaller share decides: with a figure of 10 and a scale of 10, margin 3 is 0.30 of each.)
   assert.deepEqual([judge(10, 3, M, 10).ok, judge(10, 3, M, 10).wide], [true, false]);
