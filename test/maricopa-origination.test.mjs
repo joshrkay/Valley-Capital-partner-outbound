@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { loadRules } from '../src/rules.mjs';
 import { MARICOPA_SNAPSHOT_REL, importMaricopa, readMaricopa } from '../src/origination-assessor.mjs';
@@ -69,6 +70,12 @@ test('no actual approval means no file access or writes; failed receipt reconcil
   const x=setup();
   try {
     assert.throws(()=>importMaricopa({dir:x.dir,file:'missing',manifest:'missing',config:loadRules().config}),/principal.*decision/i);
+    assert.throws(()=>importMaricopa({...x,config:{place:{maricopaOrigination:{enabled:true}}}}),/principal.*decision/i);
+    const result=spawnSync(process.execPath,['cli.mjs','opportunities','import-maricopa','--file','missing','--manifest','missing'],{
+      cwd:new URL('..',import.meta.url),env:{...process.env,OUTBOUND_DATA_DIR:x.dir},encoding:'utf8',
+    });
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/principal.*decision/i);
     assert.equal(existsSync(join(x.dir,MARICOPA_SNAPSHOT_REL)),false);
     importMaricopa({...x,config});
     const before = readFileSync(join(x.dir,MARICOPA_SNAPSHOT_REL),'utf8');
@@ -78,6 +85,9 @@ test('no actual approval means no file access or writes; failed receipt reconcil
     writeFileSync(x.manifest,JSON.stringify({...x.manifestData,expectedSha256:'0'.repeat(64)}));
     assert.throws(()=>importMaricopa({...x,config}),/reconciliation/i);
     assert.equal(readFileSync(join(x.dir,MARICOPA_SNAPSHOT_REL),'utf8'),before);
+    writeFileSync(x.manifest,JSON.stringify({...x.manifestData,asOf:'2026-11-01'}));
+    assert.throws(()=>importMaricopa({...x,config}),/newer/);
+    assert.equal(readFileSync(join(x.dir,MARICOPA_SNAPSHOT_REL),'utf8'),before);
   } finally {cleanup(x);}
 });
 
@@ -86,7 +96,7 @@ test('assessor snapshot projection remains a principal-only read-only UOW', asyn
   try {
     importMaricopa({...x,config});
     const snapshot=JSON.parse(readFileSync(join(x.dir,MARICOPA_SNAPSHOT_REL),'utf8'));
-    assert.ok(LOADS.opportunities.includes(MARICOPA_SNAPSHOT_REL));
+    assert.deepEqual(Object.entries(LOADS).filter(([,paths])=>paths.some(p=>covers(p,MARICOPA_SNAPSHOT_REL))).map(([action])=>action),['opportunities']);
     for(const action of ['research','draft','approve','callPrep','callDesk','score','sweep','triage']){
       assert.ok(!LOADS[action]?.some((prefix)=>covers(prefix,MARICOPA_SNAPSHOT_REL)),action);
     }
