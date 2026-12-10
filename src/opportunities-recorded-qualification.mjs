@@ -46,12 +46,15 @@ const proof=(v,allowed)=>({sourceKind:allowed.includes(v?.sourceKind)?v.sourceKi
   sha256:/^[a-f0-9]{64}$/.test(v?.sha256??'')?v.sha256:null, verifiedBy:person(v?.verifiedBy),rightsApprovedBy:person(v?.rightsApprovedBy),rightsApprovedOn:date(v?.rightsApprovedOn),
   instrumentRef:instrumentRef(v?.instrumentRef),propertyRefs:propertyRefs(v?.propertyRefs)});
 const proofOk=(p,day)=>!!(p.sourceKind&&p.documentRef&&p.sourceId&&p.sha256&&p.verifiedBy&&p.rightsApprovalRef&&p.rightsApprovedBy&&p.rightsApprovedOn&&p.rightsApprovedOn<=day&&p.asOf&&age(p.asOf,day)>=0&&age(p.asOf,day)<=35);
-const reviewId=(chain,type)=>newDealId(type==='bank-loan'?chain.id:'reo:'+chain.id);
+const assetRef=chain=>canonicalPropertyRef({countyFips:chain.id.split(':')[1],apns:chain.apns});
+const reviewId=(chain,type)=>newDealId(type==='bank-loan'?chain.id:'reo:'+assetRef(chain));
 function candidates(dir){
-  return [readRecordedDebt(dir),readPinalRecordedDebt(dir)].flatMap(s=>s.chains.map(chain=>{
+  const all=[readRecordedDebt(dir),readPinalRecordedDebt(dir)].flatMap(s=>s.chains.map(chain=>{
     const type=chain.status==='foreclosed-recorded'?'reo-property':'bank-loan';
-    return {id:reviewId(chain,type),type,chain,snapshot:s};
+    const overlapping=type==='reo-property'&&s.chains.some(other=>other.id!==chain.id&&other.status!=='released'&&other.apns.some(p=>chain.apns.includes(p)));
+    return {id:reviewId(chain,type),type,chain,snapshot:s,overlapping};
   }));
+  return all.filter((c,i)=>all.findIndex(a=>a.id===c.id)===i);
 }
 function normalize(raw,type){
   return {propertyRefs:propertyRefs(raw?.propertyRefs),
@@ -87,6 +90,7 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
   if(identity.status!=='verified'||!expected.length||!same(expected,input.propertyRefs)||input.instrumentRef!==chain.id)fail('identity-unverified');
   const assessorRows=new Map([readMaricopa(dir),readPinal(dir)].flatMap(s=>s.rows.map(r=>[r.id,r])));
   if(!properties.length||properties.some(p=>p.apns.some(apn=>{const r=assessorRows.get(`parcel:${p.countyFips}:${apn}`);return r?.status!=='research-lead'||!rules.buybox.sectors.include.includes(r.sector);}))||!rules.buybox.metros.includes('38060'))fail('collateral-scope-unresolved');
+  if(candidate.overlapping)fail('overlapping-reo-instrument-conflict');
   if(chain.status!==(isLoan?'recorded-evidence':'foreclosed-recorded')||chain.reasons.length)fail('recorded-chain-unresolved');
   if(!date(snapshot.asOf)||age(snapshot.asOf,day)<0||age(snapshot.asOf,day)>35)fail('recorded-snapshot-stale');
   const selectedRubric=isLoan?rubric:reoRubric, approval=rubricApproval(selectedRubric);
@@ -137,14 +141,14 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
     ...(isLoan?{loanFit:{balanceUsd:resolved.balance??null,status:resolved.performance??null,reportedAsOf}}:{propertyFit:{valueUsd:resolved.value??null,reportedAsOf}})};
 }
 function loadCandidate(dir,candidate,opts){
-  const {id,type,chain}=candidate,path=pathFor(dir,id),history=readJson(path,null),assetKey=type==='bank-loan'?'loanId':'assetId';
-  if(history!==null&&(history.id!==id||history.type!==type||history[assetKey]!==chain.id||!Array.isArray(history.reviews)))throw new Error('Stored review is unreadable.');
+  const {id,type,chain}=candidate,path=pathFor(dir,id),history=readJson(path,null),assetKey=type==='bank-loan'?'loanId':'assetId',asset=type==='bank-loan'?chain.id:assetRef(chain);
+  if(history!==null&&(history.id!==id||history.type!==type||history[assetKey]!==asset||!Array.isArray(history.reviews)))throw new Error('Stored review is unreadable.');
   const latest=history?.reviews.at(-1);
   const record=latest&&person(latest.by)&&date(latest.at?.slice(0,10))&&/^[a-f0-9]{64}$/.test(latest.basis??'')?latest:null;
   const input=normalize(record?.input,type);
   const decision=evaluate({...opts,dir,candidate,input,by:record?.by,reviewDay:date(record?.at?.slice(0,10))??dayOf(opts.now),storedBasis:record?.basis??null});
   if(record?.status!=='qualified'&&decision.status==='qualified'){decision.status='research-lead';decision.accountId=null;decision.reasons.push('explicit-new-review-required');}
-  return {id,type,[assetKey]:chain.id,decision,input,reviewToken:sha([decision.basis,history]),latestReview:record?{by:record.by,at:record.at}:null};
+  return {id,type,[assetKey]:asset,instrumentRef:chain.id,decision,input,reviewToken:sha([decision.basis,history]),latestReview:record?{by:record.by,at:record.at}:null};
 }
 export function readRecordedQualification({dir,id=null,rules=loadRules(),rubric=loadCollateralRubric(),reoRubric=loadReoRubric(),now=new Date()}){
   const all=candidates(dir).filter(c=>id===null||c.id===id);
@@ -164,7 +168,7 @@ export function reviewRecordedOpportunity({dir,id,input,by,expectedToken,rules=l
   const path=pathFor(dir,id),history=readJson(path,null),isLoan=candidate.type==='bank-loan';
   const record={by:person(by),at:new Date(now).toISOString(),input:clean,basis:result.basis,status:result.status,reasons:result.reasons,
     ...(isLoan?{loanReportedAsOf:result.reportedAsOf}:{propertyReportedAsOf:result.reportedAsOf})};
-  writeJson(path,{id,type:candidate.type,[isLoan?'loanId':'assetId']:candidate.chain.id,reviews:[...(history?.reviews??[]),record]});
+  writeJson(path,{id,type:candidate.type,[isLoan?'loanId':'assetId']:isLoan?candidate.chain.id:assetRef(candidate.chain),reviews:[...(history?.reviews??[]),record]});
   audit(dir,{type:'recorded_opportunity_review',reviewId:id,status:result.status,unresolvedCount:result.reasons.length});
   return result;
 }

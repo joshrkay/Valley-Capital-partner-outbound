@@ -17,7 +17,7 @@ import { setupIdentity,identityConfig,identityGroups,evidenceFor,identityToday }
 import { RECORDED_DEBT_REL } from '../src/origination-recorded-debt.mjs';
 import { newDealId } from '../src/deals.mjs';
 const now=new Date(identityToday+'T12:00:00Z'), loanRef='recorder:04013:ROOT-1', bankKey='fdic:9001';
-const rules={...loadRules(),config:identityConfig}, base=loadCollateralRubric();
+const rules={...loadRules(),config:{...loadRules().config,place:{...loadRules().config.place,...identityConfig.place}}}, base=loadCollateralRubric();
 const rubric={...base,approval:{version:base.version,by:'Synthetic Principal',on:identityToday}};
 const reo=loadReoRubric(), reoRubric={...reo,approval:{version:reo.version,by:'Synthetic Principal',on:identityToday},valueUsd:{min:1000000,max:12000000}};
 const propertyRefs=['parcel:04013:11111111'], account={id:'synthetic-bank',institutionKey:bankKey,type:'bank',name:'Invented Fixture Bank'};
@@ -80,7 +80,7 @@ test('release invalidates bank loan review; REO is distinct, unapproved by defau
  assert.equal(read(dir).decision.status,'research-lead');
  chain.status='foreclosed-recorded';chain.documents.push({documentNumber:'TRUSTEE-1',documentType:'trustees_deed',recordedOn:identityToday,rootRef:'ROOT-1',roles:[]});
  writeJson(path,snap);
- const reoId=newDealId('reo:'+loanRef);
+ const reoId=newDealId('reo:'+propertyRefs[0]);
  const p={...input,facts:{owner:pair('owner',bankKey,['title_report','current_deed']),authority:pair('authority',bankKey,['seller_authority','bank_document']),value:pair('value',5000000,['appraisal','bank_document'])}};
  const get=r=>read(dir,{id:reoId,reoRubric:r});
  assert.equal(get(reo).decision.status,'research-lead');
@@ -92,6 +92,18 @@ test('release invalidates bank loan review; REO is distinct, unapproved by defau
  assert.equal(accepted.loanFit,undefined);
  const history=readJson(join(dir,'opportunities','reviews',reoId+'.json'));
  assert.equal(history.loanId,undefined);
- assert.equal(history.assetId,loanRef);
+ assert.equal(history.assetId,propertyRefs[0]);
  assert.equal(history.reviews.at(-1).loanReportedAsOf,undefined);
 }));
+test('private UOW carries the exact review and source scope, no candidate/model load includes its review',async()=>{
+  const {recordedQualificationLoads,LOADS,covers,withUnitOfWork,snapshotFromDir}=await import('../src/uow.mjs');
+  const root=mkdtempSync(join(tmpdir(),'recorded-uow-'));
+  try{
+    const {dir}=setupIdentity(root);
+    const path='opportunities/reviews/'+id+'.json', loads=recordedQualificationLoads(id);
+    assert.ok(loads.includes(path));assert.ok(!loads.includes('opportunities/reviews/'));
+    for(const [name,prefixes] of Object.entries(LOADS))assert.ok(!prefixes.some(p=>covers(p,path)),name);
+    const {result,plan}=await withUnitOfWork({load:async p=>snapshotFromDir(dir,p),flush:async()=>assert.fail('unexpected write')},loads,d=>read(d));
+    assert.equal(result.decision.status,'research-lead'); assert.equal(plan.docs.length,0);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
