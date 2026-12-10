@@ -8,7 +8,8 @@ export default async function Page({searchParams}){
   if(data.kind==='denied')return <NotAuthorized email={data.email}/>;
   if(data.kind==='error')return <Problem text={data.text}/>;
   const rows=Array.isArray(data.d)?data.d:[data.d];
-  return <><ContextOnlyBanner/><PageHead title="Bank debt &amp; REO review" sub="Private principal evidence reconciliation"/>
+  return <><ContextOnlyBanner/><PageHead icon="dollar" tone="t-sale" eyebrow="Market / Opportunities" title="Bank debt &amp; REO review" lede="Private principal evidence reconciliation"/>
+    <div className="page">
     <p><a href="/opportunities">Back to opportunities</a></p>
     <Note tone="info">A recorded beneficiary is not a verified current debt owner. REO needs a distinct approved property rubric and current owner/seller proof; no loan facts are inferred. No account creation or send.</Note>
     {!rows.length&&<p>No authorized recorded chains available for review.</p>}
@@ -24,5 +25,6 @@ export default async function Page({searchParams}){
         <p><button type="submit">Save principal evidence review</button></p>
       </form>}
     </section>)}
+    </div>
   </>;
 }
