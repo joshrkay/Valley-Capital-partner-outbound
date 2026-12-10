@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Command line for the three outbound agents. Prospect data lives in $OUTBOUND_DATA_DIR (outside the repo); nothing here can send a message.
 import { join } from 'node:path';
-import { dataDir } from './src/paths.mjs';
+import { dataDir, insideRepo } from './src/paths.mjs';
 import { loadRules } from './src/rules.mjs';
 import { readJson, readJsonl, writeJson, readText, listFiles, exists, safeId, audit } from './src/store.mjs';
 import { runFdic } from './src/sources/fdic.mjs';
@@ -30,6 +30,7 @@ import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
 import { importMaricopa } from './src/origination-assessor.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
+import { importMarketEvidence } from './src/opportunities-market.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
 import { readPaper, renderPaper, paperPath } from './src/paper.mjs';
@@ -75,6 +76,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities list                    private, read-only property-first research leads from stored data
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -525,13 +527,20 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if (sub === 'market-import') {
+      const file=need(flags,'from-file');
+      if(insideRepo(file))throw new Error('The benchmark import file must be outside the repository.');
+      let payload;
+      try {payload=JSON.parse(readFileSync(file,'utf8'));}catch{throw new Error('The benchmark import file could not be read as JSON.');}
+      return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
+    }
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'collateral') {
       const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | import-maricopa --file FILE --manifest FILE');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | market-import --from-file PATH --by NAME | import-maricopa --file FILE --manifest FILE');
     return out(readOpportunities(dir, { rules }));
   }
 

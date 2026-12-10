@@ -7,7 +7,7 @@ import { readJson } from './store.mjs';
 import { loadRules } from './rules.mjs';
 import { readMaricopa } from './origination-assessor.mjs';
 import { collateralFitGate, loadCollateralRubric, collateralReviewId } from './opportunities-collateral.mjs';
-import { CODES } from './sources/edgar.mjs';
+import { CODES } from './edgar-codes.mjs';
 
 export const CMBS_LOANS_REL = 'sources/edgar/loans.json';
 export const RESEARCH_LEAD = 'research-lead';
