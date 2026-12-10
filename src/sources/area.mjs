@@ -160,7 +160,11 @@ export async function runArea({ dir, rules, metros, env = process.env, key = nul
 // Four requests (Colorado counties, all ZIP areas capped, the CBP total for Colorado's counties, the CBP hotel row for ZIPs). Prints header names, row counts,
 // the flag letters seen and how many of each jam code, and nothing else: no value of any row, no URL, no key.
 const JAMS = ['-666666666', '-999999999', '-888888888', '-222222222', '-333333333', '-555555555'];
-const HEADER_NAME = /^[A-Za-z0-9_]{1,40}$/;
+// A header name is letters, digits and underscores, with single spaces between words (the geography columns are "zip code tabulation area" and "zip code"); a key
+// cannot hold a space, so a name with one cannot be the key. At most 40 characters.
+const HEADER_NAME = /^(?=.{1,40}$)[A-Za-z0-9_]+(?: [A-Za-z0-9_]+)*$/;
+// The annotation values the spike may print, from a fixed list; any other value in an annotation column is only counted.
+const ANNOTATIONS = new Set(['median-', 'median+', '*****', '***', '**', '(X)', '-', 'N']);
 const FLAG_LETTERS = /^[A-Z]{1,2}$/;
 export async function spikeArea({ rules, metros, key, fetchImpl = globalThis.fetch, sleep = realSleep, capBytes = 3_000_000 }) {
   assertKey(key);
@@ -177,16 +181,20 @@ export async function spikeArea({ rules, metros, key, fetchImpl = globalThis.fet
     try {
       const r = await getText(`${rules.endpoint}/${req.path}`, { ...requestParams(req), key }, httpOpts(rules, { fetchImpl, sleep, pace, maxBytes: capBytes }));
       const text = r.text;
-      let header = null, rowCount = null, flags = {}, other = 0, jams = {};
+      let header = null, rowCount = null, flags = {}, other = 0, annotations = {}, otherAnn = 0, jams = {};
       if (!r.truncated) {
         try {
           const json = JSON.parse(text);
           header = Array.isArray(json[0]) ? json[0] : null; rowCount = json.length - 1;
           (header ?? []).forEach((h, i) => {
-            if (typeof h === 'string' && /^(?:[A-Za-z0-9]+_(?:F|N)|[A-Za-z0-9_]+(?:EA|MA)|EMP_N)$/.test(h) && HEADER_NAME.test(h)) {
-              const seen = new Set(json.slice(1).map((row) => row[i]).filter((v) => v !== null && v !== ''));
-              flags[h] = [...seen].filter((v) => typeof v === 'string' && FLAG_LETTERS.test(v)).sort();
-              other += [...seen].filter((v) => !(typeof v === 'string' && FLAG_LETTERS.test(v))).length;
+            if (typeof h !== 'string' || !HEADER_NAME.test(h)) return;
+            const seen = () => new Set(json.slice(1).map((row) => row[i]).filter((v) => v !== null && v !== ''));
+            if (/^(?:[A-Za-z0-9]+_(?:F|N)|EMP_N)$/.test(h)) {
+              flags[h] = [...seen()].filter((v) => typeof v === 'string' && FLAG_LETTERS.test(v)).sort();
+              other += [...seen()].filter((v) => !(typeof v === 'string' && FLAG_LETTERS.test(v))).length;
+            } else if (/^[A-Za-z0-9_]+(?:EA|MA)$/.test(h)) {
+              annotations[h] = [...seen()].filter((v) => typeof v === 'string' && ANNOTATIONS.has(v)).sort();
+              otherAnn += [...seen()].filter((v) => !(typeof v === 'string' && ANNOTATIONS.has(v))).length;
             }
           });
           for (const row of json.slice(1)) for (const v of row) if (JAMS.includes(String(v))) jams[String(v)] = (jams[String(v)] ?? 0) + 1;
@@ -196,7 +204,7 @@ export async function spikeArea({ rules, metros, key, fetchImpl = globalThis.fet
         header = m ? m[1].split(',').map((x) => x.trim().replace(/^"|"$/g, '')) : null;
         rowCount = (text.match(/\],\s*\[/g) ?? []).length;
       }
-      shapes.push({ request: req.id, header: header ? names(header) : null, rows: rowCount, capped: !!r.truncated, flagLetters: flags, otherFlagValues: other, jamCounts: jams });
+      shapes.push({ request: req.id, header: header ? names(header) : null, rows: rowCount, capped: !!r.truncated, flagLetters: flags, otherFlagValues: other, annotations, otherAnnotationValues: otherAnn, jamCounts: jams });
     } catch (e) { shapes.push({ request: req.id, error: failure(e, key) }); }
   }
   return scrubDeep({ outcome: 'spike', requests: pick.length, shapes, written: 0 }, key);

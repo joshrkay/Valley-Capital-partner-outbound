@@ -1,7 +1,7 @@
 // The area around the property (docs/area.md): survey estimates for the ZIP area and the county from the Census tables pulled once for everyone. Each figure shows its
 // value, its margin of error, the survey period and the table it came from, with a "Wide margin" chip when the margin is large; a figure the Census did not publish says
 // why, never 0. The Census notice and the caveat show every time. Nothing here is a recommendation, and nothing is guessed from a city or a street.
-import { AREA_NOTICE, AREA_CAVEAT, NOT_LOADED, UNREADABLE, RULES_UNREADABLE, MIXED_PERIODS, WIDE, MARGIN_WORDS, MEASURE_TITLE, shown, measureShown, cbpRows, vintageWords, dateOf, locationWords } from '../../../lib/deals-area.mjs';
+import { AREA_NOTICE, AREA_CAVEAT, NOT_LOADED, UNREADABLE, RULES_UNREADABLE, FIGURES_UNREADABLE, MIXED_PERIODS, WIDE, MARGIN_WORDS, MEASURE_TITLE, shown, measureShown, cbpRows, vintageWords, dateOf, locationWords } from '../../../lib/deals-area.mjs';
 import { Chip, Note } from '../../ui.jsx';
 
 function Facts({ facts, vintage }) {
@@ -61,7 +61,7 @@ export default function AreaPanel({ d }) {
       <h2 id="h-area">The area</h2>
       <Note tone="info" role="note"><span>{AREA_NOTICE}</span></Note>
       <p className="muted small">{AREA_CAVEAT}</p>
-      {d.areaRulesFailed ? <p className="muted">{RULES_UNREADABLE}</p> : d.areaFailed ? <p className="muted">{UNREADABLE}</p> : !area ? <p className="muted">{NOT_LOADED}</p> : (
+      {d.areaRulesFailed ? <p className="muted">{RULES_UNREADABLE}</p> : d.areaFiguresFailed ? <p className="muted">{FIGURES_UNREADABLE}</p> : d.areaFailed ? <p className="muted">{UNREADABLE}</p> : !area ? <p className="muted">{NOT_LOADED}</p> : (
         <>
           {area.stale ? <Note tone="warn" role="note"><span>These tables are three years old or more. A newer vintage may be out.</span></Note> : null}
           {area.refreshing ? <p className="muted small">Some of these figures are being refreshed: a stored document is from another vintage than the state record.</p> : null}

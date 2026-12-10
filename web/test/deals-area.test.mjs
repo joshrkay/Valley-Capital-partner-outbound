@@ -163,3 +163,40 @@ test('reading the deal page and the board changes no document, and the area pane
     assert.doesNotMatch(text, /\bfetch\b|api\.census\.gov|CENSUS_API_KEY/, `${f} reaches out or names the key`);
   }
 });
+
+test('an area rule file that cannot be read says so on the page and the board, and nothing else says it; any other failure of the figures has its own line; neither repeats an error message', async () => {
+  const { RULES_UNREADABLE, FIGURES_UNREADABLE } = await import('../lib/deals-area.mjs');
+  const w = await world();
+  const panel = readFileSync(join(WEB, 'app/deals/[id]/area-panel.jsx'), 'utf8');
+  assert.match(panel, /d\.areaRulesFailed \? <p className="muted">\{RULES_UNREADABLE\}<\/p> : d\.areaFiguresFailed \? <p className="muted">\{FIGURES_UNREADABLE\}<\/p>/);
+  // The rule file is not valid, or is not JSON: loadAreaRules throws, with a message that must not appear anywhere.
+  for (const loader of [() => { throw new Error('area.json is not valid: SECRET-MARKER-ONE'); }, () => JSON.parse('{ not json SECRET-MARKER-ONE')]) {
+    const p = await ops.dealPage(w.client, w.id, { now: NOW, rest: w.rest, loadAreaRules: loader });
+    assert.deepEqual([p.area, p.areaRulesFailed, p.areaFiguresFailed, p.areaFailed], [null, true, false, false]);
+    assert.equal(p.grade.parts.place.components.find((c) => c.id === 'areaJobBase').reason, 'Area facts are not loaded.');
+    const b = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest, loadAreaRules: loader });
+    assert.equal(b.areaFailed, true);
+    assert.ok(!JSON.stringify([p, b]).includes('SECRET-MARKER-ONE'), 'no error message is repeated');
+  }
+  // The rules load but the figures fail (reading a stored document throws): its own line, not the rules line.
+  const broken = { ...w.client, load: async (prefixes) => { const snap = await w.client.load(prefixes); return prefixes.some((x) => x.startsWith('area/')) ? { ...snap, docs: new Proxy({}, { get() { throw new Error('SECRET-MARKER-TWO'); } }) } : snap; } };
+  const q = await ops.dealPage(broken, w.id, { now: NOW, rest: w.rest });
+  assert.deepEqual([q.area, q.areaRulesFailed, q.areaFiguresFailed], [null, false, true]);
+  assert.equal(FIGURES_UNREADABLE, 'The area figures could not be read.');
+  assert.notEqual(FIGURES_UNREADABLE, RULES_UNREADABLE);
+  assert.ok(!JSON.stringify(q).includes('SECRET-MARKER-TWO'));
+  assert.equal((await ops.boardPage(broken, { params: {}, now: NOW, rest: w.rest })).areaFailed, true);
+});
+
+test('the panel wording for an unusable figure that still has a value: the value, its margin and the reason, never a bare dash', async () => {
+  const { judge } = await import('../../src/area.mjs');
+  const unusable = judge(0.05, 0.2, { wideFrom: 0.3, unusableFrom: 1 }, 0.06);
+  assert.equal(unusable.ok, false);
+  const x = measureShown('rentalVacancy', unusable);
+  assert.deepEqual([x.value, x.margin], ['5.0%', '± 20.0 points']);
+  assert.match(x.why, /^The margin of error is 400 percent of the figure and 333 percent of the component's scale/);
+  const panel = readFileSync(join(WEB, 'app/deals/[id]/area-panel.jsx'), 'utf8');
+  assert.match(panel, /x\.why && !x\.value \? .* : x\.why \? <><td className="num">\{x\.value\}<\/td><td>\{x\.margin\}\. <span className="muted">\{x\.why\}<\/span><\/td><\/>/);
+  const none = measureShown('rentalVacancy', { ok: false, reason: 'no ZIP code recorded for this deal' });
+  assert.deepEqual([none.value, none.why], [null, 'No ZIP code recorded for this deal.']);
+});

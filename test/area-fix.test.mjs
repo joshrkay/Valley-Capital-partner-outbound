@@ -96,12 +96,14 @@ test('the spike prints only whitelisted header names, counts and single capital 
   const out = await spikeArea({ rules, metros, key: KEY, fetchImpl: nasty, sleep: async () => {} });
   const text = JSON.stringify(out);
   assert.ok(!text.includes(KEY));
-  const NAME = /^[A-Za-z0-9_]{1,40}$/;
+  const NAME = /^(?=.{1,40}$)[A-Za-z0-9_]+(?: [A-Za-z0-9_]+)*$/;
+  const ANN = ['median-', 'median+', '*****', '***', '**', '(X)', '-', 'N'];
   for (const s of out.shapes) {
     assert.ok(Number.isInteger(s.rows) || s.rows === null);
-    assert.ok(Object.keys(s).every((k) => ['request', 'header', 'rows', 'capped', 'flagLetters', 'otherFlagValues', 'jamCounts', 'error'].includes(k)));
+    assert.ok(Object.keys(s).every((k) => ['request', 'header', 'rows', 'capped', 'flagLetters', 'otherFlagValues', 'annotations', 'otherAnnotationValues', 'jamCounts', 'error'].includes(k)));
     if (s.header) { assert.ok(s.header.names.every((n) => NAME.test(n))); assert.ok(Number.isInteger(s.header.otherNames)); }
     for (const letters of Object.values(s.flagLetters ?? {})) assert.ok(letters.every((l) => /^[A-Z]{1,2}$/.test(l)));
+    for (const vals of Object.values(s.annotations ?? {})) assert.ok(vals.every((v) => ANN.includes(v)));
     for (const [k, v] of Object.entries(s.jamCounts ?? {})) assert.ok(/^-\d{9}$/.test(k) && Number.isInteger(v));
   }
   const cbpShape = out.shapes.find((s) => s.request.startsWith('cbp:zip'));
@@ -305,4 +307,59 @@ test('a saved run says its area components are not part of it; the key scrub is 
   const st = JSON.parse(readFileSync(join(dir, STATE_PATH), 'utf8'));
   assert.deepEqual([st.acs5.requests, st.cbp.requests], [6, 30]);
   assert.equal(requestList(rules, metros).length, 36);
+});
+
+test('the spike shows what it exists to show: geography column names with their spaces, and annotation values from a fixed list; anything else is only counted', async () => {
+  const { spikeArea } = await import('../src/sources/area.mjs');
+  const { respond } = await import('./area-fake.mjs');
+  const base = fakeCensus();
+  const fetchImpl = async (input, init) => {
+    const r = await base.fetchImpl(input, init);
+    if (!String(input).includes('/acs/acs5?') || !String(input).includes('zip')) return r;
+    const json = JSON.parse(await r.text());
+    const i = json[0].indexOf('B25064_001EA'), j = json[0].indexOf('B25064_001MA');
+    json.slice(1).forEach((row, n) => { row[i] = ['median+', '***', `key=${KEY}`, 'free text'][n % 4]; row[j] = n % 2 ? '**' : 'zzz'; });
+    return respond(200, json);
+  };
+  const out = await spikeArea({ rules, metros, key: KEY, fetchImpl, sleep: async () => {} });
+  const z = out.shapes.find((s) => s.request === 'acs5:zcta');
+  assert.ok(z.header.names.includes('zip code tabulation area'), 'a geography column name with spaces is shown');
+  assert.deepEqual(z.annotations.B25064_001EA, ['***', 'median+']);
+  assert.deepEqual(z.annotations.B25064_001MA, ['**']);
+  assert.ok(z.otherAnnotationValues >= 3);
+  const text = JSON.stringify(out);
+  assert.ok(!text.includes(KEY) && !text.includes('free text') && !text.includes('zzz'));
+  const cbp = out.shapes.find((s) => s.request === 'cbp:zip:721');
+  assert.ok(cbp.header.names.includes('zip code'));
+});
+
+test('the page-side boundaries of the judgement with a scale: a share of exactly 0.30 is normal, just above is wide, 1.00 is not used; and a thrown error\'s message is never repeated', async () => {
+  // Both shares 0.30 exactly: normal; just over on both: wide. (The smaller share decides: with a figure of 10 and a scale of 10, margin 3 is 0.30 of each.)
+  assert.deepEqual([judge(10, 3, M, 10).ok, judge(10, 3, M, 10).wide], [true, false]);
+  assert.deepEqual([judge(10, 3.001, M, 10).ok, judge(10, 3.001, M, 10).wide], [true, true]);
+  // A zero figure is judged by the scale alone: 1.5 over a scale of 5 is exactly 0.30.
+  assert.equal(judge(0, 1.5, M, 5).wide, false);
+  assert.equal(judge(0, 1.501, M, 5).wide, true);
+  // Not used from 1.00 on the smaller share.
+  assert.equal(judge(0, 5, M, 5).ok, false);
+  assert.equal(judge(0, 4.999, M, 5).ok, true);
+  assert.equal(judge(10, 10, M, 10).ok, false);
+  assert.equal(judge(10, 9.999, M, 10).ok, true);
+  // The smaller of the two decides: a margin that is large against a small figure is judged by the (wide) scale, and one that is small against the figure by the figure.
+  assert.equal(judge(1, 0.9, M, 1000).wide, false);
+  assert.equal(judge(1, 0.9, M, 1).wide, true);
+  assert.equal(judge(1000, 0.9, M, 0.5).wide, false, 'the figure share (0.0009) is the smaller');
+  // The same through areaFor with scales (the page's path): rental vacancy 0.047184 +/- 0.019542 is wide against 0.06, normal against a scale of 0.2.
+  const docs = new Map([[STATE_PATH, { schema: 1, acs5: { vintage: 2024, complete: true }, cbp: { vintage: 2023 } }], ['area/acs/zcta/802.json', { geos: { '80202': { B25004_002: [310, 130], B25004_003: [60, 41], B25003_003: [6200, 410] } } }]]);
+  const at = (scales) => areaFor({ zip: '80202' }, (p) => docs.get(p) ?? null, rules, metros, { now: '2026-12-10', scales }).measures.rentalVacancy;
+  assert.equal(at({ rentalVacancy: 0.06 }).wide, true);
+  assert.equal(at({ rentalVacancy: 0.2 }).wide, false);
+  // A network failure's sentence never repeats the error's own message.
+  const dir = makeDir();
+  const boom = async () => { throw new Error(`socket closed MARKER-${KEY.slice(0, 8)}-XYZ`); };
+  const r = await runArea({ dir, rules, metros, key: KEY, fetchImpl: boom, now: NOW, sleep: async () => {} });
+  const all = [JSON.stringify(r), everything(dir)].join('\n');
+  assert.ok(!all.includes('MARKER-') && !all.includes('socket closed'), 'the thrown message is nowhere');
+  assert.equal(r.outcome, 'failed');
+  assert.ok(r.errors.every((e) => /The request failed \(a network error\)/.test(e)));
 });

@@ -9,6 +9,7 @@ export const OUTSIDE_STATES = 'ZIP areas are stored only for AZ, CA, CO, NV and 
 export const OUTSIDE_COUNTIES = 'County figures are stored only for the counties of the six metros, so none are shown for this county.';
 export const NOT_LOADED = 'Area facts are not loaded: the Census tables have not been pulled into this tool yet, so nothing about the area is shown and the three area components of the grade do not apply.';
 export const RULES_UNREADABLE = 'The area rules (area.json) could not be read, so nothing about the area is shown and the three area components of the grade read as not loaded. The rest of the page is unaffected.';
+export const FIGURES_UNREADABLE = 'The area figures could not be read.';
 export const UNREADABLE = 'The area facts could not be read just now, so nothing about the area is shown and the three area components of the grade read as not loaded. The rest of the page is unaffected.';
 export const MIXED_PERIODS = 'The job count is County Business Patterns 2023 and the population is the American Community Survey 2020-2024, so jobs per resident mixes two periods.';
 export const SAVED_RUN_LINE = 'A saved run\'s place grade does not include area facts, so it can differ from the live grade.';

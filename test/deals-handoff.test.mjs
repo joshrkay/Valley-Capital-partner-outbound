@@ -307,6 +307,15 @@ export function importProblems(rel, text) {
   // The bare words that reach the network or the platform without an import: any use of the identifier fetch (fetch.call, const f = fetch, globalThis.fetch).
   for (const m of bare.matchAll(/\b(getBuiltinModule|process\s*\.\s*binding|EventSource|fetch)\b/g)) out.push(`${rel} uses ${m[1].replace(/\s+/g, '')}`);
   for (const m of code.matchAll(/\bnew\s+Function\s*\(/g)) out.push(`${rel} uses new Function`);
+  // The `engine` identifier may appear in a deal-side file only as the import of the loader and as an immediate call with a string literal that starts 'src/': never
+  // an alias, `.call`, `.map(engine)`, `Reflect.apply`, a `globalThis[...]` lookup, or `import.meta.resolve`. (A computed property name is still out of reach of reading source.)
+  for (const m of bare.matchAll(/\bengine\b/g)) {
+    const before = bare.slice(Math.max(0, m.index - 40), m.index), after = bare.slice(m.index + 6);
+    const importLine = /import\s*\{[^}]*$/.test(before) && /^\s*[,}]/.test(after);
+    const call = /^\s*\(\s*(['"`])src\//.test(code.slice(m.index + 6));   // `code` and `bare` have the same offsets: only the inside of strings differs
+    if (!importLine && !call) out.push(`${rel} uses the engine loader other than as a call with a string literal starting 'src/'`);
+  }
+  for (const m of bare.matchAll(/\bReflect\s*\.\s*apply\b|\bglobalThis\s*\[|\bimport\.meta\.resolve\b/g)) out.push(`${rel} uses ${m[0].replace(/\s+/g, '')}`);
   for (const m of code.matchAll(/\bengine\s*\(\s*([^)]*)\)/g)) { const a = m[1].trim(); if (!/^(['"])src\/[A-Za-z0-9_./-]+\1$/.test(a)) out.push(`${rel} calls engine() with ${a.slice(0, 30)}, not a plain src path`); }
   for (const m of code.matchAll(/['"`](src\/[A-Za-z0-9_./-]+\.mjs)['"`]/g)) if (!ENGINE_OK.has(m[1]) && !IMPORT_OK.has(m[1])) out.push(`${rel} names ${m[1]}`);
   return out;
@@ -365,6 +374,13 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
     ['src/dealfields.mjs', "const u = new URL('https://example.test');"],
     ['web/lib/deals-ops.mjs', "import { runArea } from '../../src/sources/area.mjs';"],
     ['web/lib/deals-ops.mjs', "const m = await import(`../../src/sources/area.mjs`);"],
+    ['web/lib/deals-ops.mjs', "const E = engine;\nconst m = await E('src/uow.mjs');"],
+    ['web/lib/deals-ops.mjs', "const m = await engine.call(null, 'src/uow.mjs');"],
+    ['web/lib/deals-ops.mjs', "const all = await Promise.all(['src/uow.mjs'].map(engine));"],
+    ['web/lib/deals-ops.mjs', "const m = await Reflect.apply(engine, null, ['src/uow.mjs']);"],
+    ['web/lib/deals-ops.mjs', "const m = await globalThis['eng' + 'ine']('src/uow.mjs');"],
+    ['web/lib/deals-view.mjs', "const u = import.meta.resolve('../../src/model.mjs');"],
+    ['web/lib/deals-ops.mjs', "const m = await engine('web/x.mjs');"],
     ['web/lib/deals-ops.mjs', "const m = await import('../../src/sources/area.mjs?v=1');"],
     ['web/lib/deals-area.mjs', "const m = await engine(['src', 'sources/area.mjs'].join('/'));"],
     ['web/app/deals/[id]/area-panel.jsx', "import { createRequire } from 'node:module';"],
@@ -378,11 +394,13 @@ test('the deal-side modules and the deals pages import only the allow-list; a mo
     ['web/lib/deals-ops.mjs', "await globalThis.fetch('https://example.test');"],
     ['web/lib/deals-ops.mjs', "const g = globalThis;\nconst h = g.fetch;"],
   ];
+  // The ways the loader is used today are fine: the import, and a call with a literal starting 'src/'.
+  for (const [rel, text] of [['web/lib/deals-ops.mjs', "import { engine } from './engine.mjs';\nconst a = await engine('src/uow.mjs');\nconst b = await engine('src/area.mjs');"]]) assert.deepEqual(importProblems(rel, text), [], text);
   // Words in strings and comments are not code: they are not flagged.
   for (const [rel, text] of [['src/deals.mjs', "const w = 'we do not fetch anything or use EventSource';"], ['src/deals.mjs', '// fetch it later\nconst x = 1;'], ['src/deals.mjs', 'const t = `fetch ${1}`;']]) assert.deepEqual(importProblems(rel, text), [], text);
   for (const [rel, text] of BAD) assert.notDeepEqual(importProblems(rel, text), [], `${rel}: ${text}`);
   // And ordinary imports are not flagged.
-  for (const [rel, text] of [['src/deals.mjs', "const later = () => import('./store.mjs');"], ['web/lib/deals-ops.mjs', "const x = await import('node:fs');"], ['src/deals.mjs', "import { join } from 'node:path';\nimport { readJson } from './store.mjs';\nimport { underwrite } from './underwrite.mjs';"], ['web/app/deals/page.jsx', "import { requirePrincipal } from '../../lib/session.mjs';\nimport { listData } from '../../lib/deals-pages.mjs';\nimport { Chip } from '../ui.jsx';"], ['web/lib/deals-ops.mjs', "const [a, b] = await Promise.all(['src/uow.mjs', 'src/deals.mjs'].map(engine));"]]) assert.deepEqual(importProblems(rel, text), [], text);
+  for (const [rel, text] of [['src/deals.mjs', "const later = () => import('./store.mjs');"], ['web/lib/deals-ops.mjs', "const x = await import('node:fs');"], ['src/deals.mjs', "import { join } from 'node:path';\nimport { readJson } from './store.mjs';\nimport { underwrite } from './underwrite.mjs';"], ['web/app/deals/page.jsx', "import { requirePrincipal } from '../../lib/session.mjs';\nimport { listData } from '../../lib/deals-pages.mjs';\nimport { Chip } from '../ui.jsx';"]]) assert.deepEqual(importProblems(rel, text), [], text);
 });
 
 test('no file under src/ uses a dynamic import or require with an argument that is not a plain string, and it stays that way', () => {

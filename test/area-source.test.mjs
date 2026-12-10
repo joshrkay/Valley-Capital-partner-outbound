@@ -200,7 +200,7 @@ test('the spike prints shapes only: header names, row counts, flag letters and j
   const text = JSON.stringify(r);
   assert.ok(!text.includes(KEY));
   assert.ok(r.shapes[0].header.names.includes('B25064_001E') && r.shapes[0].header.otherNames === 0 && r.shapes[0].rows === 11 && r.shapes[3].flagLetters.EMP_F.includes('D'), JSON.stringify(r.shapes[3].flagLetters));
-  for (const s of r.shapes) assert.deepEqual(Object.keys(s).sort(), ['capped', 'flagLetters', 'header', 'jamCounts', 'otherFlagValues', 'request', 'rows'].sort());
+  for (const s of r.shapes) assert.deepEqual(Object.keys(s).sort(), ['capped', 'annotations', 'flagLetters', 'header', 'jamCounts', 'otherAnnotationValues', 'otherFlagValues', 'request', 'rows'].sort());
   assert.deepEqual(readdirSync(dir), [], 'nothing is written');
 });
 

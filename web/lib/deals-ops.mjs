@@ -8,7 +8,8 @@ import * as board from './deals-board.mjs';
 
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
 const mods = async () => {
-  const [uow, deals, fields, uw, comps, grade, area] = await Promise.all(['src/uow.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs', 'src/area.mjs'].map(engine));
+  // Each module is loaded by name, with a string literal, so a source scan can see exactly which engine modules this file reaches (test/deals-handoff.test.mjs).
+  const [uow, deals, fields, uw, comps, grade, area] = await Promise.all([engine('src/uow.mjs'), engine('src/deals.mjs'), engine('src/dealfields.mjs'), engine('src/underwrite.mjs'), engine('src/comps.mjs'), engine('src/dealgrade.mjs'), engine('src/area.mjs')]);
   return { uow, deals, fields, uw, comps, grade, area };
 };
 const todayOf = (now) => now.toISOString().slice(0, 10);
@@ -26,19 +27,21 @@ const plain = (errors) => errors.join(' ');
 // The Census area documents (docs/area.md) a page needs: ONE separate read-only load of exactly the paths for the ZIPs and counties in view, through the principal's
 // own reader, never in a unit of work with deals/. A failed read is `failed: true` and the area components then read as "not loaded": the page still renders and
 // says the area facts could not be read.
-export async function areaLoad(client, places) {
+export async function areaLoad(client, places, { loadRules = null } = {}) {
   const { uow } = await mods();
   try {
     const snap = await client.load(uow.areaLoadsFor(places));
-    return { failed: false, read: (p) => { const d = snap.docs[p]; return d && typeof d === 'object' && !Array.isArray(d) ? d : null; } };
-  } catch { return { failed: true, read: () => null }; }
+    return { failed: false, loadRules, read: (p) => { const d = snap.docs[p]; return d && typeof d === 'object' && !Array.isArray(d) ? d : null; } };
+  } catch { return { failed: true, loadRules, read: () => null }; }
 }
 export const placeOf = (deal) => ({ zip: deal?.property?.zip?.value ?? null, county: deal?.property?.county?.value ?? null });
 // The area for one deal from what was loaded: null when no tables are stored, the rules cannot be read, or the load failed.
 // `scales`: the width of each graded component's scale, so the page judges a margin the way the grade does (docs/area.md). A rule file that cannot be read is
 // told apart from tables that have not been pulled: `loaded.rulesFailed`.
 function areaOfDeal(m, loaded, deal, t, scales = {}) {
-  try { return m.area.areaFor(placeOf(deal), loaded.read, m.area.loadAreaRules(), m.fields.metroList(), { now: t, scales }); } catch { loaded.rulesFailed = true; return null; }
+  let areaRules;
+  try { areaRules = (loaded.loadRules ?? m.area.loadAreaRules)(); } catch { loaded.rulesFailed = true; return null; }   // only a failure of the rule file says "the area rules could not be read"
+  try { return m.area.areaFor(placeOf(deal), loaded.read, areaRules, m.fields.metroList(), { now: t, scales }); } catch { loaded.figuresFailed = true; return null; }   // anything else: its own line, and no error text
 }
 
 // ---- The bank rows the holder part reads ------------------------------------------------------------------------------------------------------------------
@@ -77,7 +80,7 @@ function gradeOfDeal(m, { deal, result, rules, c, banks, gi, t, area = null }) {
 export const gradeIsIncomplete = (g) => !g || g.unavailable === true || g.overall?.status !== 'ok';
 
 // ---- The list -----------------------------------------------------------------------------------------------------------------------
-export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
+export async function dealsList(client, { now = new Date(), rest = null, loadGrade = null, calculate = null, loadAreaRules = null } = {}) {
   const M = await mods();
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
@@ -92,12 +95,12 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   const gi = gradeInputs(grade, loadGrade);
   const c = comps.buildComps({ loans: snap.docs['sources/edgar/loans.json'] ?? {}, rules: rules.comps, now: t });
   const banks = await bankRows(rest, rows.map(certOf));
-  const areaDocs = await areaLoad(client, rows.map(placeOf));
+  const areaDocs = await areaLoad(client, rows.map(placeOf), { loadRules: loadAreaRules });
   const gradeOf = (d, result) => gradeOfDeal({ uow, deals, fields, uw, comps, grade }, { deal: d, result, rules, c, banks, gi, t, area: areaOfDeal(M, areaDocs, d, t) });
   // The calculator runs once per deal and its result is shared by the summary and the grade.
   const rowsOut = rows.map((d) => { try { if (d.unreadable || st.historyProblem(d)) throw new Error('unreadable'); const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: titleSafe(fields, d), summary: null, grade: null }; } });
   return {
-    today: todayOf(now), areaFailed: areaDocs.failed || !!areaDocs.rulesFailed, rows: rowsOut,
+    today: todayOf(now), areaFailed: areaDocs.failed || !!areaDocs.rulesFailed || !!areaDocs.figuresFailed, rows: rowsOut,
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label })),
   };
@@ -105,7 +108,7 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null } = {}) {
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null } = {}) {
   const M = await mods();
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
@@ -124,7 +127,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   // The grade: today's, from the deal, today's run, the comparables and the bank row read through the principal's own reader; or, for a saved run, its
   // frozen place and position parts with the holder part read live now. Recomputed on every read; stored nowhere on the deal.
   const gi = gradeInputs(grade, loadGrade);
-  const areaDocs = await areaLoad(client, [placeOf(deal)]);   // a separate read-only load, never in a unit of work with deals/
+  const areaDocs = await areaLoad(client, [placeOf(deal)], { loadRules: loadAreaRules });   // a separate read-only load, never in a unit of work with deals/
   const spanOf = (id) => { const c = gi?.rules?.place?.components?.[id]; return c ? Math.abs(c.best - c.worst) : null; };
   const scales = gi ? { rentalVacancy: spanOf('areaRentalTightness'), incomeRatio: spanOf('areaIncome'), jobsPerResident: spanOf('areaJobBase') } : {};
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
@@ -144,7 +147,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
@@ -219,10 +222,10 @@ function moveOptions(st, deal, checks, gradeIncomplete) {
   });
 }
 
-export async function boardPage(client, { params = {}, now = new Date(), rest = null, loadGrade = null, calculate = null } = {}) {
+export async function boardPage(client, { params = {}, now = new Date(), rest = null, loadGrade = null, calculate = null, loadAreaRules = null } = {}) {
   const { grade } = await mods();
   const st = await engine('src/dealstages.mjs');
-  const list = await dealsList(client, { now, rest, loadGrade, calculate });
+  const list = await dealsList(client, { now, rest, loadGrade, calculate, loadAreaRules });
   const query = board.readBoardQuery(params, { stages: st.STAGES, metros: list.metros.map((m) => m.cbsa), types: list.types.map((t) => t.key) });
   const gi = gradeInputs(grade, loadGrade);
   const checks = st.checksOf(gi?.rules);
