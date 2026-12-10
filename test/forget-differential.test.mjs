@@ -64,6 +64,10 @@ const textsFor = (name) => {
     `https://samplebank.test/team/${f}${l}`, `(https://samplebank.test/team/${f[0]}${l}).`, `www.samplebank.test/${f[0]}${l}`, `https://x.test/in/${f}-${l}-12ab`,
     `https://samplebank.test/wealth/${l}`, `https://samplebank.test/${f[0]}${l}?x=1#top`, `see https://samplebank.test/trust, https://samplebank.test/lender; and ${full}`,
     `https://samplebank.test/${l}/${f}`, `https://samplebank.test/about/${f[0]}${l}`, `https://samplebank.test/team/${l}${f[0]}.html`,
+    // A colleague whose name is the requester's two words reversed ("Sam Jordan" for "Jordan Sample"): never read.
+    `https://samplebank.test/team/${l[0]}-${f}`, `https://samplebank.test/team/${l[0]}${f}`, `https://samplebank.test/team/${l[0]}${f}.html`, `https://samplebank.test/people/${l[0]}_${f}/`,
+    // The bank's own pages.
+    'Sample Bank & Trust', 'https://samplebank.test/wealth/trust', 'https://samplebank.test/about/trust', 'https://samplebank.test/about/cash and https://samplebank.test/board/price',
   ];
 };
 const orders = (xs) => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => orders([...xs.slice(0, i), ...xs.slice(i + 1)]).map((r) => [x, ...r])));
@@ -79,6 +83,8 @@ const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
 const decode = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
 // An independent reading of the page-address rule: the span is a whole path segment whose parts hold the initial or the first name and the last
 // word of the name, in either order, as two parts or as one.
+// The people sections, written out here on purpose: a copy that does not follow the engine's list, so a change to that list shows up as a failure.
+const PEOPLE = new Set(['team', 'teams', 'our-team', 'people', 'our-people', 'staff', 'leadership', 'leaders', 'executives', 'officers', 'directors', 'bios', 'bio', 'profile', 'profiles', 'authors', 'author', 'lenders', 'bankers', 'advisors', 'experts', 'employees']);
 const segmentRule = (text, start, end, f, l) => {
   const u = [...text.matchAll(URL_RE)].find((m) => start >= m.index && end <= m.index + m[0].length);
   if (!u) return false;
@@ -87,7 +93,12 @@ const segmentRule = (text, start, end, f, l) => {
   const stem = foldText(decode(S)).replace(/\.(?:html?|php|aspx?|jsp|shtml|xhtml|cfm|pdf)$/, '');
   const parts = stem.split(/[-_.+~]+/).filter(Boolean);
   const firsts = [[...f][0], f];
-  if (parts.length === 1) return firsts.some((i) => parts[0] === i + l || parts[0] === l + i);
+  if (parts.length === 1) {
+    // Joined: the first name with the surname is read anywhere; the initial with the surname only directly under a people section.
+    const before = text.slice(u.index, start).split('/');
+    const under = before.length >= 5 && PEOPLE.has(foldText(decode(before.at(-2))).replace(/\.(?:html?|php|pdf)$/, ''));
+    return firsts.some((i) => (i === f || under) && (parts[0] === i + l || parts[0] === l + i));
+  }
   return parts.some((t, k) => firsts.some((i) => (t === i && parts[k + 1] === l) || (t === l && parts[k + 1] === i)));
 };
 
@@ -117,21 +128,26 @@ test('differential: the current matcher redacts everything the frozen one of 2b1
     }
   };
   for (let i = 0; i < 2500; i++) {
-    const name = `${PRE[pick(PRE.length)]}${FIRST[pick(FIRST.length)]} ${LAST[pick(LAST.length)]}${SUF[pick(SUF.length)]}`;
+    const first0 = FIRST[pick(FIRST.length)], last0 = LAST[pick(LAST.length)], pre0 = PRE[pick(PRE.length)], suf0 = SUF[pick(SUF.length)];
+    const natural = `${pre0}${first0} ${last0}${suf0}`;
+    // One name in six is typed or on file surname-first with a comma ("Sample, Jordan"); the texts are still about the natural order.
+    const name = pick(6) === 0 ? `${last0}, ${first0}${suf0.startsWith(' (') ? suf0 : ''}` : natural;
     const inst = pick(2) ? { institutionNames: ['Sample Bank & Trust'] } : { institutionNames: [] };
     const newM = personMatcher({ name }, inst);
     const latin = name.replace(/\([^)]*\)/g, ' ');
-    const toks = nameTokens(latin);
+    const toks = nameTokens(natural.replace(/\([^)]*\)/g, ' '));
     const words = new Set([...nameTokens(name), ...toks]);
     const f = toks[0] ?? '', l = toks.at(-1) ?? '';
     const faithful = frozenTokens(plain(latin)).sort().join(' ') === [...toks].sort().join(' ');
     counts.names++;
     const asTyped = frozenMatcher({ name }, inst), spelledOut = frozenMatcher({ name: plain(name) }, inst);
     // Whatever the frozen matcher does, the current one must find the name as typed, with the accents written out, and in capitals ("Chloé Sample").
-    const t0 = textsFor(name)[0];
+    const t0 = textsFor(natural)[0];
     // (A name in three scripts, "Noé Петров (王伟)", is stored whole and found only whole: a stated limit of the two-script rule.)
-    if (!(name !== latin && /\p{Script=Cyrillic}/u.test(latin))) for (const t of [t0, plain(t0), t0.toUpperCase()]) if (newM.redact(t, 'strong') === t) failC.push(`${name} | ${t}`);
-    for (const [ti, text] of textsFor(name).entries()) for (const level of ['strong', 'weak']) {
+    // (A surname-first comma spelling is checked when it has two words and no apostrophe: "Le, Ana-María" and "O'Brien, Ole" are not found in natural order; a stated limit that is older than this test.)
+    const commaOk = name === natural || (toks.length === 2 && !/'/.test(name));
+    if (commaOk && !(name !== latin && /\p{Script=Cyrillic}/u.test(latin))) for (const t of [t0, plain(t0), t0.toUpperCase()]) if (newM.redact(t, 'strong') === t) failC.push(`${name} | ${t}`);
+    for (const [ti, text] of textsFor(natural).entries()) for (const level of ['strong', 'weak']) {
       compare(asTyped, newM, text, level, ti, name, words, toks, f, l, faithful && plain(name) === name);
       if (plain(name) !== name || plain(text) !== text) {
         if (faithful) { counts.checkedA++; compare(spelledOut, newM, plain(text), level, ti, name, words, toks, f, l, true); }
@@ -183,6 +199,31 @@ test('end to end: Sam Jordan\'s findings and account link survive a deletion req
   assert.equal(sa.person.name, 'Sam Jordan');
 });
 
+test('a surname-first spelling with a comma, typed or on file, still leaves Sam Jordan alone and removes j-sample', () => {
+  for (const [onFile, typed] of [['Jordan Sample', 'Sample, Jordan'], ['Sample, Jordan', undefined], ['Sample, Jordan A.', undefined], ['Jordan Sample', 'Sample, Jordan A.']]) {
+    const dir = makeDir();
+    put(dir, 'suppression.json', { entries: [] });
+    const P = (name, email) => ({ name, title: 'CCO', email, phone: '', phoneType: '', timezone: '', mailingAddress: '' });
+    put(dir, 'accounts/acme-bank.json', account({ id: 'acme-bank', institutionKey: 'fdic:99999', person: P(onFile, 'js@acmebank.test'), notes: 'Pages https://acmebank.test/team/j-sample and https://acmebank.test/team/jsample.' }));
+    put(dir, 'accounts/acme-sa.json', account({ id: 'acme-sa', institutionKey: 'fdic:99999', person: P('Sam Jordan', 'sj@acmebank.test'), notes: 'Profile https://acmebank.test/team/s-jordan and https://acmebank.test/team/sjordan' }));
+    put(dir, 'research/acme-sa.json', { findings: [{ id: 'p1', kind: 'person', claim: 'Sam Jordan is Head of Special Assets', quote: 'Sam Jordan, Head of Special Assets', source_url: 'https://acmebank.test/team/s-jordan' }, { id: 'p2', kind: 'person', claim: 'Sam Jordan joined in 2019', quote: 'joined 2019', source_url: 'https://acmebank.test/team/sjordan.html' }] });
+    const before = JSON.stringify(readJson(join(dir, 'research', 'acme-sa.json')));
+    forgetPerson({ dir, id: 'acme-bank', by: 'Pat Example', reason: 'r', confirm: 'Acme Community Bank', ...(typed ? { name: typed } : {}), rules, now: NOW });
+    const tag = `${onFile} / ${typed}`;
+    assert.equal(JSON.stringify(readJson(join(dir, 'research', 'acme-sa.json'))), before, `${tag}: both findings stay`);
+    assert.equal(readJson(join(dir, 'accounts', 'acme-sa.json')).notes, 'Profile https://acmebank.test/team/s-jordan and https://acmebank.test/team/sjordan', `${tag}: his links stay`);
+    assert.equal(readJson(join(dir, 'accounts', 'acme-bank.json')).notes, 'Pages https://acmebank.test/team/[removed] and https://acmebank.test/team/[removed].', `${tag}: hers go`);
+  }
+});
+
+test('"/about", "/board" and "/management" are not people sections: ordinary pages stay', () => {
+  for (const [name, seg] of [['Tim Rust', 'trust'], ['Carl Ash', 'cash'], ['Pat Rice', 'price']]) {
+    const m = personMatcher({ name }, {});
+    for (const sec of ['about', 'about-us', 'who-we-are', 'board', 'management']) assert.equal(m.mentions(`https://acmebank.test/${sec}/${seg}`, 'strong'), false, `${sec}/${seg}`);
+    assert.equal(m.mentions(`https://acmebank.test/team/${seg}`, 'strong'), true, `team/${seg}`);
+  }
+});
+
 // ---- Item 3: every spelling on file means the same words ----------------------------------------------------------------------------------
 test('a spelling with a second-script part or an extra word is another person, not another spelling', () => {
   const dir = makeDir();
@@ -216,7 +257,7 @@ test('"Tim Rust": ordinary page addresses stay; a segment directly under a peopl
   const m = personMatcher({ name: 'Tim Rust' }, { institutionNames: ['Acme Community Bank'] });
   for (const p of ['trust', 'cash', 'lender', 'share', 'sales', 'rates', 'price', 'grants', 'stock', 'link']) assert.equal(m.mentions(`https://acmebank.test/wealth/${p}`, 'strong'), false, p);
   assert.equal(m.mentions('https://acmebank.test/wealth/trust', 'weak'), false);
-  for (const section of ['team', 'our-team', 'people', 'staff', 'leadership', 'board', 'bios', 'profile', 'authors', 'lenders', 'advisors', 'about', 'about-us', 'who-we-are']) assert.equal(m.mentions(`https://acmebank.test/${section}/trust`, 'strong'), true, section);
+  for (const section of ['team', 'our-team', 'people', 'staff', 'leadership', 'bios', 'profile', 'authors', 'lenders', 'advisors']) assert.equal(m.mentions(`https://acmebank.test/${section}/trust`, 'strong'), true, section);
   assert.equal(m.mentions('https://acmebank.test/news/trust', 'strong'), false, 'a section that is not a people section');
   for (const sep of ['t-rust', 't_rust', 't.rust', 'rust-t', 'tim-rust', 'timrust']) assert.equal(m.mentions(`https://acmebank.test/wealth/${sep}`, 'strong'), true, `${sep} counts anywhere`);
   assert.equal(m.redact('(https://acmebank.test/team/trust). And "https://acmebank.test/team/t-rust"; ok.', 'strong'), '(https://acmebank.test/team/[removed]). And "https://acmebank.test/team/[removed]"; ok.', 'trailing marks are not part of the address');

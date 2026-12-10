@@ -89,7 +89,10 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
       if (l.length >= 2) {
         names.push(`(?<![a-z0-9])${l.map((t) => P(t)).join(gap)}(?![a-z0-9])`);
         names.push(`(?<![a-z0-9])${P(l.at(-1))},?\\s+${l.slice(0, -1).map((t) => P(t)).join(gap)}(?![a-z0-9])`);   // "Sample, Jordan"
-        pairs.push([l[0], l.at(-1)]);   // first word, last word, as typed; `segmentHits` checks both orders
+        // First word, last word, as typed; `segmentHits` checks both orders. With a comma ("Sample, Jordan A.") the first name is the first word after
+        // it and the surname the last word before it. A credential after a comma ("Jordan Sample, PhD") is not a name, so the written order stays.
+        const [left, right] = String(nm).split(/,(.*)/s).map((x) => nameTokens(x ?? ''));
+        pairs.push(left?.length && right?.length ? [right[0], left.at(-1)] : [l[0], l.at(-1)]);
       } else if (l.length === 1) names.push(`(?<![a-z0-9])${P(l[0])}(?![a-z0-9])`);
     }
     single.push(...toks.filter((t) => !instToks.has(t)).map((t) => `(?<![A-Za-z0-9])(?:${P(t, 'cap')}|${P(t, 'upper')})(?![A-Za-z0-9])`));
@@ -108,7 +111,7 @@ export function personMatcher({ name = '', email = '', phone = '', mailingAddres
   // own name. Only inside a page address, never in free text, never in a name or alias. The pair is the first and the last word as typed, so a
   // request typed surname-first ("Sample Jordan") relies on the natural spelling being on file too. Known limit: with a separator, an initial
   // and a surname that spell two words ("a-sample") are removed too, and a people section not in the list below is not recognised.
-  const PEOPLE_SECTIONS = new Set(['team', 'teams', 'our-team', 'people', 'our-people', 'staff', 'leadership', 'leaders', 'management', 'executives', 'officers', 'directors', 'board', 'bios', 'bio', 'profile', 'profiles', 'authors', 'author', 'lenders', 'bankers', 'advisors', 'experts', 'employees', 'about', 'about-us', 'who-we-are']);
+  const PEOPLE_SECTIONS = new Set(['team', 'teams', 'our-team', 'people', 'our-people', 'staff', 'leadership', 'leaders', 'executives', 'officers', 'directors', 'bios', 'bio', 'profile', 'profiles', 'authors', 'author', 'lenders', 'bankers', 'advisors', 'experts', 'employees']);
   const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
   const TRAIL = /[.,;:!?)\]}'"]+$/;
   const decode = (x) => { try { return decodeURIComponent(x); } catch { return x; } };

@@ -88,11 +88,14 @@ test('page addresses: the forms of round five still match, and "/trust" at a ban
   for (const t of ['https://acme.test/team/jordan-sample', 'https://acme.test/people/jsample', 'https://acme.test/people/j-sample', 'https://acme.test/people/j.sample', 'https://acme.test/people/sample_jordan', 'https://acme.test/people/samplej', 'https://acme.test/people/sample-j', 'https://acme.test/team/Sample%5Fj/', 'https://acme.test/people/j.sample.html?x=1'])
     assert.equal(m.mentions(t, 'strong'), true, t);
   assert.equal(m.redact('see https://acme.test/people/j.sample.html?x=1 and https://acme.test/people/sample', 'strong'), 'see https://acme.test/people/[removed]?x=1 and https://acme.test/people/sample', 'the segment only; the surname alone does not count');
-  // A segment with two people in it. The pair is the first and last word as typed: a request typed surname-first ("SAMPLE, Jordan") finds it only
-  // when the natural spelling is on file too (the stated limit), so that "s-jordan" (a colleague, Sam Jordan) is never read.
+  // A segment with two people in it. The pair is the first and last word as typed, or with a comma the first word after it and the last before it,
+  // so a request typed "SAMPLE, Jordan" reads "j-sample" and never "s-jordan" (a colleague, Sam Jordan); with no comma a surname-first spelling is
+  // read as written and relies on the natural spelling being on file (the stated limit).
   assert.equal(m.mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
-  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, {}).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), false);
-  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, { alsoNames: ['Jordan Sample'] }).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
+  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, {}).mentions('https://acme.test/team/j-sample-and-r-example', 'strong'), true);
+  assert.equal(personMatcher({ name: 'SAMPLE, Jordan' }, {}).mentions('https://acme.test/team/s-jordan', 'strong'), false);
+  assert.equal(personMatcher({ name: 'Sample Jordan' }, {}).mentions('https://acme.test/team/j-sample', 'strong'), false, 'no comma: read as written');
+  assert.equal(personMatcher({ name: 'Sample Jordan' }, { alsoNames: ['Jordan Sample'] }).mentions('https://acme.test/team/j-sample', 'strong'), true);
   const trust = personMatcher({ name: 'Tim Rust' }, { institutionNames: ['Sample Bank & Trust'] });
   assert.equal(trust.mentions('https://samplebanktrust.test/trust', 'strong'), false);
   assert.equal(trust.mentions('https://samplebanktrust.test/trust-services', 'strong'), false);

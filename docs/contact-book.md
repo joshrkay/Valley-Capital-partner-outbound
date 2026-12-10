@@ -268,9 +268,9 @@ those phases need, so the document does not change again for them.
 - A deletion request looks for the first initial (or the first name) with the last word of the name only inside a page address (an http or https
   address in a text or a field), on each path segment, never in free text. With a separator ("j-sample", "sample_j", "j.sample") it counts anywhere
   in the address; with none ("jsample", "samplej") only when the segment sits directly under a people section (team, people, staff, leadership,
-  board, bios, profile, authors, lenders, about, ...), so "/wealth/trust" stays when "Tim Rust" is forgotten and "/team/trust" does not.
-  Trailing marks (`. , ; : ! ? ) ] } ' "`) are not read as part of the address. The pair is the first and last word as typed: the surname's initial
-  with the first name ("s-jordan") is never read, and a request typed surname-first relies on the natural spelling being on file. A request typed with one spelling also finds the other spellings of the same person already on
+  bios, profile, authors, lenders, ...; not "about", "board" or "management", which hold ordinary pages), so "/wealth/trust" stays when "Tim Rust" is forgotten and "/team/trust" does not.
+  Trailing marks (`. , ; : ! ? ) ] } ' "`) are not read as part of the address. The pair is the first and last word as typed, or, when the spelling has a comma ("Sample, Jordan A."), the first word after it and the last word before it: the surname's initial
+  with the first name ("s-jordan") is never read. A surname-first spelling with no comma ("Sample Jordan") is read as written, so it relies on the natural spelling being on file. A request typed with one spelling also finds the other spellings of the same person already on
   file (account, contacts, network, people records) when every word of that spelling is already a word of the typed name (accents, order and a comma do
   not matter; a second-script part, a middle name or any extra word makes it someone else); a middle name, "J. Sample" in free text and full-width text are not looked for.
 - Only double and typographic quotation marks are recognised as a quotation; a single-quoted quotation is not.

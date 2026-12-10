@@ -35,7 +35,7 @@ const EMAIL_AT_DOMAIN = new RegExp(`[\\w.+-]+\\s*[[({<]?\\s*\\bat\\b\\s*[\\])}>]
 const DOT_DOMAIN = new RegExp(`\\b[\\w-]{2,}\\s*(?:[[({<]\\s*dot\\s*[\\])}>]|\\bdot\\b)\\s*${TLD}\\b`, 'i');                       // acmebank dot test
 const DATE_FORMS = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g;
 const MONEY = /\$\s?[\d,.]+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g;
-const PHONE_RUN = /\+?\(?\d[\d\s().\/_·−~:|\\・-]{4,}\d/g;                                                                               // digits with any of the usual separators between them
+const PHONE_RUN = /\+?\(?\d[\d\s().\/_·−~:|\\・‧*-]{4,}\d/g;                                                                               // digits with any of the usual separators between them
 const SHORT_PHONE = /(?<![\d$,.-])\d{3}[\s.-]\d{4}(?!\d)/;                                                                     // 555 0100
 const DIGIT_WORDS = /(?:\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b[\s,.-]*){7,}/i;                            // five five five, zero one zero ...
 const YEAR = /^(?:19|20)\d\d$/;
@@ -89,8 +89,8 @@ export function contactDetail(text) {
 const digitValue = (c) => { const cp = c.codePointAt(0); let z = cp; while (/\p{Nd}/u.test(String.fromCodePoint(z - 1))) z--; return (cp - z) % 10; };
 const asciiDigits = (s) => s.replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : String(digitValue(c)))).replace(/\p{Pd}/gu, '-');
 const AT_CODES = /%40|&#0*64;|&#x0*40;|&commat;/gi;
-const REAL_EMAIL = /[^\s@<>()[\]]+@(?:[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*|[0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+|\[[0-9A-Fa-f.:]+\])/;
-const SPACED_REAL_EMAIL = /[A-Za-z0-9][\w.+-]*\s*@\s*[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+(?![\w-])/;   // jordan @ samplebank.com (spaces around the @, the domain written with real dots)
+const REAL_EMAIL = /[^\s@<>()[\]]+@(?:[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*|[0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|\[[0-9A-Fa-f.:]+\])/;
+const SPACED_REAL_EMAIL = /[A-Za-z0-9][\w.+-]*\s*@\s*[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/;   // jordan @ samplebank.com (spaces around the @, the domain written with real dots)
 function realPhone(s) {
   const t = s.replace(DATE_FORMS, ' ').replace(MONEY, ' ');
   if (SHORT_PHONE.test(t)) return true;
@@ -120,7 +120,7 @@ function streetAddress(s) {
   return false;
 }
 export function itemDetails(text) {
-  const s = asciiDigits(normalise(text).replace(AT_CODES, '@'));
+  const s = asciiDigits(normalise(text).replace(/%25/gi, '%').replace(/&amp;/gi, '&').replace(AT_CODES, '@'));
   if (REAL_EMAIL.test(s) || SPACED_REAL_EMAIL.test(s)) return { refuse: 'email' };
   if (realPhone(s)) return { refuse: 'phone' };
   if (EMAIL_SPACED.test(s) || EMAIL_SPELLED.test(s) || EMAIL_AT_DOMAIN.test(s) || DOT_DOMAIN.test(s)) return { flag: 'spelled out' };

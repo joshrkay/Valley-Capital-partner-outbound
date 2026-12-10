@@ -41,3 +41,21 @@ test('ten to fifteen digits in groups of four or fewer need the flag and are nev
 test('numbers that are not phone-shaped still store freely', () => {
   for (const t of ['The 2025 2026 2027 plan.', 'Rates 2026 2027 2028 2029 2030', 'Loan of 12 3 4 5', 'Closed 3 deals on 2026-03-14 and 2026-04-02.', 'Pays at par 99.5-100.25 range; due 2026-12-01 and 2027-01-15.']) assert.deepEqual(itemDetails(t), {}, t);
 });
+
+test('pricing shorthand with an at sign is not an email and stores freely', () => {
+  for (const t of ['They bought 40 loans@92.5 in March.', 'Pricing: 2@99.5, 3@98.75', 'Bids: 5mm@99.5', 'Data tape @ v2.1 is final.', 'tape @ Rev.3', 'Bid list @ Q3.2026']) {
+    assert.deepEqual(itemDetails(t), {}, t);
+    const r = stored(t);
+    assert.ok(r.id && r.notPersonal === undefined, `${t}: stores with no flag`);
+  }
+});
+
+test('real addresses, in any of the encoded forms, are still refused outright', () => {
+  for (const t of ['jordan@samplebank.com', 'jordan@53.com', 'jordan@[192.0.2.1]', 'jordan @ samplebank.com', 'jordan%40samplebank.com', 'jordan&#64;samplebank.com', 'jordan&#x40;samplebank.com', 'jordan&commat;samplebank.com', 'jordan%2540samplebank.com', 'jordan&amp;#64;samplebank.com'])
+    assert.equal(itemDetails(t).refuse, 'email', t);
+});
+
+test('a digit run with U+2027 or a star between the digits is read as a phone number', () => {
+  assert.equal(itemDetails('Call 555 \u2027 867 \u2027 5309').refuse, 'phone');
+  assert.equal(itemDetails('Call 555*867*5309').refuse, 'phone');
+});
