@@ -58,6 +58,8 @@ for (const [name, make, ncf, cap, legal, months, claim, amort, minDscr, pin] of 
     assert.equal(r.values.baseValue.method, 'income');
     // Loan-to-value on the unpaid balance (not on what is owed).
     close(r.position.ltv.ltv, d.loan.balance.value / pin.base, 1e-6);
+    close(r.position.ltv.atLowValue, d.loan.balance.value / pin.low, 1e-6);
+    close(r.position.ltv.atHighValue, d.loan.balance.value / pin.high, 1e-6);
     // Debt service: the loan paid down month by month.
     const bal = d.loan.balance.value, rate = d.loan.rate.value;
     close(r.position.dscr.debtService, 12 * loopPayment(bal, rate, amort), 0.01);

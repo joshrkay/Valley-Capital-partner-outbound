@@ -95,6 +95,17 @@ export function validateUnderwriting(rules) {
   return rules;
 }
 
+// Every assumption for one deal, as the page's override table shows it: the rule file's value (null where the rules have none for this deal's
+// type or state), whether a principal has confirmed it, and the deal's own override if any.
+export function assumptionTable({ deal, rules }) {
+  const ctx = { type: deal.property?.type ?? null, state: deal.property?.state ?? null };
+  return Object.entries(ASSUMPTIONS).map(([key, [label, unit, where]]) => {
+    const rule = ctx.type ? where(rules, ctx) : null;
+    const ov = deal.overrides?.[key] ?? null;
+    return { key, label, unit, ruleValue: rule?.value ?? null, ruleRef: rule?.ref ?? null, confirmed: !!rule && rules.confirmed.includes(rule.ref), override: ov ? { value: ov.value, by: ov.by, at: ov.at } : null };
+  });
+}
+
 // ---- The run ----------------------------------------------------------------------------------------------------------------------
 // underwrite({ deal, rules, now }) -> the result. `now` is a YYYY-MM-DD date (the run's date; ages are measured to it).
 export function underwrite({ deal, rules, now }) {
@@ -197,7 +208,7 @@ export function underwrite({ deal, rules, now }) {
   const ltv = section(() => {
     if (!baseValue.ok) cannot(`there is no base value (${baseValue.reason.replace('cannot be worked out: ', '')})`);
     const b = balanceOf();
-    return { ltv: r6(b / BV), atLowValue: r6(b / baseValue._raw.high), atHighValue: r6(b / baseValue._raw.low), valueUsed: baseValue.method };
+    return { ltv: r6(b / BV), atLowValue: r6(b / baseValue._raw.low), atHighValue: r6(b / baseValue._raw.high), valueUsed: baseValue.method };   // the loan over the low value, and over the high value
   });
   const dscr = section(() => {
     const b = balanceOf(), rate = need('loan.rate', 'the interest rate');
