@@ -12,7 +12,8 @@ import { readJson,writeJson,readJsonl } from '../src/store.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { loadCollateralRubric } from '../src/opportunities-collateral.mjs';
 import { loadReoRubric,reviewRecordedOpportunity } from '../src/opportunities-recorded-qualification.mjs';
-import { reviewLoanIdentity } from '../src/origination-identity.mjs';
+import * as pilot from '../src/opportunities-pilot.mjs';
+import { readLoanIdentity,reviewLoanIdentity } from '../src/origination-identity.mjs';
 import { setupIdentity,identityConfig,identityGroups,evidenceFor,identityToday } from './origination-identity-kit.mjs';
 import { RECORDED_DEBT_REL } from '../src/origination-recorded-debt.mjs';
 import { newDealId } from '../src/deals.mjs';
@@ -107,3 +108,29 @@ test('private UOW carries the exact review and source scope, no candidate/model 
     assert.equal(result.decision.status,'research-lead'); assert.equal(plan.docs.length,0);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+test('pilot accepts a same-day actual bank review, not a suppressed or stale bank route; exact APN proof is required',()=>run(dir=>{
+ const {freezeCoveragePilot,recordCoverageWeek,coveragePilotReport,pilotIdentityReportPaths}=pilot;
+ const m={protocol:'valley-origination-coverage-v1',start:identityToday,frame:'authorized',recorder:'unavailable',
+  frameCells:['04013','04021'].flatMap(county=>['hospitality','multifamily','retail'].map(sector=>({county,sector,status:'authorized',
+    frameN:county==='04013'&&sector==='hospitality'?1:0,excludedCount:0,sourceRef:'SYNTH-FRAME',selectionEvidence:'SYNTH-SELECTION',sourceSha256:'a'.repeat(64),classMappingVersion:'1',approvedBy:'Synthetic Principal',approvedOn:identityToday}))),
+  members:[{id:'synth-p1',kind:'property',stratum:'R',sector:'hospitality',county:'04013',assetReference:propertyRefs[0],eligibilityEvidence:'Synthetic frame'},
+    {id:'synth-l1',kind:'loan',stratum:'R',sector:'hospitality',county:'04013',assetReference:loanRef,eligibilityEvidence:'Synthetic loan frame'}]};
+ freezeCoveragePilot({dir,manifest:m,by:'Synthetic Principal',now:identityToday,rules});
+ const accepted=save(dir);assert.equal(accepted.status,'qualified');
+ const identity=readLoanIdentity({dir,loanRef,now,config:rules.config});
+ const observation={id:'synth-l1',field:'qualifiedOpportunity',status:'valid',verifiedBy:'Synthetic Reviewer',asOf:identityToday,evidence:'SYNTH-PILOT',principalAccepted:true,principalAcceptedBy:'Synthetic Principal',verifiedRoute:true,eligible:true,qualificationRef:id,qualifiedLoanRef:loanRef,qualificationRubricVersion:rubric.version};
+ const p={...observation,id:'synth-p1',identityBasisFingerprint:identity.basisFingerprint};
+ const week={week:1,source:'public',kind:'public',observedOn:identityToday,status:'available',rights:{reference:'SYNTH-PILOT-RIGHTS',approvedBy:'Synthetic Principal',approvedOn:identityToday,internalUse:true,manual:true,sampleOnly:true},researchMinutes:0,costUsd:0,outcomes:[observation,p]};
+ const record=()=>recordCoverageWeek({dir,input:week,by:'Synthetic Principal',now:identityToday,rubric,config:rules.config});
+ writeJson(join(dir,'suppression.json'),{entries:[{type:'institution',value:account.name}]});
+ assert.throws(record,/same-day accepted engine review/i);
+ writeJson(join(dir,'suppression.json'),{entries:[]});
+ assert.equal(record().observations,2);
+ const paths=pilotIdentityReportPaths({dir});
+ assert.ok(paths.includes('sources/fdic/institutions.json')&&paths.includes('accounts/'));
+ const report=()=>coveragePilotReport({dir,now:identityToday,rubric,config:rules.config});
+ const metric=()=>report().sources.public.groups.find(g=>g.kind==='property').metrics.qualifiedOpportunity;
+ assert.equal(metric().valid,1);
+ writeJson(join(dir,'suppression.json'),{entries:[{type:'institution',value:account.name}]});
+ assert.equal(metric().valid,0);
+}));
