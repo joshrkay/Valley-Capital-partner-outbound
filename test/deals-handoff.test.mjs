@@ -226,3 +226,79 @@ test('the grade module is a pure module: it imports only the deal field rules an
   for (const i of imports) assert.ok(i.startsWith('node:') || i === './dealfields.mjs', `dealgrade.mjs imports ${i}`);
   assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /fetch\(|process\.env|Date\.now|new Date\(|Math\.random|from '\.\/(score|uow|store|guard|draft|research)/);
 });
+
+// ---- What the deal-side modules may import --------------------------------------------------------------------------------------------------------------------
+// The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
+// model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
+// way: every src path it names must be on the list.
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/comps.mjs', 'src/underwrite.mjs'];
+const IMPORT_OK = new Set([
+  ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
+  'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs',   // the web side
+  'web/app/deals/actions.js', 'web/app/deals/page.jsx', 'web/app/deals/[id]/page.jsx', 'web/app/deals/[id]/inputs-form.jsx', 'web/app/deals/[id]/comps-panel.jsx', 'web/app/deals/[id]/outputs.jsx', 'web/app/deals/[id]/grade.jsx',
+]);
+const EXTERNAL_OK = new Set(['react', 'next/navigation', 'next/headers']);
+const ENGINE_OK = new Set(['src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+
+// The problems in one file's source text: an import that is not on the list, a dynamic import or require with an argument that is not a plain string, an
+// `engine('src/...')` path that is not on the engine list, a `src/...mjs` path named anywhere that is not.
+export function importProblems(rel, text) {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const out = [];
+  const resolveRel = (spec) => { const parts = [...rel.split('/').slice(0, -1)]; for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); } return parts.join('/'); };
+  for (const m of code.matchAll(/(?:^|[;\s])(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|(?:^|[;\s])import\s*['"]([^'"]+)['"]/gm)) {
+    const spec = m[1] ?? m[2];
+    if (spec.startsWith('node:') || EXTERNAL_OK.has(spec)) continue;
+    if (!spec.startsWith('.')) { out.push(`${rel} imports the package ${spec}`); continue; }
+    const target = resolveRel(spec);
+    if (!IMPORT_OK.has(target)) out.push(`${rel} imports ${target}`);
+  }
+  for (const m of code.matchAll(/\bimport\s*\(\s*([^)]*)\)/g)) if (!/^(['"])[^'"]*\1\s*$/.test(m[1].trim())) out.push(`${rel} has a dynamic import with an argument that is not a plain string: ${m[1].trim().slice(0, 30)}`);
+  for (const m of code.matchAll(/\brequire\s*\(/g)) out.push(`${rel} uses require`);
+  for (const m of code.matchAll(/\bengine\s*\(\s*([^)]*)\)/g)) { const a = m[1].trim(); if (!/^(['"])src\/[A-Za-z0-9_./-]+\1$/.test(a)) out.push(`${rel} calls engine() with ${a.slice(0, 30)}, not a plain src path`); }
+  for (const m of code.matchAll(/['"`](src\/[A-Za-z0-9_./-]+\.mjs)['"`]/g)) if (!ENGINE_OK.has(m[1]) && !IMPORT_OK.has(m[1])) out.push(`${rel} names ${m[1]}`);
+  return out;
+}
+
+test('the deal-side modules and the deals pages import only the allow-list; a model-facing or sending import fails, and the checker is itself checked', () => {
+  const files = [...DEAL_SRC, ...walk(join(ROOT, 'web/lib')).map((f) => relative(ROOT, f)).filter((f) => /^web\/lib\/deals-[a-z]+\.mjs$/.test(f)), ...walk(join(ROOT, 'web/app/deals')).map((f) => relative(ROOT, f)).filter((f) => /\.(jsx|js)$/.test(f))];
+  assert.ok(files.length >= 16, `checked ${files.length} files`);
+  for (const f of files) assert.deepEqual(importProblems(f, readFileSync(join(ROOT, f), 'utf8')), [], f);
+  // Every file the allow-list names exists, so the list cannot go stale and silently allow a path.
+  for (const f of IMPORT_OK) assert.ok(statSync(join(ROOT, f)).isFile(), f);
+  // The checker catches what it exists to catch.
+  const BAD = [
+    ['src/deals.mjs', "import { sendOne } from './gmailsend.mjs';"],
+    ['src/dealgrade.mjs', "import { callModel } from './model.mjs';"],
+    ['src/comps.mjs', "import { runDrafter } from './draft.mjs';"],
+    ['src/underwrite.mjs', "import { runBriefer } from './research.mjs';"],
+    ['src/deals.mjs', "export * from './mailbox.mjs';"],
+    ['src/deals.mjs', "import './gmailsend.mjs';"],
+    ['src/dealfields.mjs', "import Anthropic from '@anthropic-ai/sdk';"],
+    ['web/lib/deals-ops.mjs', "const m = await engine('src/gmailsend.mjs');"],
+    ['web/lib/deals-ops.mjs', "const [a, b] = await Promise.all(['src/uow.mjs', 'src/model.mjs'].map(engine));"],
+    ['web/lib/deals-ops.mjs', 'const x = await engine(name);'],
+    ['web/lib/deals-ops.mjs', "import { sendDraft } from '../../src/gmailsend.mjs';"],
+    ['web/app/deals/page.jsx', "import { approve } from '../../lib/ops.mjs';"],
+    ['web/app/deals/[id]/grade.jsx', "import { send } from '../../drafts/actions.js';"],
+    ['src/deals.mjs', 'const m = await import(name);'],
+    ['src/deals.mjs', "const m = await import('./' + name);"],
+    ['src/deals.mjs', "const r = require('./gmailsend.mjs');"],
+  ];
+  for (const [rel, text] of BAD) assert.notDeepEqual(importProblems(rel, text), [], `${rel}: ${text}`);
+  // And ordinary imports are not flagged.
+  for (const [rel, text] of [['src/deals.mjs', "import { join } from 'node:path';\nimport { readJson } from './store.mjs';\nimport { underwrite } from './underwrite.mjs';"], ['web/app/deals/page.jsx', "import { requirePrincipal } from '../../lib/session.mjs';\nimport { listData } from '../../lib/deals-pages.mjs';\nimport { Chip } from '../ui.jsx';"], ['web/lib/deals-ops.mjs', "const [a, b] = await Promise.all(['src/uow.mjs', 'src/deals.mjs'].map(engine));"]]) assert.deepEqual(importProblems(rel, text), [], text);
+});
+
+test('no file under src/ uses a dynamic import or require with an argument that is not a plain string, and it stays that way', () => {
+  const found = [];
+  for (const f of walk(join(ROOT, 'src')).filter((x) => x.endsWith('.mjs'))) {
+    const code = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const m of code.matchAll(/\bimport\s*\(\s*([^)]*)\)/g)) found.push({ file: relative(ROOT, f), literal: /^(['"])[^'"]*\1\s*$/.test(m[1].trim()) });
+    for (const m of code.matchAll(/\brequire\s*\(/g)) found.push({ file: relative(ROOT, f), literal: false });
+  }
+  assert.deepEqual(found.filter((x) => !x.literal), [], 'a dynamic import or require with a computed argument');
+  assert.deepEqual(found.map((x) => x.file), ['src/model.mjs'], 'the one dynamic import today is a literal package name in src/model.mjs');
+  // The check itself sees a computed one.
+  assert.equal(/\bimport\s*\(\s*([^)]*)\)/.exec('await import(path)')[1].trim().match(/^(['"])[^'"]*\1\s*$/), null);
+});
