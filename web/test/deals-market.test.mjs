@@ -11,6 +11,9 @@ import { fakePostgrest } from '../../test/postgrest-fake.mjs';
 import { platformClient, pathFilter } from '../../src/platform/client.mjs';
 import { importMarketEvidence, MARKET_EVIDENCE_REL, marketEvidenceFor } from '../../src/opportunities-market.mjs';
 import { newDealId } from '../../src/deals.mjs';
+import { discoverOpportunities } from '../../src/opportunities.mjs';
+import { collateralReview } from '../../src/opportunities-collateral.mjs';
+import { renderHtml } from './render-jsx.mjs';
 import { restReader } from '../lib/rest.mjs';
 import * as ops from '../lib/deals-ops.mjs';
 import * as W from '../lib/deals-market.mjs';
@@ -45,6 +48,12 @@ const RECORDS = () => [
   rec({ sector: 'retail', metric: 'vacancy', value: 0.09 }),                                                // another kind of property
 ];
 
+const HOTEL_RECORDS = () => [
+  rec({ sector: 'hospitality', metric: 'occupancy', value: 0.71 }),
+  rec({ sector: 'hospitality', metric: 'adr', unit: 'usd-per-occupied-room-night', value: 189.5, scope: { kind: 'zip', code: '80202' } }),
+  rec({ sector: 'hospitality', metric: 'revpar', unit: 'usd-per-available-room-night', value: 134, scope: { kind: 'county', code: '08031' } }),
+  rec({ sector: 'hospitality', metric: 'new_supply', unit: 'rooms', value: 640, scope: { kind: 'zip', code: '80203' } }),
+];
 function setup() {
   const fake = fakePostgrest();
   const opts = { url: URL_, key: 'anon-key', accessToken: 'user:pat@example.test', fetchImpl: fake.fetchImpl };
@@ -149,13 +158,38 @@ test('state 4: a failed load has its own sentence, nothing of the error reaches 
   assert.notEqual(W.LOAD_FAILED, W.UNREADABLE);
 });
 
-test('state 5: benchmarks stored but none for this deal\'s metro and kind says so, and still counts what was not matched', async () => {
+test('state 5: nothing stored for this metro and kind; or figures stored for it but none metro-wide or for this county or ZIP; or a file with no records; or a null document', async () => {
   const w = await world({ market: [rec({ sector: 'retail', metric: 'vacancy', value: 0.09 }), rec({ metro: '12420', scope: { kind: 'metro', code: '12420' } })] });
   const m = (await page(w)).market;
-  assert.equal(m.state, 'noMatch');
+  assert.equal(m.state, 'noneForKind');
   assert.deepEqual(m.benchmarks, []);
   assert.equal(m.unmatchedScopeCount, 0);
-  assert.match(W.NO_MATCH, /none matches this deal's metro and kind of property/);
+  assert.match(W.NONE_FOR_KIND, /none is for this deal's metro and kind of property/);
+  // Figures for this metro and kind, but only for another ZIP, another county or a named sub-market.
+  const far = await world({ market: [rec({ scope: { kind: 'zip', code: '80203' } }), rec({ metric: 'asking_rent', unit: 'usd-per-unit-month', value: 1800, scope: { kind: 'county', code: '08001' } }), rec({ metric: 'closed_sales', unit: 'transactions', value: 5, scope: { kind: 'named-submarket', name: 'Invented Riverside Submarket' } })] });
+  const f = (await page(far)).market;
+  assert.equal(f.state, 'noScopeMatch');
+  assert.equal(f.unmatchedScopeCount, 3);
+  assert.match(W.NO_SCOPE_MATCH, /stored for this deal's metro and kind of property, but none is metro-wide or for this deal's county or ZIP/);
+  // A file with zero records holds no figures: that is not "stored, but none matches".
+  const empty = await world({ market: { schema: 1, records: [] } });
+  assert.equal((await page(empty)).market.state, 'empty');
+  assert.match(W.EMPTY_FILE, /holds no figures/);
+  // A document whose body is JSON null reads as nothing imported.
+  const nul = await world({ market: null });
+  nul.fake.docs.set(MARKET_EVIDENCE_REL, { path: MARKET_EVIDENCE_REL, kind: 'json', body: null, text: null, version: 1 });
+  assert.equal((await page(nul)).market.state, 'none');
+});
+
+test('state 3b: a rule file that cannot be read has its own sentence, apart from a stored file that does not validate, and the rest of the page is unaffected', async () => {
+  const w = await world();
+  const ok = await page(w);
+  const q = await page(w, { loadMarketRules: () => { throw new Error('boom: private detail'); } });
+  assert.deepEqual(q.market, { state: 'rulesUnreadable' });
+  assert.ok(!JSON.stringify(q).includes('private detail'));
+  assert.deepEqual(q.grade, ok.grade);
+  assert.match(W.RULES_UNREADABLE, /rules .* could not be read.*market figures are unknown.*rest of the page is unaffected/);
+  assert.notEqual(W.RULES_UNREADABLE, W.UNREADABLE);
 });
 
 test('stale versus current: the engine\'s review window decides, and the words say which', async () => {
@@ -168,13 +202,22 @@ test('stale versus current: the engine\'s review window decides, and the words s
 
 test('display only: the grade, the calculator, the assumptions and every stored document are identical with and without a stored benchmarks file, and a read writes nothing', async () => {
   const w = await world();
+  // The area documents are stored, so the area figures (which the grade reads) are present in both runs.
+  seed(w.fake, 'area/state.json', { schema: 1, acs5: { vintage: 2024, period: '2020-2024', complete: true, pulledOn: '2026-12-12' }, cbp: { vintage: 2023, complete: true, pulledOn: '2026-12-12' } });
+  seed(w.fake, 'area/acs/zcta/802.json', { vintage: 2024, geos: { '80202': { B25004_002: [310, 130], B25004_003: [60, 41], B25003_003: [6200, 410], B19013_001: [72000, 9000], B25064_001: [1850, 124], B01003_001: [12400, 610], B25001_001: [9800, 540], B25003_001: [6900, 450], B25002_001: [9800, 540], B25002_003: [600, 200] } } });
+  seed(w.fake, 'area/acs/county/08.json', { vintage: 2024, geos: { '08031': { B19013_001: [85000, 1200], B01003_001: [715000, 0], B25064_001: [1700, 20], B25001_001: [300000, 900], B25003_001: [200000, 800], B25002_001: [300000, 900], B25002_003: [20000, 500] } } });
+  seed(w.fake, 'area/cbp/county/08.json', { vintage: 2023, geos: { '08031': { '00': { estab: [20000, null], emp: [360000, null], pay: [31000000, null], empNoise: 'G' } } } });
   const stored = w.fake.docs.get(MARKET_EVIDENCE_REL);
   const a = await page(w);
+  assert.ok(a.area && a.area.zip, 'the area figures are present');
+  assert.ok(a.grade.parts.place.components.find((c) => c.id === 'areaIncome').status !== 'not_applicable', 'and the grade reads them');
   w.fake.docs.delete(MARKET_EVIDENCE_REL);
   const b = await page(w);
   w.fake.docs.set(MARKET_EVIDENCE_REL, stored);
   const same = ['grade', 'shown', 'live', 'assumptions', 'comps', 'compsMeta', 'area', 'denver', 'austin', 'stage', 'moveOptions', 'saved', 'gradeLive', 'rulesHash', 'deal', 'chosen'];
-  for (const k of same) assert.deepEqual(a[k], b[k], k);
+  for (const k of [...same, 'grade']) assert.deepEqual(a[k], b[k], k);
+  assert.deepEqual(a.grade, b.grade, 'the grade is identical with and without a benchmarks file');
+  assert.deepEqual(a.shown, b.shown, 'and so are the outputs');
   assert.notEqual(a.market.state, b.market.state);
   // A read writes nothing: every request is a GET, and no stored document changes.
   const before = JSON.stringify([...w.fake.docs.entries()]);
@@ -208,7 +251,7 @@ test('the benchmarks are read in a load of their own: that one path, never in th
 
 test('the panel and its words: server code, every state worded, a value shown in its own unit, never a dash alone or a zero for what is unknown', async () => {
   const panel = readFileSync(join(WEB, 'app/deals/[id]/market-panel.jsx'), 'utf8');
-  for (const w of ['CHOOSE', 'NONE_STORED', 'UNREADABLE', 'LOAD_FAILED', 'NO_MATCH', 'STALE_WORDS', 'CURRENT_WORDS', 'unmatchedWords', 'missingWords', 'm.caveat', 'b.source.url', 'b.source.publisher', 'b.source.approval.on', 'b.definition']) assert.match(panel, new RegExp(w.replace('.', '\\.')), w);
+  for (const w of ['CHOOSE', 'NONE_STORED', 'EMPTY_FILE', 'UNREADABLE', 'RULES_UNREADABLE', 'LOAD_FAILED', 'NONE_FOR_KIND', 'NO_SCOPE_MATCH', 'STALE_WORDS', 'CURRENT_WORDS', 'unmatchedWords', 'missingWords', 'm.caveat', 'b.source.url', 'b.source.publisher', 'b.source.approval.on', 'b.definition']) assert.match(panel, new RegExp(w.replace('.', '\\.')), w);
   assert.doesNotMatch(panel, /['"]use client['"]|useState|useEffect|onClick|<form|<input|<button/);
   const pageSrc = readFileSync(join(WEB, 'app/deals/[id]/page.jsx'), 'utf8');
   assert.match(pageSrc, /<MarketPanel d=\{d\} \/>/);
@@ -218,10 +261,21 @@ test('the panel and its words: server code, every state worded, a value shown in
   assert.equal(W.valueOf({ unit: 'share', value: 0.061 }), '6.1%');
   assert.equal(W.valueOf({ unit: 'usd-per-unit-month', value: 1875 }), '$1,875');
   assert.equal(W.valueOf({ unit: 'units', value: 900 }), '900');
+  assert.equal(W.valueOf({ unit: 'usd-per-unit-month', value: 189.5 }), '$189.50');
+  assert.equal(W.valueOf({ unit: 'share', value: 0.0003 }), '0.03%');
+  assert.equal(W.valueOf({ unit: 'share', value: 0 }), '0.0%');
+  // A share's unit is true for every metric that uses it: occupancy, vacancy and cap rate are each a percentage, none "of the total".
+  for (const metric of ['occupancy', 'vacancy', 'cap_rate']) assert.equal(W.unitOf({ metric, unit: 'share', value: 0.05 }), 'percent', metric);
+  assert.doesNotMatch(readFileSync(join(WEB, 'lib/deals-market.mjs'), 'utf8'), /share of the total/);
+  const lists = { metros: [{ cbsa: '19740', label: 'Denver' }], counties: [{ fips: '08031', name: 'Denver' }] };
+  assert.equal(W.scopeOf({ kind: 'metro', code: '19740' }, lists), 'Whole metro: Denver (19740)');
+  assert.equal(W.scopeOf({ kind: 'county', code: '08031' }, lists), 'County: Denver (08031)');
+  assert.equal(W.scopeOf({ kind: 'county', code: '99999' }, lists), 'County 99999');
+  assert.equal(W.scopeOf({ kind: 'metro', code: '11111' }, lists), 'Whole metro 11111');
   assert.equal(W.scopeOf({ kind: 'zip', code: '80202' }), 'ZIP 80202');
   assert.equal(W.unmatchedWords(2), '2 stored values were not geographically matched to this deal and are not shown. No named submarket is assigned to this deal.');
   assert.equal(W.missingWords(['new_supply', 'closed_sales']), 'No current figure for: new supply, closed sales.');
-  for (const s of [W.CHOOSE, W.NONE_STORED, W.UNREADABLE, W.LOAD_FAILED, W.NO_MATCH]) assert.ok(s.length > 40 && !/[–—]/.test(s));
+  for (const s of [W.CHOOSE, W.NONE_STORED, W.EMPTY_FILE, W.UNREADABLE, W.RULES_UNREADABLE, W.LOAD_FAILED, W.NONE_FOR_KIND, W.NO_SCOPE_MATCH]) assert.ok(s.length > 40 && !/[–—]/.test(s));
   const lib = readFileSync(join(WEB, 'lib/deals-market.mjs'), 'utf8');
   assert.doesNotMatch(lib, /^import /m, 'pure');
   // Nothing in the engine's grade, calculator or comparables reads the benchmarks.
@@ -242,10 +296,13 @@ test('B: a deal started from a CMBS row whose opportunity is in the stored loans
   const w = await cmbsWorld();
   assert.equal(w.id, newDealId(KEY));
   const p = await page(w);
-  assert.deepEqual(p.opportunityLink, { reviewHref: `/opportunities?review=${w.id}`, qualifyHref: `/opportunities/qualify/${w.id}` });
-  const src = readFileSync(join(WEB, 'app/deals/[id]/page.jsx'), 'utf8');
-  assert.match(src, /Collateral review/);
-  assert.match(src, /Qualification and route/);
+  assert.equal(p.opportunityLink.reviewHref, `/opportunities?review=${w.id}`);
+  assert.equal(p.opportunityLink.qualifyHref, `/opportunities/qualify/${w.id}`);
+  const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: p.opportunityLink });
+  assert.match(html, /<nav [^>]*aria-label="This deal&#x27;s opportunity review"/);
+  assert.match(html, new RegExp(`<a href="/opportunities\\?review=${w.id}">Collateral review</a>`));
+  assert.match(html, new RegExp(`<a href="/opportunities/qualify/${w.id}">Qualification and route</a>`));
+  assert.match(readFileSync(join(WEB, 'app/deals/[id]/page.jsx'), 'utf8'), /<OpportunityLinks link=\{d\.opportunityLink\} \/>/);
   // The lookup used only the loans the page already loaded: no read other than the deal's own load list and the area, benchmarks and (if any) place loads.
   w.fake.calls.length = 0;
   await page(w);
@@ -286,8 +343,169 @@ test('B: no link for a hand-started deal, when the loan is out of the queue, whe
 test('B: the links sit near the top of the today view only, and nothing is said when there is no link', async () => {
   const src = readFileSync(join(WEB, 'app/deals/[id]/page.jsx'), 'utf8');
   const todayView = src.slice(src.indexOf('d.chosen ? ('), src.indexOf('<StagePanel'));
-  assert.ok(todayView.indexOf('opportunityLink') > -1 && todayView.indexOf('opportunityLink') < todayView.indexOf('<InputsForm'));
-  assert.match(todayView, /d\.opportunityLink \? .* : null/);
+  assert.ok(todayView.indexOf('<OpportunityLinks') > -1 && todayView.indexOf('<OpportunityLinks') < todayView.indexOf('<InputsForm'));
+  assert.equal(await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: null }), '', 'no link, no sentence, nothing');
   const ops_ = readFileSync(join(WEB, 'lib/deals-ops.mjs'), 'utf8');
   assert.doesNotMatch(ops_, /readOpportunities/);
+});
+
+// The collateral review reads the loan's own reported kind and place; this deal reads its own. When they differ, one sentence says so, naming what differs.
+const setProperty = (w, f) => { const d = body(w.fake, w.id); seed(w.fake, `deals/${w.id}.json`, { ...d, property: f(d.property ?? {}) }); };
+const cell = (value) => ({ value, source: 'public_record', asOf: '2026-11-01' });
+const alike = (p) => ({ ...p, type: 'hospitality', metro: '19740', zip: cell('80202'), county: cell('08031') });   // the loan's own: hospitality, Denver, 80202, county 08031
+const linkOf = async (w) => (await page(w)).opportunityLink;
+test('B: the sentence beside the links appears only when the deal differs from the loan\'s one property, and names what differs; equal gives none', async () => {
+  const w = await cmbsWorld();
+  setProperty(w, alike);
+  const same = await linkOf(w);
+  assert.deepEqual([same.several, same.differs], [false, []]);
+  assert.equal(W.collateralNote(same), null);
+  assert.ok(!(await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: same })).includes('<p'), 'no sentence when all four are equal');
+  const cases = [
+    ['ZIP corrected', (p) => ({ ...alike(p), zip: cell('80203') }), ['ZIP']],
+    ['ZIP missing on the deal', (p) => { const a = alike(p); delete a.zip; return a; }, ['ZIP']],
+    ['county missing on the deal', (p) => { const a = alike(p); delete a.county; return a; }, ['county']],
+    ['county changed', (p) => ({ ...alike(p), county: cell('08001') }), ['county']],
+    ['kind changed', (p) => ({ ...alike(p), type: 'multifamily' }), ['kind']],
+    ['metro changed', (p) => ({ ...alike(p), metro: '12420' }), ['metro']],
+    ['all four', (p) => ({ ...alike(p), type: 'retail', metro: '12420', zip: cell('78701'), county: cell('48453') }), ['metro', 'kind', 'ZIP', 'county']],
+  ];
+  for (const [name, f, expected] of cases) {
+    setProperty(w, f);
+    const l = await linkOf(w);
+    assert.deepEqual(l.differs, expected, name);
+    const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: l });
+    assert.match(html, /<p class="muted small">The collateral review matches market benchmarks on the loan&#x27;s own reported location and kind of property\. These differ from this deal&#x27;s \(/, name);
+    const words = { metro: 'metro', kind: 'kind of property', ZIP: 'ZIP code', county: 'county' };
+    for (const k of expected) assert.ok(html.includes(words[k]), `${name}: names ${k}`);
+    for (const k of Object.keys(words).filter((x) => !expected.includes(x))) assert.ok(!html.slice(html.indexOf('(')).includes(words[k]), `${name}: does not name ${k}`);
+    assert.ok(html.includes('so the two pages can show different figures'));
+  }
+  // A loan with several properties: the sentence says so (and does not name fields).
+  const two = { [KEY]: loanOf(KEY, { properties: [loanOf(KEY).properties[0], { ...loanOf(KEY).properties[0], name: 'Invented Second Hotel', zip: '80203' }] }) };
+  const sev = await cmbsWorld(two);
+  const s = await linkOf(sev);
+  assert.equal(s.several, true);
+  const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: s });
+  assert.match(html, /This loan has several properties\. The collateral review matches market benchmarks on the loan&#x27;s own reported locations and kinds of property, so the two pages can show different figures\./);
+});
+
+test('B: for equal inputs the deal page\'s benchmark ids are the ids the engine\'s collateralReview returns for the same stored data', async () => {
+  const w = await cmbsWorld();
+  seed(w.fake, MARKET_EVIDENCE_REL, storedFile(HOTEL_RECORDS()));
+  setProperty(w, alike);
+  const p = await page(w);
+  assert.deepEqual(p.opportunityLink.differs, []);
+  const loans = w.fake.docs.get('sources/edgar/loans.json').body;
+  const row = discoverOpportunities({ loans }).rows.find((r) => r.reviewId === w.id);
+  const review = await collateralReview({ row, load: (paths) => w.client.load(paths), now: '2026-12-10' });
+  const ids = (list) => list.map((b) => b.id).sort();
+  assert.ok(p.market.benchmarks.length > 0);
+  assert.deepEqual(ids(p.market.benchmarks), ids(review.benchmarks.properties[0].benchmarks));
+  // ... and the page says so for a deal that differs, where they can part.
+  setProperty(w, (q) => ({ ...alike(q), zip: cell('80203') }));
+  const q = await page(w);
+  assert.notDeepEqual(ids(q.market.benchmarks), ids(review.benchmarks.properties[0].benchmarks));
+  assert.deepEqual(q.opportunityLink.differs, ['ZIP']);
+});
+
+// ---- Other kinds of property in other metros -------------------------------------------------------------------------------------------------------
+const metroOnly = (sector, metro, metric, unit, value) => rec({ sector, metro, scope: { kind: 'metro', code: metro }, metric, unit, value });
+test('a hotel deal in Austin and a retail deal in Phoenix read their own kind and metro, never the multifamily Denver figures', async () => {
+  const market = [
+    ...RECORDS(), ...HOTEL_RECORDS(),
+    metroOnly('hospitality', '12420', 'occupancy', 'share', 0.66),
+    rec({ sector: 'hospitality', metro: '12420', scope: { kind: 'zip', code: '78701' }, metric: 'adr', unit: 'usd-per-occupied-room-night', value: 201.25 }),
+    rec({ sector: 'hospitality', metro: '12420', scope: { kind: 'county', code: '48453' }, metric: 'revpar', unit: 'usd-per-available-room-night', value: 120 }),
+    metroOnly('retail', '38060', 'vacancy', 'share', 0.052),
+    rec({ sector: 'retail', metro: '38060', scope: { kind: 'zip', code: '85004' }, metric: 'asking_rent', unit: 'usd-per-sf-year', value: 28.5 }),
+    rec({ sector: 'retail', metro: '38060', scope: { kind: 'county', code: '04013' }, metric: 'cap_rate', unit: 'share', value: 0.067 }),
+  ];
+  const hotel = await world({ market, create: { type: 'hospitality', metro: '12420' }, place: { type: 'hospitality', metro: '12420', zip: '78701', county: '48453' } });
+  const h = await page(hotel);
+  assert.equal(h.market.state, 'matches');
+  assert.deepEqual(h.market.benchmarks.map((b) => [b.sector, b.metro, b.metric]).sort(), [['hospitality', '12420', 'adr'], ['hospitality', '12420', 'occupancy'], ['hospitality', '12420', 'revpar']]);
+  assert.deepEqual(h.market.missing, ['new_supply']);
+  const retail = await world({ market, create: { type: 'retail', metro: '38060' }, place: { type: 'retail', metro: '38060', zip: '85004', county: '04013' } });
+  const r = await page(retail);
+  assert.deepEqual(r.market.benchmarks.map((b) => [b.sector, b.metro, b.metric]).sort(), [['retail', '38060', 'asking_rent'], ['retail', '38060', 'cap_rate'], ['retail', '38060', 'vacancy']]);
+  // The same file read for a multifamily deal in Denver is different again (a hotel deal passed as multifamily would show these).
+  const mf = await world({ market });
+  assert.ok((await page(mf)).market.benchmarks.every((b) => b.sector === 'multifamily' && b.metro === '19740'));
+  // The panel names the metro and the county, with their codes.
+  const html = await renderHtml('app/deals/[id]/market-panel.jsx', { d: h });
+  assert.ok(html.includes('Whole metro: Austin (12420)'));
+  assert.ok(html.includes('County: Travis (48453)'));
+  assert.ok(html.includes('ZIP 78701'));
+  assert.ok(html.includes('$201.25'));
+});
+
+// ---- The panel, rendered ---------------------------------------------------------------------------------------------------------------------------
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/'/g, '&#x27;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const PANEL = 'app/deals/[id]/market-panel.jsx';
+const noJunk = (html, name) => {
+  assert.ok(!/undefined|\bnull\b|NaN/.test(html), `${name}: no undefined, null or NaN`);
+  assert.ok(!/>\s*[-–—]\s*</.test(html), `${name}: no bare dash`);
+};
+test('the panel, rendered for every state: each sentence, stale versus current, the missing and unmatched lines, exact links, a captioned table with column headers, nothing unknown shown as a dash or zero', async () => {
+  const w = await world();
+  const p = await page(w);
+  const sentences = { choose: W.CHOOSE, loadFailed: W.LOAD_FAILED, rulesUnreadable: W.RULES_UNREADABLE, unreadable: W.UNREADABLE, none: W.NONE_STORED, empty: W.EMPTY_FILE };
+  for (const [state, text] of Object.entries(sentences)) {
+    const html = await renderHtml(PANEL, { d: { market: { state }, metros: p.metros, counties: p.counties } });
+    assert.ok(html.includes(`<p class="muted">${esc(text)}</p>`), state);
+    assert.ok(!html.includes('<table'), state);
+    noJunk(html, state);
+  }
+  for (const [state, text] of [['noneForKind', W.NONE_FOR_KIND], ['noScopeMatch', W.NO_SCOPE_MATCH]]) {
+    const m = { ...p.market, state, benchmarks: [], unmatchedScopeCount: state === 'noScopeMatch' ? 3 : 0, missing: ['vacancy', 'cap_rate'] };
+    const html = await renderHtml(PANEL, { d: { ...p, market: m } });
+    assert.ok(html.includes(esc(text)), state);
+    assert.ok(!html.includes('<table'), state);
+    assert.ok(html.includes(esc(W.missingWords(['vacancy', 'cap_rate']))), state);
+    assert.equal(html.includes(esc(W.unmatchedWords(3))), state === 'noScopeMatch', state);
+    noJunk(html, state);
+  }
+  // The table.
+  const html = await renderHtml(PANEL, { d: p });
+  noJunk(html, 'matches');
+  assert.equal(p.market.state, 'matches');
+  assert.ok(html.includes(`<caption class="sr">${esc(W.CAPTION)}</caption>`));
+  assert.equal((html.match(/<th scope="col"/g) ?? []).length, 6, 'six column headers, each with scope="col"');
+  assert.ok(html.includes('Published aggregate value'));
+  assert.ok(!html.includes('Reported value'));
+  assert.equal((html.match(/<th scope="row">/g) ?? []).length, p.market.benchmarks.length);
+  assert.ok(html.includes('<th scope="row">asking rent</th>'), 'the row header is the metric alone');
+  assert.ok(html.includes(esc('Invented definition: the share of rentable units not occupied.')));
+  // Stale versus current: the one stale row (cap rate) is marked, the three others are current.
+  assert.equal(html.split(esc(W.STALE_WORDS)).length - 1, 1);
+  assert.equal(html.split(esc(W.CURRENT_WORDS)).length - 1, 3);
+  const staleRow = html.split('<tr>').find((r) => r.includes('cap rate'));
+  assert.ok(staleRow.includes(esc(W.STALE_WORDS)) && !staleRow.includes(esc(W.CURRENT_WORDS)));
+  // The lines under the table.
+  assert.ok(html.includes(esc(W.missingWords(p.market.missing))));
+  assert.ok(html.includes(esc(W.unmatchedWords(p.market.unmatchedScopeCount))));
+  assert.ok(html.includes(esc(p.market.caveat)));
+  // Every source link: its exact href, its title, a note that it opens a new tab, and the publisher and dates beside it.
+  assert.equal((html.match(/<a href="https:\/\/example\.test\/reports\/q3" target="_blank" rel="noreferrer">Invented Market Report Q3<span class="sr"> \(opens in a new tab\)<\/span><\/a>/g) ?? []).length, 4);
+  assert.ok(html.includes('Invented Tourism Board, retrieved Oct 15, 2026'));
+  assert.ok(html.includes('Approved for internal use Oct 16, 2026'));
+  // Values in their own unit; the scope in words with its code.
+  assert.ok(html.includes('6.1%') && html.includes('$1,875') && html.includes('$1,790'));
+  assert.ok(html.includes('Whole metro: Denver (19740)') && html.includes('County: Denver (08031)') && html.includes('ZIP 80202'));
+  assert.ok(html.includes('percent'));
+  // A link with another address keeps that exact address.
+  const other = { ...p, market: { ...p.market, benchmarks: p.market.benchmarks.map((b, i) => (i === 0 ? { ...b, source: { ...b.source, url: 'https://example.test/other/page-2' } } : b)) } };
+  assert.ok((await renderHtml(PANEL, { d: other })).includes('<a href="https://example.test/other/page-2" target="_blank"'));
+});
+
+test('two stored records with the same id render without duplicate keys', async () => {
+  const w = await world();
+  const p = await page(w);
+  const dup = { ...p, market: { ...p.market, benchmarks: [p.market.benchmarks[0], p.market.benchmarks[0]] } };
+  const seen = [];
+  const orig = console.error;
+  console.error = (...a) => seen.push(a.join(' '));
+  try { await renderHtml(PANEL, { d: dup }); } finally { console.error = orig; }
+  assert.deepEqual(seen.filter((s) => /key/i.test(s)), []);
 });

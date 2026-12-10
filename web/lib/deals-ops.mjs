@@ -140,17 +140,22 @@ export async function marketLoad(client, deal) {
 }
 // What the panel draws, from what was loaded. The matching, the validation and the stale test are the engine's marketEvidenceFor, run on the one property row this deal makes; the ZIP and
 // the county are the ones the area panel reads (placeOf). A stored file that does not validate is `unreadable`, with no error text, path or stack passed on.
-function marketOfDeal(m, loaded, deal, t, { evidenceFor = null } = {}) {
+// States: choose, loadFailed, rulesUnreadable (the rule files the engine checks against cannot be read), unreadable (the stored file does not validate), none (no file, or a file holding
+// JSON null), empty (a file with no records), noneForKind (nothing stored for this metro and kind), noScopeMatch (figures for this metro and kind, but none metro-wide or for this deal's county or ZIP), matches.
+function marketOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   const p = deal?.property ?? {};
   if (!p.type || !p.metro) return { state: 'choose' };
   if (loaded.failed) return { state: 'loadFailed' };
+  let rules;
+  try { rules = (loadRules ?? m.rulesMod.loadRules)(); } catch { return { state: 'rulesUnreadable' }; }
   const { zip, county } = placeOf(deal);
   let ev;
-  try { ev = (evidenceFor ?? m.market.marketEvidenceFor)({ row: { properties: [{ metro: p.metro, sector: p.type, zip, countyFips: county }] }, stored: loaded.stored, now: t }); } catch { return { state: 'unreadable' }; }
+  try { ev = m.market.marketEvidenceFor({ row: { properties: [{ metro: p.metro, sector: p.type, zip, countyFips: county }] }, stored: loaded.stored, now: t, rules }); } catch { return { state: 'unreadable' }; }
   const one = ev.properties[0];
   const base = { caveat: ev.caveat, staleAfterDays: ev.staleAfterDays, benchmarks: one.benchmarks, unmatchedScopeCount: one.unmatchedScopeCount, missing: one.missing };
   if (!ev.sourcePresent) return { state: 'none', ...base, benchmarks: [] };
-  return { state: one.benchmarks.length ? 'matches' : 'noMatch', ...base };
+  if (!loaded.stored.records.length) return { state: 'empty', ...base };
+  return { state: one.benchmarks.length ? 'matches' : one.unmatchedScopeCount ? 'noScopeMatch' : 'noneForKind', ...base };
 }
 // The two links to this deal's opportunity review, only when the deal was started from a CMBS row and the stored loans the page already loaded produce that very opportunity. Nothing is read
 // beyond those loans; any failure is "no links", never an error.
@@ -158,7 +163,17 @@ function opportunityLinkOf(m, loans, deal, id) {
   try {
     if (deal?.startedFrom?.kind !== 'cmbs') return null;
     const found = m.opps.discoverOpportunities({ loans: loans ?? null }).rows.find((r) => r.reviewId === id && r.id === deal.startedFrom.rowId);
-    return found ? { reviewHref: `/opportunities?review=${id}`, qualifyHref: `/opportunities/qualify/${id}` } : null;
+    if (!found) return null;
+    // The collateral review matches on the loan's own reported place and kind (it does not read this deal's metro, kind or, unless sourced, ZIP and county the same way, and a loan with
+    // several properties is read as a portfolio). Say so when this deal differs from the loan's single property, so the two pages are not read as one.
+    const p = deal.property ?? {}, { zip, county } = placeOf(deal), row = found.properties[0];
+    if (found.collateralCount !== 1 || found.properties.length !== 1) return { reviewHref: `/opportunities?review=${id}`, qualifyHref: `/opportunities/qualify/${id}`, several: true, differs: [] };
+    const differs = [];
+    if ((p.metro ?? null) !== (row.metro ?? null)) differs.push('metro');
+    if ((p.type ?? null) !== (row.sector ?? null)) differs.push('kind');
+    if ((zip ?? null) !== (row.zip ?? null)) differs.push('ZIP');
+    if ((county ?? null) !== (row.countyFips ?? null)) differs.push('county');
+    return { reviewHref: `/opportunities?review=${id}`, qualifyHref: `/opportunities/qualify/${id}`, several: false, differs };
   } catch { return null; }
 }
 
@@ -226,8 +241,8 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
 
 // ---- One deal -----------------------------------------------------------------------------------------------------------------------
 // The deal, today's calculation, the comparables for its metro and type, its saved runs, and (when `run` names one) that saved run as it was.
-export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null, loadAustinRules = null, marketEvidenceFor = null } = {}) {
-  const M = { ...(await mods()), market: await engine('src/opportunities-market.mjs'), opps: await engine('src/opportunities.mjs') };
+export async function dealPage(client, id, { run = null, now = new Date(), rest = null, loadGrade = null, loadAreaRules = null, loadDenverRules = null, loadAustinRules = null, loadMarketRules = null } = {}) {
+  const M = { ...(await mods()), market: await engine('src/opportunities-market.mjs'), opps: await engine('src/opportunities.mjs'), rulesMod: await engine('src/rules.mjs') };
   const { uow, deals, fields, uw, comps, grade } = M;
   const st = await engine('src/dealstages.mjs');
   idOf(id);
@@ -251,7 +266,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
   const denver = denverOfDeal(M, await denverLoad(client, deal), deal, t, { loadRules: loadDenverRules });   // a separate read-only load, never in a unit of work with deals/, and none unless the county is Denver's
   const austin = austinOfDeal(M, await austinLoad(client, deal), deal, t, { loadRules: loadAustinRules });   // a separate read-only load of the Austin documents, never in a unit of work with deals/, and none unless the deal is an Austin deal
-  const market = marketOfDeal(M, await marketLoad(client, deal), deal, t, { evidenceFor: marketEvidenceFor });   // a separate read-only load of the one benchmarks document, never in a unit of work with deals/; display only
+  const market = marketOfDeal(M, await marketLoad(client, deal), deal, t, { loadRules: loadMarketRules });   // a separate read-only load of the one benchmarks document, never in a unit of work with deals/; display only
   const opportunityLink = opportunityLinkOf(M, snap.docs['sources/edgar/loans.json'], deal, id);   // from the loans this page already loaded: no read of its own
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
