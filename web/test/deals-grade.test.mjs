@@ -279,11 +279,13 @@ test('the sparse deal says nothing could be graded, never that it rests on confi
   assert.deepEqual(p.grade.provisionalBecause, ['minShare']);
   const s = gradeStanding(p.grade);
   assert.equal(s.kind, 'none');
-  assert.match(s.text, /^Nothing could be graded yet: every part has too little data/);
-  assert.doesNotMatch(s.text, /confirmed values/);
+  assert.equal(s.text, 'Nothing could be graded yet: no part has enough inputs. The minimum share of inputs a part needs is itself a placeholder value until a principal confirms it.');
+  assert.equal(s.showReasons, true, 'the reasons are shown, so the Provisional chip and the text agree');
+  assert.doesNotMatch(s.text, /confirmed values|too little data|no rule value to confirm/);
   // Confirming minShare does not turn "nothing graded" into "rests on confirmed values".
   assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).kind, 'none');
-  assert.deepEqual(gradeStanding({ graded: true, provisional: false, provisionalBecause: [] }), { kind: 'confirmed', text: 'This grade rests only on confirmed values.' });
+  assert.deepEqual(gradeStanding({ graded: true, provisional: false, provisionalBecause: [] }), { kind: 'confirmed', showReasons: false, text: 'This grade rests only on confirmed values.' });
+  assert.equal(gradeStanding({ graded: false, provisional: false, provisionalBecause: [] }).text, 'Nothing could be graded yet: no part has enough inputs.', 'no placeholder sentence once the minimum share is confirmed');
   assert.equal(gradeStanding({ graded: true, provisional: true, provisionalBecause: ['bands', 'minShare'] }).text, 'Why this grade is provisional (2)');
   assert.equal(gradeStanding({ unavailable: true }).text, GRADE_UNAVAILABLE);
   // The page file shows the confirmed sentence only through gradeStanding, and the neutral words when nothing was graded.
@@ -291,6 +293,8 @@ test('the sparse deal says nothing could be graded, never that it rests on confi
   assert.match(jsx, /standing\.kind === 'confirmed'/);
   assert.match(jsx, /standing\.kind === 'none'/);
   assert.doesNotMatch(jsx, /rests only on confirmed values/, 'the sentence lives in one place, behind the check');
+  assert.match(jsx, /standing\.showReasons \? \(/, 'the reason list is shown whenever the Provisional chip is');
+  assert.doesNotMatch(jsx + readFileSync(join(WEB, 'lib/deals-view.mjs'), 'utf8'), /every part has too little data/);
 });
 
 test('a saved run read under changed grade rules shows the frozen parts and a notice, and no overall; under the same rules, as before', async () => {
@@ -317,4 +321,44 @@ test('a holder that is not a bank says why, and says the typed certificate is no
   assert.equal(p.grade.parts.holder.reason, 'The bank score covers banks only, so a holder that is not a bank cannot be graded on it.');
   assert.equal(p.grade.parts.holder.note, 'The FDIC certificate on the deal is not used, because the holder is not a bank.');
   assert.match(readFileSync(join(WEB, 'app/deals/[id]/grade.jsx'), 'utf8'), /\{part\.note \? /);
+});
+
+test('a sparse deal held by a trust, with a certificate typed, does not say every part has too little data: the holder reads "not applicable" on its own row, and the reasons are shown', async () => {
+  const { fake, client, rest } = setup();
+  const { id } = await ops.createDeal(client, { get: getter({ type: 'retail', metro: '38060' }), by: 'Pat Example' });
+  await ops.saveDealInputs(client, { id, get: getter({ id, form: 'deal', holderKind: 'trust', 'v:loan.fdicCert': '99999', 's:loan.fdicCert': 'principal_estimate', 'd:loan.fdicCert': '2026-11-30', ...stale(fake, id) }), by: 'Pat Example' });
+  const p = await ops.dealPage(client, id, { now: NOW, rest });
+  assert.deepEqual(['place', 'position', 'holder'].map((k) => p.grade.parts[k].status), ['not_enough_data', 'not_enough_data', 'not_applicable']);
+  assert.equal(p.grade.graded, false);
+  assert.equal(p.grade.provisional, true);
+  assert.deepEqual(p.grade.provisionalBecause, ['minShare']);
+  const st = gradeStanding(p.grade);
+  assert.equal(st.kind, 'none');
+  assert.match(st.text, /^Nothing could be graded yet: no part has enough inputs\./);
+  assert.doesNotMatch(st.text, /every part|too little data/);
+  assert.equal(st.showReasons, true);
+  assert.equal(st.title, 'Why this is provisional (1)');
+  assert.match(p.grade.parts.holder.note, /certificate on the deal is not used/);
+});
+
+test('each deal shows its own bank whatever order the rows come back in, and a first row that belongs to another bank is not taken', async () => {
+  const { fake, client } = await world();
+  fake.candidates.set('fdic:11111', bank('11111', { distress: 0, timing: 0, tier: 'A', score: 80 }));
+  const second = await makeDeal(client, fake, { 'v:loan.fdicCert': '11111' });
+  const first = [...fake.docs.keys()].find((k) => /^deals\/deal-[0-9a-f]{10}\.json$/.test(k) && k !== `deals/${second}.json`).slice(6, -5);
+  const a = bank('99999'), b = bank('11111', { distress: 0, timing: 0, tier: 'A', score: 80 }), stranger = bank('55555', { distress: 22, timing: 12, tier: 'A' });
+  for (const [name, rows] of [['in the deals\' order', [a, b]], ['reversed', [b, a]], ['a stranger first', [stranger, b, a]], ['a stranger first, reversed', [stranger, a, b]]]) {
+    const rest = { get: async () => rows };
+    const l = await ops.dealsList(client, { now: NOW, rest });
+    const byCert = Object.fromEntries(l.rows.map((r) => [r.deal.loan.fdicCert.value, r.grade.parts.holder]));
+    assert.equal(byCert['99999'].bank.key, 'fdic:99999', name);
+    assert.equal(byCert['99999'].points, 68.9, name);
+    assert.equal(byCert['11111'].bank.key, 'fdic:11111', name);
+    assert.equal(byCert['11111'].points, 25 * 1, `${name}: tier A only (distress and timing 0)`);
+    for (const [id, cert, points] of [[first, '99999', 68.9], [second, '11111', 25]]) {
+      const p = await ops.dealPage(client, id, { now: NOW, rest });
+      assert.equal(p.grade.parts.holder.bank.key, `fdic:${cert}`, `${name}: page`);
+      assert.equal(p.grade.parts.holder.points, points, `${name}: page`);
+    }
+  }
 });

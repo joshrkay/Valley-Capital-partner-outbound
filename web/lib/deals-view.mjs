@@ -128,7 +128,11 @@ export function gradeCells(grade) {
 // and every rule value it used is confirmed; a grade where nothing could be graded never claims it.
 export function gradeStanding(grade) {
   if (!grade || grade.unavailable) return { kind: 'unavailable', text: GRADE_UNAVAILABLE };
-  if (!grade.graded) return { kind: 'none', text: 'Nothing could be graded yet: every part has too little data, so there is no grade and no rule value to confirm for it.' };
-  if (grade.provisional) return { kind: 'provisional', text: `Why this grade is provisional (${grade.provisionalBecause.length})` };
-  return { kind: 'confirmed', text: 'This grade rests only on confirmed values.' };
+  const showReasons = !!grade.provisional;
+  if (!grade.graded) {
+    const mark = (grade.provisionalBecause ?? []).includes('minShare') ? ' The minimum share of inputs a part needs is itself a placeholder value until a principal confirms it.' : '';
+    return { kind: 'none', showReasons, title: `Why this is provisional (${(grade.provisionalBecause ?? []).length})`, text: `Nothing could be graded yet: no part has enough inputs.${mark}` };
+  }
+  if (grade.provisional) return { kind: 'provisional', showReasons, title: `Why this grade is provisional (${grade.provisionalBecause.length})`, text: `Why this grade is provisional (${grade.provisionalBecause.length})` };
+  return { kind: 'confirmed', showReasons, text: 'This grade rests only on confirmed values.' };
 }

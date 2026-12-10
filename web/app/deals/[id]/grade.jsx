@@ -76,8 +76,8 @@ export default function Grade({ d }) {
         {o?.excluded?.length ? <p className="small muted">Left out of the overall: {o.excluded.map((x) => `${PART_TITLE[x.part].toLowerCase()} (${x.status === 'not_applicable' ? NOT_APPLICABLE.toLowerCase() : NOT_ENOUGH.toLowerCase()}${x.reason ? `: ${x.reason}` : ''})`).join('; ')}</p> : null}
         {o?.confidence ? <p className="small muted">{shares(o.confidence)}. Shares of the weight that had data, by weakest basis; they add up to exactly 100 percent.</p> : null}
         {standing.kind === 'none' ? <p className="small">{standing.text}</p> : null}
-        {standing.kind === 'provisional' ? (
-          <Disclosure title={standing.text} desc="The placeholder values it used">
+        {standing.showReasons ? (
+          <Disclosure title={standing.title} desc="The placeholder values it used">
             <ul className="small">{g.provisionalBecause.map((x, i) => <li key={i}><code>{x}</code></li>)}</ul>
           </Disclosure>
         ) : null}
