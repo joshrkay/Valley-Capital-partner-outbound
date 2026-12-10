@@ -28,7 +28,12 @@ export function valueOf(b) {
   return num(b.value, Number.isInteger(b.value) ? 0 : 2);
 }
 // A share is occupancy, vacancy or a cap rate: it is "of" something different for each, so the unit says only that the figure is a percentage.
-export const unitOf = (b) => (b.unit === 'share' ? 'percent' : wordOf(b.unit));
+export const UNIT_WORDS = Object.freeze({
+  share: 'percent', 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year',
+  'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night',
+  rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions',
+});
+export const unitOf = (b) => UNIT_WORDS[b.unit] ?? wordOf(b.unit);
 // Where a figure applies: the metro's label or the county's name with the code in brackets; a code with no known name shows the code alone.
 export function scopeOf(s, { metros = [], counties = [] } = {}) {
   if (s?.kind === 'metro') { const n = metros.find((m) => m.cbsa === s.code)?.label; return n ? `Whole metro: ${n} (${s.code})` : `Whole metro ${s.code}`; }
@@ -44,9 +49,11 @@ export const missingWords = (list) => `No current figure for: ${list.map(wordOf)
 const PART = { metro: 'metro', kind: 'kind of property', ZIP: 'ZIP code', county: 'county' };
 export function collateralNote(link) {
   if (!link) return null;
-  if (link.several) return 'This loan has several properties. The collateral review matches market benchmarks on the loan\'s own reported locations and kinds of property, so the two pages can show different figures.';
+  if (link.several) return 'This loan has several properties. The collateral review works out their locations and kinds of property from the loan\'s filing, not from this deal, so the two pages can show different figures.';
   const names = (link.differs ?? []).map((k) => PART[k]);
   if (!names.length) return null;
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `The collateral review matches market benchmarks on the loan's own reported location and kind of property. These differ from this deal's (${list}), so the two pages can show different figures.`;
+  return `The collateral review works out the location and kind of property for its benchmarks its own way, from the loan's filing together with this deal's recorded values. The loan and this deal differ in: ${list}. So the two pages can show different figures.`;
 }
+// A row's key: the stored id alone can repeat (two stored records may carry the same id), so the position is part of it.
+export const rowKey = (b, i) => `${b?.id ?? 'row'}-${i}`;

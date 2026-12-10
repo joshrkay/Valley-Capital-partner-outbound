@@ -9,7 +9,8 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakePostgrest } from '../../test/postgrest-fake.mjs';
 import { platformClient, pathFilter } from '../../src/platform/client.mjs';
-import { importMarketEvidence, MARKET_EVIDENCE_REL, marketEvidenceFor } from '../../src/opportunities-market.mjs';
+import { loadRules } from '../../src/rules.mjs';
+import { importMarketEvidence, MARKET_EVIDENCE_REL, marketEvidenceFor, METRICS } from '../../src/opportunities-market.mjs';
 import { newDealId } from '../../src/deals.mjs';
 import { discoverOpportunities } from '../../src/opportunities.mjs';
 import { collateralReview } from '../../src/opportunities-collateral.mjs';
@@ -367,6 +368,7 @@ test('B: the sentence beside the links appears only when the deal differs from t
     ['county missing on the deal', (p) => { const a = alike(p); delete a.county; return a; }, ['county']],
     ['county changed', (p) => ({ ...alike(p), county: cell('08001') }), ['county']],
     ['kind changed', (p) => ({ ...alike(p), type: 'multifamily' }), ['kind']],
+    ['no kind of property on the deal, one on the loan', (p) => { const a = alike(p); delete a.type; return a; }, ['kind']],
     ['metro changed', (p) => ({ ...alike(p), metro: '12420' }), ['metro']],
     ['all four', (p) => ({ ...alike(p), type: 'retail', metro: '12420', zip: cell('78701'), county: cell('48453') }), ['metro', 'kind', 'ZIP', 'county']],
   ];
@@ -375,11 +377,12 @@ test('B: the sentence beside the links appears only when the deal differs from t
     const l = await linkOf(w);
     assert.deepEqual(l.differs, expected, name);
     const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: l });
-    assert.match(html, /<p class="muted small">The collateral review matches market benchmarks on the loan&#x27;s own reported location and kind of property\. These differ from this deal&#x27;s \(/, name);
+    assert.match(html, /<p class="muted small">The collateral review works out the location and kind of property for its benchmarks its own way, from the loan&#x27;s filing together with this deal&#x27;s recorded values\. The loan and this deal differ in: /, name);
     const words = { metro: 'metro', kind: 'kind of property', ZIP: 'ZIP code', county: 'county' };
     for (const k of expected) assert.ok(html.includes(words[k]), `${name}: names ${k}`);
-    for (const k of Object.keys(words).filter((x) => !expected.includes(x))) assert.ok(!html.slice(html.indexOf('(')).includes(words[k]), `${name}: does not name ${k}`);
-    assert.ok(html.includes('so the two pages can show different figures'));
+    for (const k of Object.keys(words).filter((x) => !expected.includes(x))) assert.ok(!html.slice(html.indexOf('differ in:')).includes(words[k]), `${name}: does not name ${k}`);
+    assert.ok(html.includes('So the two pages can show different figures.'));
+    assert.doesNotMatch(html, /own reported|not on this deal/, `${name}: claims nothing untrue`);
   }
   // A loan with several properties: the sentence says so (and does not name fields).
   const two = { [KEY]: loanOf(KEY, { properties: [loanOf(KEY).properties[0], { ...loanOf(KEY).properties[0], name: 'Invented Second Hotel', zip: '80203' }] }) };
@@ -387,7 +390,19 @@ test('B: the sentence beside the links appears only when the deal differs from t
   const s = await linkOf(sev);
   assert.equal(s.several, true);
   const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: s });
-  assert.match(html, /This loan has several properties\. The collateral review matches market benchmarks on the loan&#x27;s own reported locations and kinds of property, so the two pages can show different figures\./);
+  assert.match(html, /This loan has several properties\. The collateral review works out their locations and kinds of property from the loan&#x27;s filing, not from this deal, so the two pages can show different figures\./);
+});
+
+test('B: the loan reports no ZIP and the deal has a sourced one: the sentence is shown, names the ZIP, and claims nothing untrue', async () => {
+  const noZip = loanOf(KEY); delete noZip.properties[0].zip;
+  const w = await cmbsWorld({ [KEY]: noZip });
+  setProperty(w, alike);
+  const l = await linkOf(w);
+  assert.deepEqual(l.differs, ['ZIP']);
+  const html = await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: l });
+  assert.ok(html.includes('differ in: ZIP code.'));
+  assert.ok(html.includes('together with this deal&#x27;s recorded values'), 'the review does use the deal\'s sourced ZIP');
+  assert.doesNotMatch(html, /own reported|not on this deal|matches market benchmarks on/);
 });
 
 test('B: for equal inputs the deal page\'s benchmark ids are the ids the engine\'s collateralReview returns for the same stored data', async () => {
@@ -499,13 +514,33 @@ test('the panel, rendered for every state: each sentence, stale versus current, 
   assert.ok((await renderHtml(PANEL, { d: other })).includes('<a href="https://example.test/other/page-2" target="_blank"'));
 });
 
-test('two stored records with the same id render without duplicate keys', async () => {
+test('rows are keyed by position as well as id, so two stored records with the same id cannot share a key; the panel uses that key', async () => {
+  const b = { id: 'same-id' };
+  assert.notEqual(W.rowKey(b, 0), W.rowKey(b, 1));
+  assert.equal(new Set([b, b, { id: 'other' }].map((x, i) => W.rowKey(x, i))).size, 3);
+  assert.match(readFileSync(join(WEB, 'app/deals/[id]/market-panel.jsx'), 'utf8'), /key=\{rowKey\(b, i\)\}/);
   const w = await world();
   const p = await page(w);
   const dup = { ...p, market: { ...p.market, benchmarks: [p.market.benchmarks[0], p.market.benchmarks[0]] } };
-  const seen = [];
-  const orig = console.error;
-  console.error = (...a) => seen.push(a.join(' '));
-  try { await renderHtml(PANEL, { d: dup }); } finally { console.error = orig; }
-  assert.deepEqual(seen.filter((s) => /key/i.test(s)), []);
+  assert.equal(((await renderHtml(PANEL, { d: dup })).match(/<tr>/g) ?? []).length, 3, 'both rows are drawn');
+});
+
+test('a stored file with exactly one record is not "no figures"; the rules the page loads are the ones the engine is given', async () => {
+  const w = await world({ market: [rec()] });
+  const m = (await page(w)).market;
+  assert.equal(m.state, 'matches');
+  assert.equal(m.benchmarks.length, 1);
+  // Rules whose buy box leaves out the stored record's metro: the engine refuses the stored record, so the state follows the rules it was given.
+  const real = loadRules();
+  const narrow = { ...real, buybox: { ...real.buybox, metros: real.buybox.metros.filter((c) => c !== '19740') } };
+  assert.equal((await page(w, { loadMarketRules: () => narrow })).market.state, 'unreadable');
+  assert.equal((await page(w, { loadMarketRules: () => real })).market.state, 'matches');
+});
+
+test('every unit the engine defines is worded plainly, a share is percent, and an unknown unit falls back to its stored words', async () => {
+  const units = new Set(Object.values(METRICS).flatMap((m) => Object.values(m).map((v) => v[0])));
+  assert.ok(units.size >= 9);
+  const plain = { 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year', 'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night', rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions', share: 'percent' };
+  for (const u of units) { assert.ok(Object.hasOwn(W.UNIT_WORDS, u), `${u} has a plain wording`); assert.equal(W.unitOf({ unit: u }), plain[u], u); assert.ok(!/usd|-/.test(W.unitOf({ unit: u })), u); }
+  assert.equal(W.unitOf({ unit: 'new-unit' }), 'new unit');
 });
