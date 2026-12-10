@@ -1,6 +1,7 @@
 import { requirePrincipal } from '../../lib/session.mjs';
 import { opportunitiesData } from '../../lib/opportunities-pages.mjs';
 import MaricopaSection from './maricopa-section.jsx';
+import RecordedDebtSection from './recorded-debt-section.jsx';
 import CollateralReviewPanel from './collateral-review.jsx';
 import { SecLoanEvidence, SecPropertyEvidence } from './sec-evidence.jsx';
 import { ContextOnlyBanner, NotAuthorized, PageHead, Problem, Note } from '../ui.jsx';
@@ -11,7 +12,7 @@ export default async function Opportunities({searchParams}) {
   const result = await opportunitiesData(await requirePrincipal(), (await searchParams)?.review, true);
   if (result.kind === 'denied') return <NotAuthorized email={result.email} />;
   if (result.kind !== 'ok') return <><ContextOnlyBanner /><Problem text={result.text} /></>;
-  const { sourcePresent, rows, assessor, review, qualificationStatuses } = result.d;
+  const { sourcePresent, rows, assessor, review, recordedDebt, qualificationStatuses } = result.d;
   return <>
     <ContextOnlyBanner />
     <PageHead icon="dollar" tone="t-sale" eyebrow="Market" title="Opportunities"
@@ -52,6 +53,7 @@ export default async function Opportunities({searchParams}) {
           </div>
         </section>}
       <MaricopaSection assessor={assessor} />
+      <RecordedDebtSection debt={recordedDebt} />
     </div>
   </>;
 }

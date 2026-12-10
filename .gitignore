@@ -8,6 +8,7 @@ data/
 /backtest/
 /intermediaries/
 /market/
+/market-evidence/
 /loans/
 /contactbook/
 /people/
