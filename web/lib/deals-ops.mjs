@@ -122,7 +122,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
-    metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
+    metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })), counties: fields.countyList(),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label, sizeLabel: v.sizeLabel })),
     fields: fields.FIELDS, sources: fields.SOURCES, statuses: fields.STATUSES, liens: fields.LIENS,
     runCap: deals.SCHEMA,

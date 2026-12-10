@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, writeJson, listFiles, safeId } from './store.mjs';
-import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, typed, typedAssumption } from './dealfields.mjs';
+import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, countyFips, countyList, typed, typedAssumption } from './dealfields.mjs';
 import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare, buildComps, compsFor } from './comps.mjs';
@@ -112,6 +112,8 @@ export function applyPatch(deal, patch, { by, now }) {
     if (next.overrides[key]?.value === val) continue;
     next.overrides[key] = { value: val, source: 'principal_estimate', by: who, at: now };
   }
+  const cty = next.property.county?.value;
+  if (cty && next.property.metro && metroOfCounty(cty)?.cbsa !== next.property.metro) throw new Error('County: the county is not in the metro chosen. Change or clear the county first.');
   next.updatedAt = nextStamp(deal.updatedAt, now); next.updatedBy = who;
   return validateDeal(next, { catalogue: ASSUMPTIONS });
 }
@@ -246,13 +248,14 @@ function fromCounty({ dir, rowId, today: t }) {
   if (ub?.basis === 'document' && positive(ub.value)) out.sourced['loan.balance'] = { value: Math.round(ub.value * 100) / 100, source: 'public_record', asOf };
   else out.notCopied.push('The document states no unpaid balance.');
   const metro = metroOfCounty(doc.county?.fips);
-  if (metro) out.property.metro = metro.cbsa; else if (doc.state) out.property.state = String(doc.state).toUpperCase();
+  if (metro) { out.property.metro = metro.cbsa; out.sourced['property.county'] = { value: String(doc.county.fips), source: 'public_record', asOf: ymdOr(when, t) }; } else if (doc.state) out.property.state = String(doc.state).toUpperCase();
   const addr = String(doc.property?.address ?? '').trim();
-  const m = /^(.+?),\s*([^,]+?),\s*([A-Za-z]{2})\s+\d{5}(?:-\d{4})?$/.exec(addr);
+  const m = /^(.+?),\s*([^,]+?),\s*([A-Za-z]{2})\s+(\d{5})(?:-\d{4})?$/.exec(addr);
   if (m) {
     const s = textCheck('street', m[1]), c = textCheck('city', m[2]);
     if (s.ok) out.property.street = s.value; else out.notCopied.push('The property\'s street address is not in a form this record accepts.');
     if (c.ok) out.property.city = c.value;
+    out.sourced['property.zip'] = { value: m[4], source: 'public_record', asOf: ymdOr(when, t) };   // the five digits only; the four after the dash are dropped
   } else if (addr) {
     const s = textCheck('street', addr);
     if (s.ok) out.property.street = s.value; else out.notCopied.push('The property\'s street address is not in a form this record accepts.');
@@ -296,6 +299,9 @@ function fromCmbs({ dir, rowId, today: t }) {
   if (p.metro?.cbsa && metroOf(p.metro.cbsa)) out.property.metro = p.metro.cbsa; else if (/^[A-Za-z]{2}$/.test(p.state ?? '')) out.property.state = p.state.toUpperCase();
   const size = positive(p.sector === 'retail' ? p.squareFeet : p.units);
   if (size && Number.isInteger(size)) put('property.size', size);
+  if (/^\d{5}$/.test(String(p.zip ?? ''))) put('property.zip', p.zip);
+  const fips = p.metro?.cbsa ? countyFips(p.state, p.county) : null;
+  if (fips && metroOfCounty(fips)?.cbsa === p.metro.cbsa) put('property.county', fips);
   if (Number.isInteger(p.yearBuilt) && p.yearBuilt >= 1800 && p.yearBuilt <= Number(t.slice(0, 4)) + 3) put('property.yearBuilt', p.yearBuilt);
   const bal = positive(loan.balance);
   if (bal) put('loan.balance', Math.round(bal * 100) / 100); else out.notCopied.push('The filing gives no current balance.');
@@ -325,7 +331,7 @@ function fromSba({ dir, rowId, today: t }) {
   if (fm) out.sourced['loan.balance'] = { value: Math.round(fm * 100) / 100, source: 'sba_504', asOf: ymdOr(l.approvalDate, t) };
   out.sourced['loan.lien'] = { value: 'first', source: 'sba_504', asOf: ymdOr(l.approvalDate, t) };
   out.notCopied.push('The balance is the bank\'s first mortgage as approved, not today\'s balance: correct it.');
-  out.notCopied.push('The street is not copied: the file\'s street can be the owner\'s mailing address. No name is copied.');
+  out.notCopied.push('The street, the ZIP code and the county are not copied: the file\'s address can be the owner\'s mailing address. No name is copied.');
   out.notCopied.push('The file has no rate, maturity, income or bank certificate.');
   return out;
 }

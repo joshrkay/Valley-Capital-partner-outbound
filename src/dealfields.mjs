@@ -41,6 +41,10 @@ export const LIENS = Object.freeze({ first: 'First lien', second: 'Second lien',
 export const FIELDS = Object.freeze([
   { path: 'property.size', label: 'Size', kind: 'count', min: 1, max: 20000000, group: 'property' },
   { path: 'property.yearBuilt', label: 'Year built', kind: 'year', group: 'property' },
+  // Where the property is, for the area facts (docs/area.md): a five-digit ZIP and a county (its five-digit FIPS code, one of the six metros' counties). They are
+  // places, not names: a deletion request leaves them. Never guessed from a street or a city.
+  { path: 'property.zip', label: 'ZIP code (five digits)', short: 'ZIP code', kind: 'zip', group: 'property' },
+  { path: 'property.county', label: 'County', kind: 'county', group: 'property' },
   { path: 'loan.balance', label: 'Unpaid balance', kind: 'money', min: 1, max: 1e11, group: 'loan' },
   { path: 'loan.owed', label: 'Total owed today (the bank\'s payoff figure: balance plus accrued and default interest, advances and fees)', short: 'Total owed today', kind: 'money', min: 1, max: 1e11, group: 'loan' },
   { path: 'loan.rate', label: 'Interest rate', kind: 'percent', min: 0.0001, minBelievable: 0.01, max: 0.25, group: 'loan' },
@@ -76,6 +80,16 @@ export const metroOf = (cbsa) => metroList().find((m) => m.cbsa === String(cbsa)
 // The state comes from the metro for the six metros.
 export const stateOfMetro = (cbsa) => metroOf(cbsa)?.state ?? null;
 export const metroOfCounty = (fips) => metroList().find((m) => Object.hasOwn(m.counties ?? {}, String(fips))) ?? null;
+// The counties of the six metros: { fips, name, state, cbsa }, in the metros' order.
+export const countyList = () => metroList().flatMap((m) => Object.entries(m.counties ?? {}).map(([fips, name]) => ({ fips, name, state: m.state, cbsa: m.cbsa })));
+export const countyName = (fips) => countyList().find((c) => c.fips === String(fips))?.name ?? null;
+// The FIPS code of a county named in a filing ("Travis", "TRAVIS COUNTY") in a state, or null when it is not one of the six metros' counties or the name is
+// not exact. Never a guess: a name that matches nothing, or two counties, gives null.
+export function countyFips(state, name) {
+  const t = String(name ?? '').trim().toLowerCase().replace(/\s+county$/, '');
+  const hits = countyList().filter((c) => c.state === String(state ?? '').toUpperCase() && c.name.toLowerCase() === t);
+  return t && hits.length === 1 ? hits[0].fips : null;
+}
 
 // ---- Parsing what a person types --------------------------------------------------------------------------------------------------
 const ok = (value) => ({ ok: true, value });
@@ -118,6 +132,8 @@ export function parseField(field, raw, { now = '2100-01-01' } = {}) {
     case 'date': return parseDate(raw, label);
     case 'status': return Object.hasOwn(STATUSES, clean(raw)) ? ok(clean(raw)) : no(`${label}: choose one of the listed statuses.`);
     case 'lien': return Object.hasOwn(LIENS, clean(raw)) ? ok(clean(raw)) : no(`${label}: choose first, second or other.`);
+    case 'zip': { const t = clean(raw); if (/^\d{5}$/.test(t)) return ok(t); return no(/^\d{5}-\d{4}$/.test(t) ? `${label}: type the five digits only (without the four after the dash).` : `${label}: type the five digits, such as 78701.`); }
+    case 'county': { const t = clean(raw); return countyList().some((c) => c.fips === t) ? ok(t) : no(`${label}: choose one of the listed counties (the six metros' counties).`); }
     case 'cert': { const t = clean(raw); return /^\d{1,6}$/.test(t) && Number(t) > 0 ? ok(String(Number(t))) :   // a certificate is a number: 012345 is stored as 12345
      no(`${label}: the number only, up to 6 digits.`); }
     default: return no(`${label}: unknown kind of field.`);
@@ -201,7 +217,7 @@ export function parseOverride(kindOfUnit, raw, label, opts = {}) {
 
 // ---- The stored record ------------------------------------------------------------------------------------------------------------
 const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides', 'stage', 'moves'];
-const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt'];
+const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt', 'zip', 'county'];
 const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly', 'holderKind'];
 const INCOME_KEYS = ['noi', 'occupancy', 'revpar', 'assessorValue', 'cmbsValuation'];
 const SOURCED_KEYS = ['value', 'source', 'asOf', 'rowId', 'copiedFrom'];
@@ -236,6 +252,8 @@ export function validateDeal(d, { catalogue = null } = {}) {
     else if (f.kind === 'lien') { if (!Object.hasOwn(LIENS, typed)) bad(`${f.path} is not a known lien position.`); }
     else if (f.kind === 'cert') { if (!/^\d{1,6}$/.test(String(typed))) bad(`${f.path} is not a certificate number.`); }
     else if (f.kind === 'date') { if (!validYmd(typed)) bad(`${f.path} is not a date.`); }
+    else if (f.kind === 'zip') { if (!/^\d{5}$/.test(String(typed))) bad(`${f.path} is not a five-digit ZIP code.`); }
+    else if (f.kind === 'county') { if (!countyList().some((c) => c.fips === typed)) bad(`${f.path} is not one of the six metros' counties.`); else if (p.metro && metroOfCounty(typed)?.cbsa !== p.metro) bad(`${f.path} is not in the metro chosen.`); }
     else {
       if (typeof typed !== 'number' || !Number.isFinite(typed)) bad(`${f.path} is not a number.`);
       if (f.min !== undefined && typed < f.min) bad(`${f.path} is below its lowest value.`);

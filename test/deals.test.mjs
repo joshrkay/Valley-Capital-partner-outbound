@@ -214,7 +214,7 @@ test('starting from an SBA 504 loan: the first mortgage as approved and the metr
   const text = JSON.stringify(d);
   for (const leak of ['Owner Mailing', 'Example Inns', 'Example Bank', '1800000']) assert.ok(!text.includes(leak), `the deal holds "${leak}"`);
   assert.ok(r.notCopied.some((x) => /not today's balance/.test(x)));
-  assert.ok(r.notCopied.some((x) => /street is not copied/.test(x)));
+  assert.ok(r.notCopied.some((x) => /street, the ZIP code and the county are not copied/.test(x)));
 });
 
 test('row ids: only the three kinds, and each start loads only its own document', () => {

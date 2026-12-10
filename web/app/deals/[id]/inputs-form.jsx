@@ -12,6 +12,7 @@ const stored = (f, s, d) => {
   if (f.kind === 'date') return dateWords(s.value);
   if (f.kind === 'status') return d.statuses[s.value] ?? s.value;
   if (f.kind === 'lien') return d.liens[s.value] ?? s.value;
+  if (f.kind === 'county') { const c = d.counties.find((x) => x.fips === s.value); return c ? `${c.name}, ${c.state}` : s.value; }
   return String(s.value);
 };
 const at = (deal, path) => path.split('.').reduce((x, k) => (x === undefined || x === null ? undefined : x[k]), deal);
@@ -24,7 +25,12 @@ function NumberRows({ d, group, labelFor = {} }) {
       <tr key={f.path}>
         <th scope="row">{label}</th>
         <td>
-          {f.kind === 'status' || f.kind === 'lien' ? (
+          {f.kind === 'county' ? (
+            <select name={`v:${f.path}`} defaultValue={s?.value ?? ''} aria-label={f.label}>
+              <option value="">Not known</option>
+              {d.counties.map((c) => <option key={c.fips} value={c.fips}>{c.name}, {c.state}</option>)}
+            </select>
+          ) : f.kind === 'status' || f.kind === 'lien' ? (
             <select name={`v:${f.path}`} defaultValue={s?.value ?? ''} aria-label={f.short ?? f.label}>
               <option value="">Not known</option>
               {Object.entries(f.kind === 'status' ? d.statuses : d.liens).map(([k, w]) => <option key={k} value={k}>{w}</option>)}
