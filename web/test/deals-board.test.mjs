@@ -331,7 +331,7 @@ test('a deal document that is empty, or whose own id is another deal\'s, is a "c
   // A mismatched id: the deal page refuses (the id check on the page), and each action shows the plain sentence, never the unit of work's text.
   const mismatched = { ...body(w.fake, w.full), id: w.thin };
   w.fake.docs.get(key(w.full)).body = mismatched;
-  await assert.rejects(ops.dealPage(w.client, w.full, { now: NOW, rest: w.rest }), /^Error: This deal could not be read\.$/);
+  await assert.rejects(ops.dealPage(w.client, w.full, { now: NOW, rest: w.rest }), /^Error: This deal's record could not be read\. Nothing was changed\.$/);
   const ctx = { denied: false, client: w.client, rest: w.rest, principal: PAT };
   const seen = mismatched.updatedAt;
   const before = JSON.stringify([...w.fake.docs.entries()].map(([p, d]) => [p, d.version]));
@@ -347,4 +347,30 @@ test('a deal document that is empty, or whose own id is another deal\'s, is a "c
     assert.ok(!d.seen.flash[0][1].includes(w.thin) && !/Unit of work|load list/.test(d.seen.flash[0][1]), name);
   }
   assert.equal(JSON.stringify([...w.fake.docs.entries()].map(([p, d]) => [p, d.version])), before, 'nothing was written');
+});
+
+test('a deal stored as a bare string, a number, true, null or a list: a "could not be read" row, the page and every action say one plain sentence, and nothing is written', async () => {
+  const SENTENCE = "This deal's record could not be read. Nothing was changed.";
+  const w = await world();
+  const key = `deals/${w.thin}.json`;
+  const ctx = { denied: false, client: w.client, rest: w.rest, principal: PAT };
+  const kinds = { string: 'just some text', number: 7, true: true, null: null, array: [] };
+  for (const [name, value] of Object.entries(kinds)) {
+    w.fake.docs.get(key).body = value;
+    const version = w.fake.docs.get(key).version;
+    const b = await ops.boardPage(w.client, { params: {}, now: NOW, rest: w.rest });
+    assert.deepEqual(b.groups.unreadable.map((c) => c.id), [w.thin], `${name}: a row of its own`);
+    assert.equal(b.total, 2, `${name}: the other deal is still there`);
+    await assert.rejects(ops.dealPage(w.client, w.thin, { now: NOW, rest: w.rest }), (e) => e.message === SENTENCE, name);
+    const r = await pages.dealData({ denied: false, client: w.client, rest: w.rest, principal: PAT }, w.thin, undefined);
+    assert.deepEqual([r.kind, r.text], ['error', SENTENCE], `${name}: the page says the sentence, no prefix, no raw error`);
+    if (name === 'string' || name === 'array') {
+      for (const [what, act, fields] of [['move', actions.move, { id: w.thin, to: 'screened', expectFrom: 'found', seen: 'x' }], ['saveInputs', actions.saveInputs, { id: w.thin, seen: 'x', city: 'Elsewhere' }], ['saveRun', actions.saveRun, { id: w.thin }]]) {
+        const d = deps(ctx);
+        await assert.rejects(act(form(fields), d), /NEXT_REDIRECT/);
+        assert.deepEqual(d.seen.flash, [['error', SENTENCE]], `${name} ${what}`);
+      }
+    }
+    assert.equal(w.fake.docs.get(key).version, version, `${name}: nothing was written`);
+  }
 });

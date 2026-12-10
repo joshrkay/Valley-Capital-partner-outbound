@@ -17,7 +17,7 @@ export async function dealData(ctx, rawId, rawRun, o = ops) {
   try {
     const d = await o.dealPage(ctx.client, id, { run, rest: ctx.rest });
     return d ? { kind: 'ok', id, run, d } : { kind: 'missing', text: 'There is no such deal.' };
-  } catch (e) { return { kind: 'error', text: `This deal could not be loaded: ${e.message}` }; }
+  } catch (e) { return { kind: 'error', text: /^This deal's record could not be read\./.test(e.message) ? e.message : `This deal could not be loaded: ${e.message}` }; }
 }
 
 // The board's data: the principal check and the load are one function, like the list's. `params` are the page's searchParams.

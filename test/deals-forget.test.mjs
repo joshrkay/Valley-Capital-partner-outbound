@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { makeDir, put, account } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
+import * as StoreModule from '../src/store.mjs';
 import { LOADS, covers } from '../src/uow.mjs';
 import { forgetPerson, forgetInFolder } from '../src/forget.mjs';
 import * as DealsModule from '../src/deals.mjs';
@@ -138,6 +139,21 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
   // The token that allows a "no stamp" write is not exported, by name or by value: nothing outside deals.mjs can hold it.
   assert.ok(!Object.keys(DealsModule).some((k) => /STAGE_MOVE|TOKEN/i.test(k)), 'no export is the token, by name');
   assert.ok(!Object.values(DealsModule).some((v) => typeof v === 'symbol'), 'no export holds a symbol, so none holds the token');
+  // Every export, searched to a depth (objects, arrays, maps, sets, a function's own properties), holds no symbol anywhere: a token hidden inside an exported
+  // object is caught. A function that RETURNS the token is not callable here, so the source is checked as well: STAGE_MOVE is written exactly three times in
+  // deals.mjs (its definition, the helper's comparison, moveDeal's one use) and named in no other file.
+  const holdsSymbol = (v, seen = new Set(), depth = 0) => {
+    if (typeof v === 'symbol') return true;
+    if (!v || (typeof v !== 'object' && typeof v !== 'function') || seen.has(v) || depth > 6) return false;
+    seen.add(v);
+    const kids = v instanceof Map ? [...v.keys(), ...v.values()] : v instanceof Set ? [...v] : [...Object.getOwnPropertyNames(v).filter((k) => !['length', 'name', 'prototype', 'caller', 'arguments'].includes(k)).map((k) => { try { return v[k]; } catch { return null; } }), ...Object.getOwnPropertySymbols(v)];
+    return kids.some((k) => holdsSymbol(k, seen, depth + 1));
+  };
+  for (const [k, v] of Object.entries(DealsModule)) assert.ok(!holdsSymbol(v), `the export ${k} holds a symbol`);
+  assert.ok(holdsSymbol({ a: [{ t: Symbol('x') }] }) && holdsSymbol(new Map([[1, Symbol('x')]])) && !holdsSymbol({ a: [1, 'x'] }), 'the search can see what it looks for');
+  const dsrc = readFileSync(join(ROOT, 'src/deals.mjs'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.equal((dsrc.match(/STAGE_MOVE/g) ?? []).length, 3, 'the token is named exactly three times in deals.mjs');
+  for (const f of [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'web/lib')), join(ROOT, 'cli.mjs')].filter((x) => /\.m?js$/.test(x) && !x.endsWith('src/deals.mjs'))) assert.doesNotMatch(readFileSync(f, 'utf8'), /STAGE_MOVE/, `${f} names the token`);
   // A file outside deals.mjs and forget.mjs that has both a write call and a text naming the deals folder as a path piece ('/deals/', 'deals', "deals/") is
   // flagged, even when the path is built in a variable first. (A path assembled from pieces at run time is not caught: the unit of work refuses it.)
   const WRITE = /\b(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync|writeFile)\(/;
@@ -156,7 +172,7 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
   assert.match(writes[1], /^writeJson\(file, run\)/);
   // In the deletion request's loop over the deals, nothing is written but through the helper.
   const fg = readFileSync(join(ROOT, 'src/forget.mjs'), 'utf8');
-  const loop = fg.slice(fg.indexOf('let dealsChanged = 0;'), fg.indexOf('if (dealsChanged) counts.deals'));
+  const loop = fg.slice(fg.indexOf('let dealsChanged = 0'), fg.indexOf('if (dealsChanged) counts.deals'));
   assert.ok(loop.includes('writeDeal(') && !/\b(writeJson|writeText|writeFileSync)\(/.test(loop), 'the deletion loop writes only through writeDeal');
   assert.match(loop, /file: f\b/, 'back to the file it was read from');
   // And each of the writers of an existing deal moves updatedAt.
@@ -224,4 +240,61 @@ test('a deletion request writes back to the file it read, whatever the body\'s i
   assert.throws(() => writeDeal(makeDir(), { id: 'deal-XYZ' }, { stamp: { at, by: BY } }), /no valid id/);
   assert.throws(() => writeDeal(makeDir(), { stamp: 1 }, { stamp: { at, by: BY } }), /no valid id/);
   assert.throws(() => writeDeal(makeDir(), { id: 'deal-0a1b2c3d4e' }, { stamp: { at, by: BY }, file: '../escape.json' }), /not a deal file/);
+});
+
+// ---- The stray-writer scan ----------------------------------------------------------------------------------------------------------------------------
+// Any file that imports a WRITE function of src/store.mjs (by any local name, as a namespace, as a default, as a re-export, or with a dynamic import) and also
+// touches the deals folder is flagged, unless it is on the allow-list below. What this catches: the named, aliased, namespace, default, re-exported and dynamic
+// imports of store.mjs. What it does NOT catch: a write function handed in as an argument from another module, or a path built at run time; the unit of
+// work refuses those (it writes only under what an action's load list names).
+const STORE_WRITES = Object.entries(StoreModule).filter(([k, v]) => typeof v === 'function' && /^(write|append|redact)/i.test(k)).map(([k]) => k);
+const TOUCHES_DEALS = /['"`]deals['"`/]|\/deals\/|\bdealPath\b/;
+export function strayWriterProblems(rel, text) {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  if (!TOUCHES_DEALS.test(code)) return [];
+  const from = String.raw`['"][^'"]*store\.mjs['"]`;
+  const out = [];
+  for (const m of code.matchAll(new RegExp(String.raw`(?:import|export)\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*${from}`, 'g'))) {
+    for (const spec of m[1].split(',')) { const name = spec.trim().split(/\s+as\s+/)[0].trim(); if (STORE_WRITES.includes(name)) out.push(`${rel} imports ${name} from store.mjs`); }
+  }
+  if (new RegExp(String.raw`(?:import|export)\s*\*\s*(?:as\s+[\w$]+\s*)?from\s*${from}`).test(code)) out.push(`${rel} imports the whole of store.mjs (a namespace)`);
+  if (new RegExp(String.raw`import\s+[A-Za-z_$][\w$]*\s*(?:,\s*\{[^}]*\}\s*)?from\s*${from}`).test(code)) out.push(`${rel} imports store.mjs as a default`);
+  if (new RegExp(String.raw`import\s*\(\s*${from}\s*\)`).test(code)) out.push(`${rel} imports store.mjs dynamically`);
+  if (new RegExp(String.raw`require\s*\(\s*${from}\s*\)`).test(code)) out.push(`${rel} requires store.mjs`);
+  return out;
+}
+// The files that may import a store write function and name the deals folder, one line each on why.
+const STRAY_ALLOWED = new Map([
+  ['src/deals.mjs', 'the one writer of a deal: its writes all go through writeDeal (the tests above) and the run file'],
+  ['src/forget.mjs', 'the deletion request; its deals loop writes only through writeDeal (asserted above)'],
+  ['src/uow.mjs', 'the unit of work: it names deals/ in load lists and writes a plan to a folder, never a deal on its own'],
+]);
+
+test('the stray-writer scan: named, aliased, namespace, default, re-exported and dynamic imports of a store write function are flagged; reads and unrelated files are not; no other real file is flagged', () => {
+  const ROOT = new URL('..', import.meta.url).pathname;
+  const files = [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'web/lib')), ...walk(join(ROOT, 'web/app'))].filter((f) => /\.(m?js|jsx)$/.test(f) && !f.includes('node_modules'));
+  const flagged = files.map((f) => [f.slice(ROOT.length), strayWriterProblems(f.slice(ROOT.length), readFileSync(f, 'utf8'))]).filter(([, p]) => p.length);
+  assert.deepEqual(flagged.filter(([rel]) => !STRAY_ALLOWED.has(rel)), [], 'a file outside the allow-list imports a store write function and names the deals folder');
+  assert.deepEqual([...STRAY_ALLOWED.keys()].filter((k) => !flagged.some(([rel]) => rel === k)), [], 'an allow-list entry the scan no longer needs: remove it');
+  assert.deepEqual(STORE_WRITES.sort(), ['appendJsonl', 'redactJsonl', 'writeJson', 'writeText']);
+  const D = "const p = join(dir, 'deals', `${id}.json`);\n";
+  const BAD = [
+    ["import { writeJson } from './store.mjs';\n" + D, /imports writeJson/],
+    ["import { readJson, writeJson as wj } from '../store.mjs';\n" + D, /imports writeJson/],
+    ["import { appendJsonl } from './store.mjs';\n" + D, /imports appendJsonl/],
+    ["import { writeText as put, readJson } from './store.mjs';\n" + D, /imports writeText/],
+    ["import { redactJsonl } from './store.mjs';\n" + D, /imports redactJsonl/],
+    ["import * as s from './store.mjs';\n" + D, /namespace/],
+    ["export * from './store.mjs';\n" + D, /namespace/],
+    ["export { writeJson } from './store.mjs';\n" + D, /imports writeJson/],
+    ["import store from './store.mjs';\n" + D, /default/],
+    ["const s = await import('./store.mjs');\n" + D, /dynamically/],
+    ["const s = require('./store.mjs');\n" + D, /requires/],
+    ["import {\n  readJson,\n  writeJson as wj,\n} from './store.mjs';\n" + D, /imports writeJson/],
+  ];
+  for (const [text, re] of BAD) assert.match(strayWriterProblems('src/x.mjs', text).join('|'), re, text);
+  // Reads, a file that names no deals folder, and a commented-out import are fine.
+  assert.deepEqual(strayWriterProblems('src/x.mjs', "import { readJson, readJsonl, listFiles } from './store.mjs';\n" + D), []);
+  assert.deepEqual(strayWriterProblems('src/x.mjs', "import { writeJson } from './store.mjs';\nconst p = join(dir, 'accounts', 'a.json');\n"), []);
+  assert.deepEqual(strayWriterProblems('src/x.mjs', "// import { writeJson } from './store.mjs';\n" + D), []);
 });

@@ -595,12 +595,13 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   // or street that names them (their full name, address, phone or street address, at the 'strong' level: a deal belongs to no institution,
   // so a surname alone is left, as in another institution's records) is blanked in the deal. Saved runs hold no text from the deal, so the
   // record is all there is to rewrite. Counts only: how many deals changed.
-  let dealsChanged = 0;
+  let dealsChanged = 0, dealsUnreadable = 0;
   for (const f of listFiles(join(dir, 'deals'), '.json')) {
     const p = join(dir, 'deals', f);
     let doc;
-    try { doc = readJson(p, null); } catch { continue; }   // a deal that cannot be read is left; it holds no person field
-    if (!doc || typeof doc !== 'object' || !doc.property || typeof doc.property !== 'object') continue;
+    try { doc = readJson(p, undefined); } catch { dealsUnreadable++; continue; }   // a file that is not JSON is left as it is, and counted
+    if (doc === null || doc === undefined || typeof doc !== 'object' || Array.isArray(doc)) { dealsUnreadable++; continue; }   // a string, a number, true, null or a list is not a record: left as it is, and counted
+    if (!doc.property || typeof doc.property !== 'object') continue;   // a record with no property text holds nothing to blank
     const property = { ...doc.property };
     let touched = false;
     for (const k of ['name', 'street']) if (typeof property[k] === 'string' && m.mentions(property[k], 'strong')) { property[k] = null; touched = true; }
@@ -612,7 +613,8 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   if (dealsChanged) counts.deals = dealsChanged;
 
   audit(dir, { type: 'person_forgotten', accountId: id, by: who, at, counts });
-  return { accountId: id, counts, ...(review.length ? { contactbookReview: review } : {}), ...(damaged.length ? { contactbookDamaged: damaged } : {}), ...(skipped.length ? { contactbookSkipped: skipped } : {}), ...(Object.keys(bookRemoved).length ? { contactbookRemoved: bookRemoved } : {}), ...(peopleReview.length ? { peopleReview: [...new Set(peopleReview)].sort() } : {}), ...(peopleDamaged.length ? { peopleDamaged } : {}) };
+  // A deal file that is not a record cannot be rewritten, so it is left as it is and said so, in the same words every page uses for it.
+  return { accountId: id, counts, ...(dealsUnreadable ? { dealsUnreadable: { count: dealsUnreadable, words: "This deal's record could not be read. Nothing was changed." } } : {}), ...(review.length ? { contactbookReview: review } : {}), ...(damaged.length ? { contactbookDamaged: damaged } : {}), ...(skipped.length ? { contactbookSkipped: skipped } : {}), ...(Object.keys(bookRemoved).length ? { contactbookRemoved: bookRemoved } : {}), ...(peopleReview.length ? { peopleReview: [...new Set(peopleReview)].sort() } : {}), ...(peopleDamaged.length ? { peopleDamaged } : {}) };
 }
 
 const CHOICE_REMOVED = 'A deletion request removed a person it used, so the choice was removed with it.';

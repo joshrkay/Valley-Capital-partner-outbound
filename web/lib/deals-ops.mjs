@@ -109,9 +109,9 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const st = await engine('src/dealstages.mjs');
   idOf(id);
   const snap = await client.load(uow.dealShowLoads(id));
-  const deal = snap.docs[`deals/${id}.json`] ?? null;
-  if (!deal) return null;
-  if (typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error('This deal could not be read.');
+  if (!Object.hasOwn(snap.docs, `deals/${id}.json`)) return null;   // no such deal
+  const deal = snap.docs[`deals/${id}.json`];
+  if (deal === null || typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error(deals.RECORD_UNREADABLE);
   const rules = uw.loadUnderwriting();
   const t = todayOf(now);
   const saved = Object.entries(snap.docs).filter(([p]) => p.startsWith(`deals/${id}/run-`)).map(([, r]) => r).filter((r) => r && typeof r.n === 'number').sort((a, b) => a.n - b.n);
@@ -176,7 +176,7 @@ export async function saveDealInputs(client, { id, get, by }) {
   const who = need(by, 'Who made the change');
   const now = new Date().toISOString();
   const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
-    const deal = deals.readDeal(dir, id);
+    const deal = deals.readDealForWrite(dir, id);
     if (!deal) throw new Error('There is no such deal.');
     const { patch, errors } = deals.parseForm(get, deal, { now });
     if (errors.length) throw new Error(plain(errors));
@@ -277,7 +277,7 @@ export async function moveDealStage(client, { id, to, reason = null, expectFrom,
   const areaDocs = await areaLoad(client, [placeOf(pre.docs[`deals/${id}.json`])]);   // the same area the card was graded with; a separate read-only load
   const iso = now.toISOString();
   const { result } = await client.unitOfWork(uow.dealShowLoads(id), (dir) => {
-    const deal = deals.readDeal(dir, id);
+    const deal = deals.readDealForWrite(dir, id);
     if (!deal) throw new Error('There is no such deal.');
     let incomplete = true;
     try {

@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { makeDir, put } from './kit.mjs';
+import { makeDir, put, account } from './kit.mjs';
+import { forgetPerson } from '../src/forget.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir, dealStartLoads, dealLoads, dealShowLoads } from '../src/uow.mjs';
 import { createDeal, saveInputs, saveRun, readDeal, readRuns, listDeals, startFromRow, parseForm, applyPatch, summaryOf, dealPath, runPath, newDealId, rowKind } from '../src/deals.mjs';
@@ -828,4 +829,39 @@ test('a stored deal whose own id is another deal\'s is refused by every writer b
     assert.equal(files(), before, `${name}: no file was added (no run file either)`);
   }
   assert.ok(!SENTENCE.includes(b));
+});
+
+test('a deal file that holds a bare string, a number, true, null, a list or text that is not JSON is never changed by a writer: the plain sentence, nothing written', () => {
+  const SENTENCE = "This deal's record could not be read. Nothing was changed.";
+  for (const raw of ['"just some text"', '7', 'true', 'null', '[]', '[{"id":"deal-0a1b2c3d4e"}]', '{ not json']) {
+    const dir = makeDir();
+    const id = gradedDeal(dir);
+    const p = dealPath(dir, id);
+    writeFileSync(p, raw);
+    const before = readdirSync(join(dir, 'deals')).sort().join();
+    const tries = {
+      move: () => moveDeal({ dir, id, to: 'screened', expectFrom: 'found', seen: NOW, by: BY, now: NOW }),
+      saveInputs: () => saveInputs({ dir, id, patch: { property: { city: 'Elsewhere' } }, by: BY, now: '2026-12-11T00:00:00.000Z' }),
+      saveRun: () => saveRun({ dir, id, by: BY, now: NOW }),
+    };
+    for (const [name, fn] of Object.entries(tries)) {
+      assert.throws(fn, (e) => e.message === SENTENCE, `${name} on ${raw}`);
+      assert.equal(readFileSync(p, 'utf8'), raw, `${name} on ${raw}: nothing was written`);
+      assert.equal(readdirSync(join(dir, 'deals')).sort().join(), before, `${name} on ${raw}: no run file was added`);
+    }
+  }
+});
+
+test('a deletion request leaves a deal file that is not a record exactly as it is, counts it, says so in the same words, and still blanks the others', () => {
+  const dir = makeDir();
+  put(dir, 'accounts/acme-bank.json', account({ institutionKey: 'fdic:99999' }));
+  put(dir, 'suppression.json', { entries: [] });
+  const mk = (name) => createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420', name } } }).id;
+  const named = mk('Jordan Sample Plaza');
+  const files = ['"a bare string"', '7', 'true', 'null', '[]'].map((raw, i) => { const f = join(dir, 'deals', `deal-00000000a${i}.json`); writeFileSync(f, raw); return [f, raw]; });
+  const r = forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: 'Acme Community Bank', now: new Date('2026-12-10T12:00:00Z') });
+  assert.equal(readDeal(dir, named).property.name, null, 'the others are still blanked');
+  assert.equal(r.counts.deals, 1);
+  assert.deepEqual(r.dealsUnreadable, { count: 5, words: "This deal's record could not be read. Nothing was changed." });
+  for (const [f, raw] of files) assert.equal(readFileSync(f, 'utf8'), raw, `${raw} is left as it was`);
 });

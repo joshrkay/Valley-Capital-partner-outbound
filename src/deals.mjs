@@ -34,12 +34,17 @@ export const readDeal = (dir, id) => readJson(dealPath(dir, id), null);
 // The deal a writer is about to change: the record in the file for `id`, refused (before anything is written, naming no other deal) when what is stored
 // there is not a record with that id. Only a deletion request writes a record back to a file whose id differs (src/forget.mjs).
 export const RECORD_UNREADABLE = "This deal's record could not be read. Nothing was changed.";
+const NO_FILE = Symbol('no file');
 function readOwnDeal(dir, id) {
-  const deal = readDeal(dir, id);
-  if (deal === null || deal === undefined) return null;
-  if (typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error(RECORD_UNREADABLE);
+  let deal;
+  try { deal = readJson(dealPath(dir, id), NO_FILE); } catch { throw new Error(RECORD_UNREADABLE); }   // text that is not JSON is not a record either
+  if (deal === NO_FILE) return null;   // no such deal
+  // A file that holds anything but a record (a string, a number, true, null, a list) or another deal's record cannot be changed: never a raw type error.
+  if (deal === null || typeof deal !== 'object' || Array.isArray(deal) || deal.id !== id) throw new Error(RECORD_UNREADABLE);
   return deal;
 }
+// The reader the web's actions use before they write: the record, null when there is no such deal, or the plain sentence when the file is not a record.
+export const readDealForWrite = readOwnDeal;
 export function listDeals(dir) {
   return listFiles(join(dir, 'deals'), '.json').map((f) => readJson(join(dir, 'deals', f), null)).filter((d) => d && ID_RE.test(d.id ?? '')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? -1 : 1));
 }
