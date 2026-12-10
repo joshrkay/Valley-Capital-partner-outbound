@@ -37,8 +37,10 @@ alter table public.mail_oauth_states enable row level security;
 revoke all on public.mail_connections, public.mail_oauth_states from anon, authenticated;
 
 -- ---- Connection ---------------------------------------------------------------------------------------------------------------------
--- The sealed token arrives as base64 text and is decoded here, so the sizes can be checked on the bytes.
-create function public.mail_conn_put(p_mailbox text, p_scope text, p_ct text, p_iv text, p_tag text, p_key_version integer) returns void
+-- The sealed token arrives as base64 text and is decoded here, so the sizes can be checked on the bytes. There is NO address parameter: the
+-- Google account's address stored is the caller's own (caller_email()), which the web app has already required the Google account to match,
+-- so a caller cannot store any other address.
+create function public.mail_conn_put(p_scope text, p_ct text, p_iv text, p_tag text, p_key_version integer) returns void
 language plpgsql security definer set search_path = public as $$
 declare
   me text; ct bytea; iv bytea; tag bytea;
@@ -47,7 +49,7 @@ begin
     raise exception 'Not allowed: only an active principal may connect a mailbox.' using errcode = '42501';
   end if;
   me := public.caller_email();
-  if p_mailbox is null or char_length(p_mailbox) not between 3 and 320 or p_scope is null or char_length(p_scope) not between 1 and 320
+  if p_scope is null or char_length(p_scope) not between 1 and 320
      or p_ct is null or char_length(p_ct) > 6000 or p_iv is null or char_length(p_iv) > 64 or p_tag is null or char_length(p_tag) > 64
      or p_key_version is null or p_key_version not between 1 and 1000 then
     raise exception 'Invalid connection.' using errcode = '22023';
@@ -57,7 +59,7 @@ begin
     raise exception 'Invalid connection.' using errcode = '22023';
   end if;
   insert into public.mail_connections (principal, google_email, scope, token_ct, token_iv, token_tag, key_version, connected_at, revoked_at)
-  values (me, lower(p_mailbox), p_scope, ct, iv, tag, p_key_version, now(), null)
+  values (me, me, p_scope, ct, iv, tag, p_key_version, now(), null)
   on conflict (principal) do update set google_email = excluded.google_email, scope = excluded.scope, token_ct = excluded.token_ct,
     token_iv = excluded.token_iv, token_tag = excluded.token_tag, key_version = excluded.key_version, connected_at = excluded.connected_at,
     revoked_at = null;
@@ -133,10 +135,10 @@ begin
 end $$;
 
 -- Functions are executable by PUBLIC by default, and Supabase also grants every new function to anon, authenticated and service_role.
-revoke all on function public.mail_conn_put(text, text, text, text, text, integer), public.mail_conn_get(), public.mail_conn_status(),
+revoke all on function public.mail_conn_put(text, text, text, text, integer), public.mail_conn_get(), public.mail_conn_status(),
   public.mail_conn_revoke(), public.mail_conn_wipe(), public.mail_state_put(text, text, text), public.mail_state_take(text)
   from public, anon, authenticated, service_role;
-grant execute on function public.mail_conn_put(text, text, text, text, text, integer), public.mail_conn_get(), public.mail_conn_status(),
+grant execute on function public.mail_conn_put(text, text, text, text, integer), public.mail_conn_get(), public.mail_conn_status(),
   public.mail_conn_revoke(), public.mail_conn_wipe(), public.mail_state_put(text, text, text), public.mail_state_take(text)
   to authenticated;
 

@@ -28,7 +28,7 @@ A signed-in principal connects their own Gmail on the **Mail** page (`/mail`). T
 
 - A **Google Workspace** account's OAuth app can be marked **Internal**, which limits it to the Workspace's own users and skips Google's app verification.
 - An **External** app left in **Testing** has its sign-in (refresh token) expire after **7 days**, so principals would have to connect again weekly. Publish it, or use Internal, to avoid that. Publishing an External app that uses the `gmail.send` scope may require Google's verification.
-- Revoking a refresh token at Google can end the whole grant, including a connection that was already working. A failed reconnection attempt revokes the token it just received, so it can leave an earlier connection of the same principal no longer valid; they are told to connect again.
+- Revoking a refresh token at Google can end the whole grant, including a connection that was already working. A failed reconnection attempt revokes the token it just received. So when the failed attempt was with the principal's own Google account, the app also wipes the stored connection and says "Gmail is now disconnected. Connect again." When it was a different Google account, the earlier connection is left as it was, and the principal is told so. When Google issued no token, nothing changes. (The Google behaviour behind this is according to Google's documentation, not tested here.)
 
 ## How a send runs, and what the limits are
 

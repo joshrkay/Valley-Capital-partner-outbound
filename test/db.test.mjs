@@ -248,14 +248,14 @@ test('the seventh migration: a principal redacts a value in touches.jsonl, and n
 const LEE = { role: 'authenticated', email: 'lee@example.test' };
 const GONE = { role: 'authenticated', email: 'gone@example.test' };
 const b64 = (n, hex = 'ab') => `encode(decode(repeat('${hex}', ${n}), 'hex'), 'base64')`;
-const put = (who, { ct = 32, iv = 12, tag = 16, ver = 1, mailbox = 'pat@example.test' } = {}) => as('authenticated', who, `select mail_conn_put('${mailbox}', 'openid email https://www.googleapis.com/auth/gmail.send', ${b64(ct)}, ${b64(iv)}, ${b64(tag)}, ${ver})`);
+const put = (who, { ct = 32, iv = 12, tag = 16, ver = 1, scope = 'openid email https://www.googleapis.com/auth/gmail.send' } = {}) => as('authenticated', who, `select mail_conn_put('${scope}', ${b64(ct)}, ${b64(iv)}, ${b64(tag)}, ${ver})`);
 const HASH = 'a'.repeat(64);
 const VERIFIER = 'v'.repeat(43);
 const NONCE = 'n'.repeat(24);
 
 test('mail connections: a principal stores and reads only their own sealed token; revoking hides it; a new connection restores it', { skip }, () => {
   must(psql(`insert into principals (email, name) values ('lee@example.test', 'Lee Example') on conflict do nothing`));
-  must(put(PAT)); must(put(LEE, { mailbox: 'lee@example.test' }));
+  must(put(PAT)); must(put(LEE));
   assert.equal(must(as('authenticated', PAT, `select google_email || ' ' || key_version || ' ' || ct from mail_conn_get()`)), `pat@example.test 1 ${Buffer.alloc(32, 0xab).toString('base64')}`);
   assert.equal(must(as('authenticated', LEE, `select google_email from mail_conn_get()`)), 'lee@example.test', 'each sees their own');
   must(as('authenticated', PAT, `select mail_conn_revoke()`));
@@ -274,7 +274,8 @@ test('mail connections: inputs are bounded (iv 12 bytes, tag 16, ciphertext at m
   assert.equal(put(PAT, { tag: 15 }).ok, false); assert.equal(put(PAT, { tag: 17 }).ok, false);
   assert.equal(put(PAT, { ct: 4097 }).ok, false); assert.equal(put(PAT, { ct: 0 }).ok, false);
   assert.equal(put(PAT, { ver: 0 }).ok, false); assert.equal(put(PAT, { ver: 1001 }).ok, false);
-  assert.equal(put(PAT, { mailbox: 'x'.repeat(321) }).ok, false);
+  assert.equal(put(PAT, { scope: 'x'.repeat(321) }).ok, false);
+  assert.equal(put(PAT, { scope: '' }).ok, false);
   assert.equal(put(PAT, { ct: 4096 }).ok, true, 'the largest allowed');
   must(as('authenticated', PAT, `select mail_conn_wipe()`));
 });
@@ -327,15 +328,46 @@ test('mail sign-in attempt: one live attempt per principal, spent once, only by 
   assert.equal(as('authenticated', PAT, `select mail_state_put('${HASH}', 'short', '${NONCE}')`).ok, false);
 });
 
-test('every jobs_* migration\'s kind list holds every kind of the one before it, and the final constraint holds them all', { skip }, () => {
-  const files = readdirSync(join(REPO, 'supabase', 'migrations')).filter((f) => /_jobs_/.test(f)).sort();
-  const kindsOf = (f) => new Set([...readFileSync(join(REPO, 'supabase', 'migrations', f), 'utf8').matchAll(/'([a-z0-9]+\.[a-z0-9_]+)'/g)].map((m) => m[1]));
-  let before = new Set();
-  for (const f of files) {
-    const now = kindsOf(f);
-    for (const k of before) assert.ok(now.has(k), `${f} drops the kind ${k} that an earlier migration added`);
+// ---- the job kinds: read only from each migration's constraint text, never from its comments --------------------------------------------------
+// The list of kinds the jobs table accepts TODAY. Adding a job kind means adding it here too, which is a reviewed change to this test.
+const CURRENT_KINDS = ['call.extract', 'call.prep', 'draft.run', 'loans.watch', 'people.build', 'research.run', 'score.run', 'sources.edgar', 'sources.enforcement', 'sources.fdic', 'sources.fdicsales', 'sources.filings', 'sources.mergerapps', 'sources.sba504', 'sweep.run', 'triage.run'];
+const sqlWithoutComments = (sql) => sql.replace(/--[^\n]*/g, '');
+// The kinds a jobs migration's `add constraint jobs_kind_check check (kind in (...))` lists, or null when it has no such statement.
+function constraintKinds(sql) {
+  const m = sqlWithoutComments(sql).match(/add\s+constraint\s+jobs_kind_check\s+check\s*\(\s*kind\s+in\s*\(([^)]*)\)\s*\)/i);
+  return m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : null;
+}
+// Every migration must carry the kinds of the one before it. -> a list of problems.
+function chainProblems(migrations) {
+  const problems = []; let before = [];
+  for (const { name, sql } of migrations) {
+    const now = constraintKinds(sql);
+    if (now === null) { problems.push(`${name}: no jobs_kind_check constraint to read`); continue; }
+    for (const k of before) if (!now.includes(k)) problems.push(`${name} drops the kind ${k}`);
     before = now;
   }
+  return problems;
+}
+const jobMigrations = () => readdirSync(join(REPO, 'supabase', 'migrations')).filter((f) => /_jobs_/.test(f)).sort().map((name) => ({ name, sql: readFileSync(join(REPO, 'supabase', 'migrations', name), 'utf8') }));
+
+test('job kinds: no jobs migration drops a kind an earlier one added, reading only the constraint text', () => {
+  const ms = jobMigrations();
+  assert.ok(ms.length >= 11);
+  assert.deepEqual(chainProblems(ms), []);
+  assert.deepEqual([...constraintKinds(ms.at(-1).sql)].sort(), CURRENT_KINDS, 'the newest migration lists exactly the current kinds');
+  assert.deepEqual(CURRENT_KINDS.filter((k) => /send/.test(k)), [], 'no kind that sends');
+});
+
+test('job kinds: a kind dropped from the constraint but still named in a comment (or elsewhere in the file) is caught', () => {
+  const a = { name: 'a_jobs_one.sql', sql: "-- adds people.build and sweep.run\nalter table public.jobs drop constraint jobs_kind_check;\nalter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic', 'sweep.run'));" };
+  const b = { name: 'b_jobs_two.sql', sql: "-- keeps sweep.run (the list below no longer holds it; this comment must not count)\nalter table public.jobs add constraint jobs_kind_check check (kind in ('sources.fdic', 'score.run')); -- 'sweep.run'\n/* 'sweep.run' */ select 'sweep.run';" };
+  assert.deepEqual(chainProblems([a, b]), ['b_jobs_two.sql drops the kind sweep.run']);
+  assert.deepEqual(constraintKinds(b.sql), ['sources.fdic', 'score.run']);
+  assert.deepEqual(chainProblems([a, { ...b, sql: b.sql.replace("'score.run'", "'sweep.run'") }]), []);
+  assert.deepEqual(chainProblems([{ name: 'c_jobs.sql', sql: '-- nothing here' }]), ['c_jobs.sql: no jobs_kind_check constraint to read']);
+});
+
+test('job kinds: the database holds exactly the current kinds after every migration, and none that sends', { skip }, () => {
   const constraint = must(psql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'jobs_kind_check'`));
-  for (const k of before) assert.ok(constraint.includes(`'${k}'`), `${k} is missing from the final constraint`);
+  assert.deepEqual([...constraint.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort(), CURRENT_KINDS);
 });

@@ -96,7 +96,7 @@ function fakeDb(caller = PAT.email, { principals = [PAT.email] } = {}) {
     switch (name) {
       case 'mail_state_put': t.states.delete(caller); t.states.set(caller, { state_hash: a.p_hash, verifier: a.p_verifier, nonce: a.p_nonce, expires: t.now + 600000, spent: false }); return null;
       case 'mail_state_take': { const s = t.states.get(caller); if (!s || s.spent || s.expires <= t.now || s.state_hash !== a.p_hash) return []; s.spent = true; return [{ state_hash: s.state_hash, verifier: s.verifier, nonce: s.nonce }]; }
-      case 'mail_conn_put': t.conns.set(caller, { google_email: a.p_mailbox, scope: a.p_scope, ct: a.p_ct, iv: a.p_iv, tag: a.p_tag, key_version: a.p_key_version, connected_at: 'now', revoked_at: null }); return null;
+      case 'mail_conn_put': t.conns.set(caller, { google_email: caller, scope: a.p_scope, ct: a.p_ct, iv: a.p_iv, tag: a.p_tag, key_version: a.p_key_version, connected_at: 'now', revoked_at: null }); return null;
       case 'mail_conn_get': { const c = t.conns.get(caller); return c && !c.revoked_at ? [c] : []; }
       case 'mail_conn_status': { const c = t.conns.get(caller); return c ? [{ connected_at: c.connected_at, revoked_at: c.revoked_at }] : []; }
       case 'mail_conn_revoke': { const c = t.conns.get(caller); if (c) c.revoked_at = 'now'; return null; }
@@ -337,4 +337,58 @@ test('nothing secret is logged or put in a result: a run of every path writes no
   assert.deepEqual(seen, []);
   const blob = JSON.stringify(results.map((r) => (r.url ? { ...r, url: new URL(r.url).origin } : r)));
   for (const secret of ['refresh-1', 'access-1', ENV.GOOGLE_CLIENT_SECRET, KEY, 'the-code']) assert.ok(!blob.includes(secret), secret);
+});
+
+// ---- review fix: a failed reconnect must not silently break a working connection --------------------------------------------------------------
+import { mailResultWords } from '../lib/mailconn.mjs';
+
+test('a failed reconnect with the principal\'s OWN Google account: the token is revoked, the stored row is wiped, and they are told plainly', async () => {
+  const db = await connected();
+  assert.equal(db.conns.size, 1);
+  const { state, nonce } = await begin(db);
+  const g = fakeGoogle({ ...good(nonce), exchange: () => ({ status: 200, body: { access_token: 'access-9', refresh_token: 'refresh-9', scope: `openid email`, id_token: idToken(goodClaims(nonce)) } }) });   // own account, but the send permission was not granted
+  const r = await finishConnect({ principal: PAT, query: { state, code: 'c' }, rpc: db.rpc, env: ENV, fetchImpl: g, findSender: SENDER_OK, now: NOW });
+  assert.deepEqual([r.ok, r.code, r.cause, r.wiped], [false, 'DISCONNECTED', 'SCOPE_MISSING', true]);
+  assert.equal(mailResultWords(r), 'Gmail is now disconnected. Connect again.');
+  assert.equal(db.conns.size, 0, 'the earlier row is gone');
+  assert.deepEqual(g.calls.filter((c) => c.url.endsWith('/revoke')).map((c) => c.params.token), ['refresh-9']);
+});
+
+test('a failed reconnect with a DIFFERENT Google account: the earlier connection is left exactly as it was, and they are told so', async () => {
+  const db = await connected();
+  const before = JSON.stringify(db.conns.get(PAT.email));
+  const { state, nonce } = await begin(db);
+  const g = fakeGoogle(good(nonce, { email: 'someone.else@example.com' }));
+  const r = await finishConnect({ principal: PAT, query: { state, code: 'c' }, rpc: db.rpc, env: ENV, fetchImpl: g, findSender: SENDER_OK, now: NOW });
+  assert.deepEqual([r.ok, r.code, r.left], [false, 'WRONG_ACCOUNT', true]);
+  assert.match(mailResultWords(r), /not the one you signed in to this app with.*Your earlier connection was left as it was\.$/);
+  assert.equal(JSON.stringify(db.conns.get(PAT.email)), before, 'the stored row is untouched');
+  assert.equal(g.calls.filter((c) => c.url.endsWith('/revoke')).length, 1, 'the new token was still revoked');
+});
+
+test('a failure before Google issued any token changes nothing; with no earlier connection, nothing to wipe or say', async () => {
+  const db = await connected();
+  const before = JSON.stringify(db.conns.get(PAT.email));
+  const { state } = await begin(db);
+  const g = fakeGoogle({ exchange: () => ({ status: 400, body: { error: 'invalid_grant' } }) });
+  const r = await finishConnect({ principal: PAT, query: { state, code: 'c' }, rpc: db.rpc, env: ENV, fetchImpl: g, findSender: SENDER_OK, now: NOW });
+  assert.deepEqual([r.ok, r.code, r.left, r.wiped], [false, 'CODE_REFUSED', undefined, undefined]);
+  assert.equal(JSON.stringify(db.conns.get(PAT.email)), before);
+  assert.equal(g.calls.filter((c) => c.url.endsWith('/revoke')).length, 0, 'nothing to revoke');
+  // user cancelled
+  const s2 = await begin(db);
+  assert.equal((await finishConnect({ principal: PAT, query: { state: s2.state, error: 'access_denied' }, rpc: db.rpc, env: ENV, fetchImpl: fakeGoogle(), findSender: SENDER_OK, now: NOW })).code, 'ACCESS_DENIED');
+  assert.equal(JSON.stringify(db.conns.get(PAT.email)), before);
+  // a token was issued but there was no earlier connection: just the reason
+  const empty = fakeDb(); const s3 = await begin(empty);
+  const r3 = await finishConnect({ principal: PAT, query: { state: s3.state, code: 'c' }, rpc: empty.rpc, env: ENV, fetchImpl: fakeGoogle(good(s3.nonce, { email: 'someone.else@example.com' })), findSender: SENDER_OK, now: NOW });
+  assert.deepEqual([r3.code, r3.left, r3.wiped], ['WRONG_ACCOUNT', undefined, undefined]);
+  assert.equal(mailResultWords(r3), mailWords('WRONG_ACCOUNT'));
+});
+
+test('the stored address is the caller\'s own: the store call has no address in it', async () => {
+  const seen = [];
+  const rpc = async (name, args) => { seen.push([name, Object.keys(args ?? {})]); return null; };
+  await mailStore(rpc).connPut({ scope: 'openid', sealed: { ct: 'a', iv: 'b', tag: 'c', keyVersion: 1 } });
+  assert.deepEqual(seen, [['mail_conn_put', ['p_scope', 'p_ct', 'p_iv', 'p_tag', 'p_key_version']]]);
 });

@@ -5,7 +5,7 @@
 import { requirePrincipal, flash } from '../../../../lib/session.mjs';
 import { sendersOverview } from '../../../../lib/senders-ops.mjs';
 import { engine } from '../../../../lib/engine.mjs';
-import { finishConnect, mailWords } from '../../../../lib/mailconn.mjs';
+import { finishConnect, mailResultWords } from '../../../../lib/mailconn.mjs';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -24,6 +24,6 @@ export async function GET(request) {
     const findSender = async (email) => senderForPrincipal((await sendersOverview(ctx.client)).senders, { email }) !== null;
     r = await finishConnect({ principal: ctx.principal, query, rpc: ctx.rest.rpc, findSender });
   } catch { r = { ok: false, code: 'UNREACHABLE' }; }
-  await flash(r.ok ? 'ok' : 'error', r.ok ? 'Gmail is connected. Nothing was sent.' : mailWords(r.code));
+  await flash(r.ok ? 'ok' : 'error', r.ok ? 'Gmail is connected. Nothing was sent.' : mailResultWords(r));
   return back();
 }

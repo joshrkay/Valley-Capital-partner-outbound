@@ -24,7 +24,7 @@ export function mailStore(rpc) {
     // The attempt: only the SHA-256 of the state is stored; the verifier and nonce are one-time values.
     statePut: (hash, verifier, nonce) => call('mail_state_put', { p_hash: hash, p_verifier: verifier, p_nonce: nonce }),
     stateTake: async (hash) => first(await call('mail_state_take', { p_hash: hash })),
-    connPut: ({ mailbox, scope, sealed }) => call('mail_conn_put', { p_mailbox: mailbox, p_scope: scope, p_ct: sealed.ct, p_iv: sealed.iv, p_tag: sealed.tag, p_key_version: sealed.keyVersion }),
+    connPut: ({ scope, sealed }) => call('mail_conn_put', { p_scope: scope, p_ct: sealed.ct, p_iv: sealed.iv, p_tag: sealed.tag, p_key_version: sealed.keyVersion }),
     connGet: async () => first(await call('mail_conn_get', {})),
     connStatus: async () => first(await call('mail_conn_status', {})),
     connRevoke: () => call('mail_conn_revoke', {}),

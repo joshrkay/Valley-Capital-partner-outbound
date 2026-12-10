@@ -33,9 +33,18 @@ const WORDS = Object.freeze({
   STORE_FAILED: 'The connection could not be saved. Nothing was connected. Try again.',
   DENIED: 'Only an active principal can connect Gmail.',
   UNREACHABLE: 'The connection could not be reached. Try again.',
+  DISCONNECTED: 'Gmail is now disconnected. Connect again.',
   UNREADABLE: 'Your Gmail connection could not be opened. Connect again on the Mail page.',
 });
 export const mailWords = (code) => WORDS[code] ?? 'Gmail was not connected. Try again.';
+// The sentence for a whole result: the reason by code, with what became of an earlier connection when that matters.
+export function mailResultWords(r) {
+  if (r?.code === 'DISCONNECTED') return WORDS.DISCONNECTED;
+  const base = mailWords(r?.code);
+  if (r?.left) return `${base} Your earlier connection was left as it was.`;
+  if (r?.uncertain) return `${base} Your earlier connection may no longer work. If sending fails, disconnect and connect again.`;
+  return base;
+}
 
 // Any thrown thing becomes one of the codes above. Never its text.
 function codeOf(e) {
@@ -93,12 +102,31 @@ export async function finishConnect({ principal, query, rpc, env = process.env, 
     if (email !== lower(principal?.email)) throw new GoogleFailure('WRONG_ACCOUNT');
     if (!(await findSender(email))) throw new GoogleFailure('NO_SENDER');
     const sealed = seal({ ring: cfg.ring, principal: principal.email, plaintext: tokens.refreshToken });
-    try { await store.connPut({ mailbox: email, scope: tokens.scope.slice(0, 320), sealed }); } catch (e) { throw e instanceof StoreFailure && e.code === 'DENIED' ? e : new StoreFailure('STORE_FAILED'); }
+    try { await store.connPut({ scope: tokens.scope.slice(0, 320), sealed }); } catch (e) { throw e instanceof StoreFailure && e.code === 'DENIED' ? e : new StoreFailure('STORE_FAILED'); }
     return { ok: true };
   } catch (e) {
     await revokeToken({ fetchImpl, token: tokens.refreshToken ?? tokens.accessToken });
-    return { ok: false, code: codeOf(e) };
+    return afterFailure({ store, principal, tokens, code: codeOf(e) });
   }
+}
+
+// The email an ID token CLAIMS, read without any check: used only to decide what to tell the principal about an earlier connection, never to
+// trust anyone. null when it cannot be read.
+function claimedEmail(idToken) {
+  try { const c = JSON.parse(Buffer.from(String(idToken).split('.')[1], 'base64url').toString('utf8')); return typeof c?.email === 'string' && c.email.trim() ? c.email.trim().toLowerCase() : null; } catch { return null; }
+}
+
+// Google issued a token and the attempt failed, and the token was revoked. Revoking a refresh token can end the whole grant, so if the
+// account is the principal's OWN (or cannot be told), an earlier working connection may now be dead without anyone knowing: wipe it and say
+// so. If the account was a DIFFERENT one, its grant is separate: leave the stored row alone and say so. With no stored row, nothing changes.
+async function afterFailure({ store, principal, tokens, code }) {
+  let had = false;
+  try { had = (await store.connStatus()) !== null; } catch { /* no earlier connection that we know of */ }
+  if (!had) return { ok: false, code };
+  const claimed = claimedEmail(tokens.idToken);
+  if (claimed !== null && claimed !== lower(principal?.email)) return { ok: false, code, left: true };
+  try { await store.connWipe(); } catch { return { ok: false, code, uncertain: true }; }
+  return { ok: false, code: 'DISCONNECTED', cause: code, wiped: true };
 }
 
 // What sendDraft calls (and the only way a token reaches it). Reads the caller's own row, opens it, asks Google for an access token.
