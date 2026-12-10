@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, writeJson, listFiles, safeId } from './store.mjs';
-import { TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty } from './dealfields.mjs';
+import { TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, typed, typedAssumption } from './dealfields.mjs';
 import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare } from './comps.mjs';
@@ -20,6 +20,9 @@ export const dealPath = (dir, id) => join(dir, 'deals', `${safeId(id)}.json`);
 export const runPath = (dir, id, n) => join(dir, 'deals', safeId(id), `run-${String(n).padStart(4, '0')}.json`);
 export const newDealId = (rowId = null) => `deal-${rowId ? createHash('sha256').update(String(rowId)).digest('hex').slice(0, 10) : randomBytes(5).toString('hex')}`;
 const today = (now) => now.slice(0, 10);
+// The deal's updatedAt is what a form carries to prove it was drawn from the stored deal, so it must change on every write: if the clock has not moved
+// past the last stamp (two writes in one millisecond, or a clock set back), the stamp is the last one plus a millisecond.
+export const nextStamp = (prev, now) => (typeof prev === 'string' && !(prev < now) ? new Date(Date.parse(prev) + 1).toISOString() : now);
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s) throw new Error(`${what} is required.`); return s; };
 
@@ -42,11 +45,12 @@ export function applyPatch(deal, patch, { by, now }) {
   const next = clone(deal);
   next.property ??= {}; next.loan ??= {}; next.income ??= {}; next.overrides ??= {};
   const P = patch.property ?? {};
-  if ('type' in P) { if (P.type !== null && !Object.hasOwn(TYPES, P.type)) throw new Error('The property type must be hotel, apartments or retail.'); next.property.type = P.type; }
-  for (const k of ['name', 'street', 'city']) if (k in P) { const r = textCheck(k, P[k]); if (!r.ok) throw new Error(r.reason); next.property[k] = r.value; }
-  if ('metro' in P) { if (P.metro && !metroOf(P.metro)) throw new Error('The metro must be one of the six.'); next.property.metro = P.metro || null; }
-  if (next.property.metro) next.property.state = stateOfMetro(next.property.metro);
-  else if ('state' in P) { if (P.state && !/^[A-Za-z]{2}$/.test(P.state)) throw new Error('The state is a two-letter code such as TX.'); next.property.state = P.state ? P.state.toUpperCase() : null; }
+  const put = (obj, k, v) => { if ((obj[k] ?? null) !== (v ?? null)) obj[k] = v ?? null; };   // missing and null are the same: an unchanged form changes nothing
+  if ('type' in P) { if (P.type !== null && !Object.hasOwn(TYPES, P.type)) throw new Error('The property type must be hotel, apartments or retail.'); put(next.property, 'type', P.type); }
+  for (const k of ['name', 'street', 'city']) if (k in P) { const r = textCheck(k, P[k]); if (!r.ok) throw new Error(r.reason); put(next.property, k, r.value); }
+  if ('metro' in P) { if (P.metro && !metroOf(P.metro)) throw new Error('The metro must be one of the six.'); put(next.property, 'metro', P.metro || null); }
+  if (next.property.metro) put(next.property, 'state', stateOfMetro(next.property.metro));
+  else if ('state' in P) { if (P.state && !/^[A-Za-z]{2}$/.test(P.state)) throw new Error('The state is a two-letter code such as TX.'); put(next.property, 'state', P.state ? P.state.toUpperCase() : null); }
   for (const [path, v] of Object.entries(patch.sourced ?? {})) {
     if (!FIELD_BY_PATH[path]) throw new Error(`"${path}" is not a field of a deal.`);
     const prev = getPath(next, path) ?? null;
@@ -61,14 +65,14 @@ export function applyPatch(deal, patch, { by, now }) {
     }
     setPath(next, path, entry);
   }
-  if ('interestOnly' in patch) next.loan.interestOnly = !!patch.interestOnly;
+  if ('interestOnly' in patch && !!patch.interestOnly !== !!next.loan.interestOnly) next.loan.interestOnly = !!patch.interestOnly;
   for (const [key, val] of Object.entries(patch.overrides ?? {})) {
     if (!Object.hasOwn(ASSUMPTIONS, key)) throw new Error(`"${key}" is not an assumption.`);
     if (val === null) { delete next.overrides[key]; continue; }
     if (next.overrides[key]?.value === val) continue;
     next.overrides[key] = { value: val, source: 'principal_estimate', by: who, at: now };
   }
-  next.updatedAt = now; next.updatedBy = who;
+  next.updatedAt = nextStamp(deal.updatedAt, now); next.updatedBy = who;
   return validateDeal(next, { catalogue: ASSUMPTIONS });
 }
 
@@ -76,8 +80,9 @@ export function applyPatch(deal, patch, { by, now }) {
 // Field names: type name street city metro state, interestOnly (a checkbox; form=deal marks the whole form), v:<path> s:<path> d:<path> for each
 // sourced number, o:<key> for each assumption. A blank number is cleared. A blank override goes back to the rule file's value.
 export function parseForm(get, deal, { now }) {
-  const errors = [], patch = { property: {}, sourced: {}, overrides: {} };
+  const errors = [], patch = { property: {}, sourced: {}, overrides: {}, seen: null };
   const t = (k) => { const v = get(k); return v === null || v === undefined ? null : String(v); };
+  patch.seen = t('seen');   // the deal's updatedAt as the page was drawn: a save made from an out-of-date page is refused (saveInputs)
   if (t('type') !== null) { const v = t('type').trim(); if (v === '' ) patch.property.type = null; else if (Object.hasOwn(TYPES, v)) patch.property.type = v; else errors.push('Choose hotel, apartments or retail.'); }
   for (const k of ['name', 'street', 'city']) if (t(k) !== null) { const r = textCheck(k, t(k)); if (r.ok) patch.property[k] = r.value; else errors.push(r.reason); }
   if (t('metro') !== null) { const v = t('metro').trim(); if (!v || metroOf(v)) patch.property.metro = v || null; else errors.push('Choose one of the six metros, or none.'); }
@@ -88,7 +93,10 @@ export function parseForm(get, deal, { now }) {
     if (raw === null) continue;
     const prev = getPath(deal, f.path);
     if (!raw.trim()) { if (prev) patch.sourced[f.path] = null; continue; }
-    const r = parseField(f, raw, { now: today(now) });
+    // A field counts as changed only when its text differs from what the form showed for the stored value (typed): an unchanged box keeps the stored value
+    // exactly, however many decimals it holds, and so keeps its source, date, row id and copiedFrom.
+    const unchanged = !!prev && raw.trim() === (f.kind === 'status' || f.kind === 'lien' ? String(prev.value) : typed(f.kind, prev.value));
+    const r = unchanged ? { ok: true, value: prev.value } : parseField(f, raw, { now: today(now) });
     if (!r.ok) { errors.push(r.reason); continue; }
     const source = (t(`s:${f.path}`) ?? '').trim() || prev?.source || 'principal_estimate';
     const asOf = (t(`d:${f.path}`) ?? '').trim() || prev?.asOf || today(now);
@@ -96,15 +104,33 @@ export function parseForm(get, deal, { now }) {
     if (!validYmd(asOf)) { errors.push(`${f.short ?? f.label}: the "as of" date is year-month-day, such as 2026-12-31.`); continue; }
     patch.sourced[f.path] = { value: r.value, source, asOf };
   }
-  for (const [key, [label, unit]] of Object.entries(ASSUMPTIONS)) {
+  for (const [key, [label, unit]] of Object.entries(ASSUMPTIONS)) {   // (the fourth item of each is how it may be typed)
     const raw = t(`o:${key}`);
     if (raw === null) continue;
     if (!raw.trim()) { patch.overrides[key] = null; continue; }
-    const r = parseOverride(unit, raw.trim().replace(/%$/, ''), label);
+    const prevOv = deal.overrides?.[key];
+    if (prevOv && raw.trim() === typedAssumption(unit, prevOv.value)) { patch.overrides[key] = prevOv.value; continue; }   // unchanged: the stored value, exactly
+    const r = parseOverride(unit, raw.trim().replace(/%$/, ''), label, ASSUMPTIONS[key][3]);
     if (r.ok) patch.overrides[key] = r.value; else errors.push(r.reason);
   }
   return { patch, errors };
 }
+
+// What every box of the form shows for a deal, by field name: the page draws exactly this, and an unchanged save sends it back.
+export function formDefaults(deal) {
+  const p = deal.property ?? {};
+  const f = { form: 'deal', seen: deal.updatedAt, type: p.type ?? '', metro: p.metro ?? '', state: p.metro ? '' : p.state ?? '', name: p.name ?? '', street: p.street ?? '', city: p.city ?? '' };
+  if (deal.loan?.interestOnly) f.interestOnly = 'on';
+  for (const fld of FIELDS) {
+    const s = getPath(deal, fld.path);
+    f[`v:${fld.path}`] = fld.kind === 'status' || fld.kind === 'lien' ? String(s?.value ?? '') : typed(fld.kind, s?.value);
+    f[`s:${fld.path}`] = s?.source ?? 'principal_estimate';
+    f[`d:${fld.path}`] = s?.asOf ?? '';
+  }
+  for (const [key, [, unit]] of Object.entries(ASSUMPTIONS)) f[`o:${key}`] = deal.overrides?.[key] ? typedAssumption(unit, deal.overrides[key].value) : '';
+  return f;
+}
+export const STALE_WORDS = 'Someone changed this deal while you were looking. Reload and try again.';
 
 export function createDeal({ dir, by, now = new Date().toISOString(), patch = {} }) {
   const who = need(by, 'Who made the change');
@@ -116,6 +142,9 @@ export function createDeal({ dir, by, now = new Date().toISOString(), patch = {}
 export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() }) {
   const deal = readDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
+  // A form carries the deal's updatedAt as the page was drawn (patch.seen). If the stored deal has moved on, this save would undo someone else's, so it
+  // is refused whole. A patch made without a form (no `seen` key) is the caller's own.
+  if ('seen' in patch && patch.seen !== deal.updatedAt) throw new Error(STALE_WORDS);
   const next = applyPatch(deal, patch, { by, now });
   if (JSON.stringify(next) === JSON.stringify({ ...deal, updatedAt: next.updatedAt, updatedBy: next.updatedBy })) return { id, changed: false };
   writeJson(dealPath(dir, id), next);
@@ -135,9 +164,9 @@ export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = l
   if (readJson(file, null)) throw new Error('That run number is already taken. Reload the deal and try again.');
   const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result };
   writeJson(file, run);
-  const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok).map((e) => e.highestBid);
-  const latest = { n, ranOn: today(now), provisional: result.provisional, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
-  writeJson(dealPath(dir, id), { ...deal, runCount: n, latest, updatedAt: now, updatedBy: who });
+  const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok && e.highestBid > 0).map((e) => e.highestBid);   // a bid at or below zero is not a bid: the list shows "no bid meets the target"
+  const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
+  writeJson(dealPath(dir, id), { ...deal, runCount: n, latest, updatedAt: nextStamp(deal.updatedAt, now), updatedBy: who });
   return { id, n, provisional: result.provisional };
 }
 

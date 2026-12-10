@@ -137,7 +137,7 @@ test('the form: percentages as people write them, dollars with commas, shown bac
   // A blank number clears it; a field the form does not carry is left alone.
   const withBal = applyPatch(deal, { sourced: { 'loan.balance': { value: 5, source: 'broker', asOf: TODAY } } }, { by: BY, now: NOW });
   assert.deepEqual(parseForm(form({ 'v:loan.balance': '  ' }), withBal, { now: NOW }).patch.sourced, { 'loan.balance': null });
-  assert.deepEqual(parseForm(form({}), withBal, { now: NOW }).patch, { property: {}, sourced: {}, overrides: {} });
+  assert.deepEqual(parseForm(form({}), withBal, { now: NOW }).patch, { property: {}, sourced: {}, overrides: {}, seen: null });
   // The unchecked box turns "interest only" off, only on the whole form.
   assert.equal(parseForm(form({ form: 'deal' }), withBal, { now: NOW }).patch.interestOnly, false);
   assert.ok(!('interestOnly' in parseForm(form({}), withBal, { now: NOW }).patch));
@@ -291,4 +291,134 @@ test('every deal field named in the record is a number with a source, an enumera
   assert.throws(() => validateDeal({ ...deal, notes: 'free text' }), /"notes"/);
   assert.throws(() => validateDeal({ ...deal, comment: 'x' }), /"comment"/);
   void S;
+});
+
+// ---- An unchanged save changes nothing ---------------------------------------------------------------------------------------------------
+import { formDefaults, STALE_WORDS, nextStamp } from '../src/deals.mjs';
+
+const unchangedSave = (dir, id, edits = {}) => {
+  const deal = readDeal(dir, id);
+  const f = { ...formDefaults(deal), ...edits };
+  const { patch, errors } = parseForm((k) => (Object.hasOwn(f, k) ? f[k] : null), deal, { now: NOW });
+  assert.deepEqual(errors, []);
+  return { out: saveInputs({ dir, id, patch, by: 'Sam Example', now: '2026-12-12T00:00:00.000Z' }), before: deal, after: readDeal(dir, id) };
+};
+
+test('pressing Save inputs with nothing changed changes nothing, for a deal started from each kind of row, with awkward decimals', () => {
+  const awkward = cmbsDir();
+  const f = readJson(join(awkward, 'sources/edgar/loans.json'));
+  Object.assign(f[CMBS_KEY], { rate: 0.05123457, balance: 5400000.55 });
+  Object.assign(f[CMBS_KEY].properties[0], { occupancy: 0.876543, noi: 610000.55, valuation: 7500000.5 });
+  put(awkward, 'sources/edgar/loans.json', f);
+  const county = countyDir();
+  const pf = readJson(join(county, 'loans/parcels/example-county.json'));
+  pf.matches[COUNTY_ID].parcels[0].codes[0].value = 4000000.25;
+  put(county, 'loans/parcels/example-county.json', pf);
+  for (const [name, dir, row] of [['CMBS', awkward, CMBS_KEY], ['county', county, COUNTY_ID], ['SBA 504', sbaDir(), SBA_ID]]) {
+    const { id } = startFromRow({ dir, rowId: row, by: BY, now: NOW });
+    const { out, before, after } = unchangedSave(dir, id);
+    assert.equal(out.changed, false, name);
+    assert.deepEqual(after, before, `${name}: every value, source, asOf, rowId and copiedFrom exactly as stored`);
+    assert.ok(Object.values(after.loan).some((v) => v?.rowId === row) || Object.values(after.property).some((v) => v?.rowId === row), `${name}: the row id is still there`);
+  }
+  const d = readDeal(awkward, newDealId(CMBS_KEY));
+  assert.equal(d.loan.rate.value, 0.05123457, 'a rate the box shows as 5.1235 is kept at the stored eight decimals');
+  assert.equal(d.income.occupancy.value, 0.876543);
+  // A deal made by hand, with overrides and interest only, is the same.
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail', state: 'fl', name: 'Marigold Test Plaza' }, overrides: { capRate: 0.0875, fcStateMonths: 9, fcStateLegal: 70000.5 }, interestOnly: true,
+    sourced: { 'loan.rate': { value: 0.0612345, source: 'bank_tape', asOf: '2026-12-01' }, 'loan.paymentStatus': { value: 'late_30', source: 'bank_tape', asOf: '2026-12-01' } } } });
+  const r = unchangedSave(dir, id);
+  assert.equal(r.out.changed, false);
+  assert.deepEqual(r.after, r.before);
+  // Changing one box changes only that one: the others keep their rows.
+  const row = readDeal(awkward, newDealId(CMBS_KEY));
+  const c = unchangedSave(awkward, row.id, { 'v:loan.balance': '5,300,000' });
+  assert.equal(c.out.changed, true);
+  assert.deepEqual(c.after.loan.balance, { value: 5300000, source: 'principal_estimate', asOf: '2026-12-12', rowId: null, copiedFrom: CMBS_KEY });
+  assert.deepEqual(c.after.loan.rate, c.before.loan.rate);
+  assert.deepEqual(c.after.income.cmbsValuation, c.before.income.cmbsValuation);
+});
+
+test('a save from an out-of-date page is refused whole: the first save is kept, the second is refused in one plain sentence, and a fresh page works', () => {
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: 'A', now: '2026-12-10T10:00:00.000Z', patch: { property: { type: 'hospitality', metro: '12420' },
+    sourced: { 'income.noi': { value: 1000000, source: 'broker', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' } } } });
+  const pageA = formDefaults(readDeal(dir, id)), pageB = formDefaults(readDeal(dir, id));   // both principals load the page
+  const submit = (page, edits, by, at) => { const f = { ...page, ...edits }; const deal = readDeal(dir, id); const { patch, errors } = parseForm((k) => (Object.hasOwn(f, k) ? f[k] : null), deal, { now: at }); assert.deepEqual(errors, []); return saveInputs({ dir, id, patch, by, now: at }); };
+  assert.equal(submit(pageA, { 'v:income.noi': '1,400,000' }, 'A', '2026-12-10T11:00:00.000Z').changed, true);
+  assert.throws(() => submit(pageB, { 'v:loan.rate': '7' }, 'B', '2026-12-10T11:05:00.000Z'), (e) => e.message === 'Someone changed this deal while you were looking. Reload and try again.' && e.message === STALE_WORDS);
+  assert.throws(() => submit(pageB, { 'o:capRate': '9' }, 'B', '2026-12-10T11:06:00.000Z'), /Someone changed this deal while you were looking/, 'an override is refused the same way');
+  const end = readDeal(dir, id);
+  assert.deepEqual([end.income.noi.value, end.loan.rate.value, end.overrides.capRate, end.updatedBy], [1400000, 0.065, undefined, 'A']);
+  // B reloads and saves.
+  assert.equal(submit(formDefaults(readDeal(dir, id)), { 'v:loan.rate': '7' }, 'B', '2026-12-10T11:10:00.000Z').changed, true);
+  assert.equal(readDeal(dir, id).loan.rate.value, 0.07);
+  assert.equal(readDeal(dir, id).income.noi.value, 1400000, 'and A\'s change is still there');
+  // A form with no updatedAt at all is refused too.
+  const f = { ...formDefaults(readDeal(dir, id)) }; delete f.seen;
+  assert.throws(() => { const deal = readDeal(dir, id); const { patch } = parseForm((k) => (Object.hasOwn(f, k) ? f[k] : null), deal, { now: NOW }); saveInputs({ dir, id, patch, by: 'B', now: NOW }); }, /Someone changed this deal/);
+});
+
+test('a decimal typed into a percentage box is refused with how to type it; the same box with 15 is accepted', () => {
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality' } } });
+  const deal = readDeal(dir, id);
+  const bad = parseForm(form({ 'o:targetReturn': '0.15', 'o:refiMaxLtv': '0.65', 'o:capRate': '0.095', 'v:loan.rate': '0.065', 'o:dpoCostPct': '0.5' }), deal, { now: NOW });
+  assert.equal(bad.errors.length, 4);
+  assert.match(bad.errors.join(' '), /Target annual return \(unlevered\): 0\.15 percent is below 1 percent.* Type 15 for 15 percent\./);
+  assert.match(bad.errors.join(' '), /Interest rate: 0\.065 percent is below 1 percent.* Type 6\.5 for 6\.5 percent\./);
+  assert.equal(bad.patch.overrides.dpoCostPct, 0.005, 'a cost percentage under 1 is real and is accepted');
+  const good = parseForm(form({ 'o:targetReturn': '15', 'o:refiMaxLtv': '65', 'v:loan.rate': '6.5' }), deal, { now: NOW });
+  assert.deepEqual(good.errors, []);
+  assert.deepEqual([good.patch.overrides.targetReturn, good.patch.overrides.refiMaxLtv, good.patch.sourced['loan.rate'].value], [0.15, 0.65, 0.065]);
+});
+
+test('the latest run in the list holds only real bids: a bid at or below zero is left out, and with none the list says so', () => {
+  const dir = makeDir();
+  const sourced = { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' } };
+  const mk = (overrides) => createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420' }, sourced, overrides } }).id;
+  const one = mk({ fcStateLegal: 8500000 });   // the foreclosure exit is worth less than nothing at the target return
+  const r1 = saveRun({ dir, id: one, by: BY, now: NOW, rules });
+  const run1 = readRuns(dir, one)[0].result;
+  assert.equal(run1.exits.foreclose.noBidMeetsTarget, true);
+  const l1 = readDeal(dir, one).latest;
+  assert.deepEqual([l1.bidLow, l1.bidHigh], [Math.min(run1.exits.dpo.highestBid, run1.exits.modify.highestBid), Math.max(run1.exits.dpo.highestBid, run1.exits.modify.highestBid)]);
+  assert.ok(l1.bidLow > 0);
+  assert.equal(l1.at, NOW);
+  assert.equal(r1.n, 1);
+  const two = mk({ fcStateLegal: 50000000, dpoFixedCost: 50000000, modFixedCost: 50000000 });
+  saveRun({ dir, id: two, by: BY, now: NOW, rules });
+  const l2 = readDeal(dir, two).latest;
+  assert.deepEqual([l2.bidLow, l2.bidHigh], [null, null]);
+  assert.deepEqual(Object.keys(l2).sort(), ['at', 'bidHigh', 'bidLow', 'n', 'provisional', 'ranOn']);
+  assert.doesNotThrow(() => validateDeal(readDeal(dir, two)));
+});
+
+test('the record closes startedFrom and latest like every other level', () => {
+  const dir = cmbsDir();
+  const { id } = startFromRow({ dir, rowId: CMBS_KEY, by: BY, now: NOW });
+  const d = readDeal(dir, id);
+  assert.doesNotThrow(() => validateDeal(d));
+  assert.throws(() => validateDeal({ ...d, startedFrom: { ...d.startedFrom, party: 'x' } }), /startedFrom has a field "party"/);
+  assert.throws(() => validateDeal({ ...d, startedFrom: { kind: 'rumour', rowId: 'x:1' } }), /unknown kind of row/);
+  assert.throws(() => validateDeal({ ...d, startedFrom: { kind: 'cmbs', rowId: 'has spaces' } }), /row id that is not valid/);
+  const latest = { n: 1, ranOn: '2026-12-10', at: NOW, provisional: true, bidLow: 5, bidHigh: 6 };
+  assert.doesNotThrow(() => validateDeal({ ...d, latest }));
+  assert.throws(() => validateDeal({ ...d, latest: { ...latest, owner: 'x' } }), /latest has a field "owner"/);
+  assert.throws(() => validateDeal({ ...d, latest: { ...latest, bidLow: -5 } }), /bid above zero or empty/);
+  assert.throws(() => validateDeal({ ...d, latest: { ...latest, provisional: 'yes' } }), /whether the run was provisional/);
+  assert.throws(() => validateDeal({ ...d, latest: { ...latest, at: 'noon' } }), /no valid save time/);
+  assert.throws(() => validateDeal({ ...d, latest: { ...latest, n: 0 } }), /no run number/);
+});
+
+test('the deal\'s updatedAt changes on every write, even two in one millisecond, so a stale page can always be told', () => {
+  assert.equal(nextStamp('2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z'), '2026-12-10T10:00:00.001Z');
+  assert.equal(nextStamp('2026-12-10T10:00:00.000Z', '2026-12-10T09:59:59.000Z'), '2026-12-10T10:00:00.001Z', 'a clock set back');
+  assert.equal(nextStamp('2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.002Z'), '2026-12-10T10:00:00.002Z');
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'retail' } } });
+  const stamps = new Set([readDeal(dir, id).updatedAt]);
+  for (const city of ['Aton', 'Beton', 'Ceton']) { saveInputs({ dir, id, by: BY, now: NOW, patch: { property: { city } } }); stamps.add(readDeal(dir, id).updatedAt); }
+  assert.equal(stamps.size, 4);
 });
