@@ -45,3 +45,20 @@ test('rejects wrong count, layout, malformed rows, gate and pre-existing output 
  run('R117',[commercial('12345678')+'|extra'],[],args=>{assert.throws(()=>normalizeMaricopaRaw(args),/layout|columns/i);assert.equal(existsSync(args.out),false)});
  run('R117',[commercial('12345678')],[],args=>{assert.throws(()=>normalizeMaricopaRaw({...args,config:{}}),/decision/i);writeFileSync(args.out,'keep');assert.throws(()=>normalizeMaricopaRaw(args));assert.equal(readFileSync(args.out,'utf8'),'keep');});
 });
+test('conflicting component versions, inconsistent counts and cross-parcel economic-unit ties never produce unit counts',()=>{
+ const malformed=apt('12345681','E04').split('|');malformed[38]='11';
+ run('R122',[apt('12345678','E01'),apt('12345678','E01','0410','11'),apt('12345679','E02'),apt('12345680','E02'),malformed.join('|')],[
+  evidence('12345678',{economicUnit:'E01',singleParcelEconomicUnit:true}),evidence('12345679',{economicUnit:'E02',singleParcelEconomicUnit:true}),evidence('12345680',{economicUnit:'E02',singleParcelEconomicUnit:true}),evidence('12345681',{economicUnit:'E04',singleParcelEconomicUnit:true})
+ ],args=>{
+  const r=normalizeMaricopaRaw(args),o=JSON.parse(readFileSync(args.out));
+  assert.equal(r.conflictingComponents,1);assert.equal(r.ambiguousEconomicUnits,1);assert.equal(r.verifiedUnitParcels,0);assert.ok(o.rows.every(x=>x.units===null));assert.equal(o.rows[0].classCode,null);assert.equal(o.provenance.rawRows,5);assert.equal(o.provenance.normalizedRows,4);
+ });
+});
+test('cannot place output/input in outbound private snapshot tree and reject malformed exact APN',()=>{
+ run('R117',[commercial('12345678')],[],args=>{
+  assert.throws(()=>normalizeMaricopaRaw({...args,out:join(args.dir,'raw-output.json')}),/outside/i);
+  assert.throws(()=>normalizeMaricopaRaw({...args,file:join(args.dir,'hidden.txt')}),/outside/i);
+  assert.equal(existsSync(join(args.dir,'raw-output.json')),false);
+ });
+ run('R117',[commercial('123456789')],[],args=>{assert.throws(()=>normalizeMaricopaRaw(args),/APN/i);assert.equal(existsSync(args.out),false);});
+});
