@@ -10,6 +10,8 @@ import { runFilings, loadFilingRules } from '../sources/filings.mjs';
 import { runFdicSales } from '../sources/fdicsales.mjs';
 import { runSba504, runSba504Search } from '../sources/sba504.mjs';
 import { sba504Rules, jobParams } from '../sba504.mjs';
+import { censusKey, planArea, fetchArea, applyArea, readAreaState } from '../sources/area.mjs';
+import { loadAreaRules } from '../area.mjs';
 import { runEnforcement } from '../sources/enforcement.mjs';
 import { runOccOrders } from '../sources/occorders.mjs';
 import { runMergerApps } from '../sources/mergerapps.mjs';
@@ -31,7 +33,7 @@ import { lookupParcels } from '../parcels.mjs';
 import { realSleep } from '../sources/http.mjs';
 import { buildPeople, seatTable, accountsAt, bankKeysWithAccounts, peopleLoads, loadPeopleRules, suppressionEntries } from '../people.mjs';
 
-export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract', 'people.build'];
+export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract', 'people.build', 'sources.area'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CHANNELS = ['email', 'letter', 'call', 'linkedin_note'];
 
@@ -176,6 +178,22 @@ export async function runJob({ client, job, rules, deps = {} }) {
       const common = { sba504: cfg, buybox: rules.buybox, metros: rules.metros, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) };
       const { result } = await client.unitOfWork(LOADS.sba504, (dir) => (params.filters ? runSba504Search({ dir, ...common, filters: params.filters, name: params.name, force: !!params.force }) : runSba504({ dir, ...common, force: !!params.force })), { retries: 0 });
       return { ok: result.outcome !== 'failed', summary: sba504Summary(result, params) };
+    }
+    case 'sources.area': {   // The Census area tables (docs/area.md): pulled once for everyone, never for one place; counts only in the result, and the key is never in it
+      // Parameters: force (pull again although the stored vintage is the current one). The key is CENSUS_API_KEY in this step's environment only; without a valid one the
+      // job fails before any request. Three short steps so no unit of work holds the network: read the stored state, plan and fetch (network only), then write.
+      const keys = Object.keys(p ?? {}).filter((k) => p[k] !== undefined);
+      if (keys.some((k) => k !== 'force')) return { ok: false, summary: { reason: 'bad_parameters' } };
+      let key;
+      try { key = censusKey(deps.env ?? process.env); } catch (e) { return { ok: false, summary: { outcome: 'failed', reason: e.reason ?? 'bad_census_key', requests: 0 } }; }
+      const areaRules = loadAreaRules();
+      const opts = { rules: areaRules, key, fetchImpl: deps.fetchImpl ?? globalThis.fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}) };
+      const now = deps.now?.() ?? new Date();
+      const state = (await client.unitOfWork(LOADS.areaState, (dir) => readAreaState(dir), { retries: 0 })).result;
+      const plan = await planArea({ ...opts, state, now, force: !!p.force });
+      const fetched = plan.action === 'quiet' ? null : await fetchArea({ ...opts, plan, metros: rules.metros });
+      const { result } = await client.unitOfWork(fetched ? LOADS.area : LOADS.areaState, (dir) => applyArea({ dir, rules: areaRules, metros: rules.metros, plan, fetched, now, key }), { retries: 1 });
+      return { ok: result.outcome !== 'failed', summary: { outcome: result.outcome, action: result.action, forced: !!p.force, vintages: result.vintages ?? null, requests: result.requests, written: result.written, rows: result.rows ?? null, probes: result.probes ?? null, ...(result.errors?.length ? { errors: result.errors.length, error: String(result.errors[0]).slice(0, 300) } : {}) } };
     }
     case 'sources.filings': {   // the SEC filings listener (PRD E13-S1); refused while config.sec.userAgent is a placeholder
       const { result } = await client.unitOfWork(LOADS.sources, (dir) => runFilings({ dir, sec: rules.config.sec, rules: rules.filings ?? loadFilingRules(), since: p.since, fetchImpl: deps.fetchImpl ?? globalThis.fetch, now: deps.now?.() ?? new Date(), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), { retries: 0 });

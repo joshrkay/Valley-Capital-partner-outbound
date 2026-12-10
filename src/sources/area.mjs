@@ -29,8 +29,11 @@ const failure = (e, key) => scrubKey(e?.status ? `HTTP ${e.status} from ${String
 // ---- 1. Plan --------------------------------------------------------------------------------------------------------------------------------------
 // What to do: the stored state against the catalogue's vintages, and the next-vintage probes (a 404 means nothing new; a probe that cannot be read is a
 // note, never a failure). `dir` holds area/state.json (a unit of work over LOADS.areaState).
-export async function planArea({ dir, rules, key, fetchImpl = globalThis.fetch, now = new Date(), force = false, sleep = realSleep }) {
-  const state = readJson(join(dir, STATE_PATH), null);
+// The stored state is read by the caller (`readAreaState(dir)` inside a unit of work over LOADS.areaState) and handed in, so the probes' network requests never run
+// inside a unit of work; `dir` alone also works, for the command line's plain folder.
+export const readAreaState = (dir) => readJson(join(dir, STATE_PATH), null);
+export async function planArea({ dir = null, state: given, rules, key, fetchImpl = globalThis.fetch, now = new Date(), force = false, sleep = realSleep }) {
+  const state = given !== undefined ? given : readAreaState(dir);
   const pace = pacer(rules.minIntervalMs, { sleep });
   const probes = {}, notes = [];
   if (rules.probeNextVintage) {
@@ -107,30 +110,37 @@ export function noteProbes({ state, probes, now }) {
   return out;
 }
 
+// ---- Applying a plan and what was fetched --------------------------------------------------------------------------------------------------------------
+// Everything that writes, in one place: the shards and the state, the run-log lines, and the note of what the next-vintage probes found. `dir` is a plain folder
+// (the command line) or a unit of work's folder (over LOADS.area for a pull, LOADS.areaState for a quiet run). `fetched` is null for a quiet run.
+export function applyArea({ dir, rules, metros, plan, fetched, now, key = null }) {
+  const iso = (now instanceof Date ? now : new Date(now)).toISOString();
+  const log = (table, o) => finishRun(dir, startRun({ source: `area.${table}`, query: { table, vintage: rules[table].vintage }, now: new Date(iso) }), { now: new Date(iso), ...o });
+  if (plan.action === 'quiet' || !fetched) {
+    const st = noteProbes({ state: plan.state, probes: plan.probes, now: iso });
+    if (st && JSON.stringify(st) !== JSON.stringify(plan.state)) writeJson(join(dir, STATE_PATH), st);
+    for (const t of TABLES) log(t, { quiet: true, notes: ['Nothing new: the stored vintage is the catalogue\'s.', ...plan.notes.map((n) => scrubKey(n, key))] });
+    return { outcome: 'quiet', action: 'quiet', requests: 0, written: 0, errors: [], notes: plan.notes.map((n) => scrubKey(n, key)), probes: plan.probes };
+  }
+  const s = storeArea({ dir, results: fetched.results, rules, metros, now: iso, failures: fetched.failures });
+  const errors = [];
+  for (const t of plan.tables) {
+    const err = fetched.failures[t] ?? s.problems[t] ?? null;
+    if (err) errors.push(`${t}: ${err}`);
+    log(t, { rowsRead: Object.values(s.rows[t] ?? {}).reduce((a, b) => a + b, 0), rowsWritten: err ? 0 : s.written.filter((p) => p.startsWith(t === 'acs5' ? 'area/acs/' : 'area/cbp/')).length, outcome: err ? 'failed' : undefined, errors: err ? [scrubKey(err, key)] : [], notes: plan.notes.map((n) => scrubKey(n, key)) });
+  }
+  const st = readJson(join(dir, STATE_PATH), null);
+  if (st && Object.keys(plan.probes).length) { const n = noteProbes({ state: st, probes: plan.probes, now: iso }); if (JSON.stringify(n) !== JSON.stringify(st)) writeJson(join(dir, STATE_PATH), n); }
+  return { outcome: errors.length ? 'failed' : 'ok', action: 'pulled', forced: plan.forced, vintages: { acs5: rules.acs5.vintage, cbp: rules.cbp.vintage }, requests: fetched.requests, rows: s.rows, written: s.written.length, errors: errors.map((e) => scrubKey(e, key)), notes: plan.notes.map((n) => scrubKey(n, key)), probes: plan.probes };
+}
+
 // ---- The whole run, for the command line (a plain data folder) --------------------------------------------------------------------------------------------------
 export async function runArea({ dir, rules, metros, env = process.env, key = null, force = false, fetchImpl = globalThis.fetch, now = new Date(), sleep = realSleep }) {
   let k;
   try { k = key ?? censusKey(env); } catch (e) { return { outcome: 'failed', action: 'refused', reason: e.reason, requests: 0, written: 0, errors: [e.message], notes: [] }; }
   const plan = await planArea({ dir, rules, key: k, fetchImpl, now, force, sleep });
-  const iso = now.toISOString();
-  const log = (table, o) => finishRun(dir, startRun({ source: `area.${table}`, query: { table, vintage: rules[table].vintage }, now }), { now, ...o });
-  if (plan.action === 'quiet') {
-    const st = noteProbes({ state: plan.state, probes: plan.probes, now: iso });
-    if (st && JSON.stringify(st) !== JSON.stringify(plan.state)) writeJson(join(dir, STATE_PATH), st);
-    for (const t of TABLES) log(t, { quiet: true, notes: ['Nothing new: the stored vintage is the catalogue\'s.', ...plan.notes] });
-    return { outcome: 'quiet', action: 'quiet', requests: 0, written: 0, errors: [], notes: plan.notes, probes: plan.probes };
-  }
-  const f = await fetchArea({ plan, rules, metros, key: k, fetchImpl, sleep });
-  const s = storeArea({ dir, results: f.results, rules, metros, now: iso, failures: f.failures });
-  const errors = [];
-  for (const t of plan.tables) {
-    const err = f.failures[t] ?? s.problems[t] ?? null;
-    if (err) errors.push(`${t}: ${err}`);
-    log(t, { rowsRead: Object.values(s.rows[t] ?? {}).reduce((a, b) => a + b, 0), rowsWritten: err ? 0 : s.written.filter((p) => p.startsWith(t === 'acs5' ? 'area/acs/' : 'area/cbp/')).length, outcome: err ? 'failed' : undefined, errors: err ? [scrubKey(err, k)] : [], notes: plan.notes });
-  }
-  const st = readJson(join(dir, STATE_PATH), null);
-  if (st && Object.keys(plan.probes).length) { const n = noteProbes({ state: st, probes: plan.probes, now: iso }); if (JSON.stringify(n) !== JSON.stringify(st)) writeJson(join(dir, STATE_PATH), n); }
-  return { outcome: errors.length ? 'failed' : 'ok', action: 'pulled', forced: plan.forced, vintages: { acs5: rules.acs5.vintage, cbp: rules.cbp.vintage }, requests: f.requests, rows: s.rows, written: s.written.length, errors: errors.map((e) => scrubKey(e, k)), notes: plan.notes, probes: plan.probes };
+  const fetched = plan.action === 'quiet' ? null : await fetchArea({ plan, rules, metros, key: k, fetchImpl, sleep });
+  return applyArea({ dir, rules, metros, plan, fetched, now, key: k });
 }
 
 // ---- The spike: shapes only, nothing written ------------------------------------------------------------------------------------------------------------------

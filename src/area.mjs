@@ -41,8 +41,10 @@ export function validateAreaRules(rules, metros) {
   return rules;
 }
 // The states of the six metros' counties (first two digits of the county codes), and their counties.
-export const stateFipsOf = (metros) => [...new Set(metros.flatMap((m) => Object.keys(m.counties ?? {}).map((f) => f.slice(0, 2))))].sort();
-export const metroCounties = (metros) => new Set(metros.flatMap((m) => Object.keys(m.counties ?? {})));
+// The metros as the rule loader holds them ({ metros: [...] }) or as the list itself.
+const metroArray = (m) => (Array.isArray(m) ? m : m?.metros ?? []);
+export const stateFipsOf = (metros) => [...new Set(metroArray(metros).flatMap((m) => Object.keys(m.counties ?? {}).map((f) => f.slice(0, 2))))].sort();
+export const metroCounties = (metros) => new Set(metroArray(metros).flatMap((m) => Object.keys(m.counties ?? {})));
 export const zipStatesOf = (rules) => Object.keys(rules.zipRanges ?? {}).filter((k) => !k.startsWith('_'));
 export function zipState(zip, rules) {
   if (!/^\d{5}$/.test(String(zip ?? ''))) return null;
@@ -366,7 +368,7 @@ export function areaFor({ zip = null, county = null } = {}, read, rules, metros,
     const b = doc(shardPath('cbp', 'zip', z));
     out.zip.cbp = b?.geos?.[z] ?? null;
   }
-  const names = new Map(metros.flatMap((x) => Object.entries(x.counties ?? {})));
+  const names = new Map(metroArray(metros).flatMap((x) => Object.entries(x.counties ?? {})));
   if (!c) Object.assign(out.county, { status: 'none', reason: REASONS.noCounty });
   else if (!names.has(c)) Object.assign(out.county, { status: 'outside', reason: REASONS.noCountyArea });
   else {

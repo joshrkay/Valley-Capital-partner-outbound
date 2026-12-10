@@ -5,10 +5,10 @@
 export const JOB_LABELS = Object.freeze({
   'sources.fdic': 'FDIC data pull', 'sources.edgar': 'CMBS loan pull (SEC EDGAR)', 'sources.filings': 'SEC filings check', 'sources.fdicsales': 'FDIC loan-sale pages', 'sources.sba504': 'SBA 504 first mortgages',
   'sources.enforcement': 'Enforcement orders', 'sources.mergerapps': 'Merger applications', 'loans.watch': 'County records', 'score.run': 'Scoring', 'triage.run': 'Weekly triage',
-  'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes', 'people.build': 'People directory build',
+  'research.run': 'Research', 'draft.run': 'Draft', 'call.prep': 'Call brief', 'call.extract': 'Reading call notes', 'people.build': 'People directory build', 'sources.area': 'Census area tables',
 });
 export const SOURCE_LABELS = Object.freeze({
-  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', sba504: 'SBA 504 first mortgages', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
+  fdic: 'FDIC data', edgar: 'CMBS loan data (SEC EDGAR)', filings: 'SEC filings', fdicsales: 'FDIC loan-sale pages', sba504: 'SBA 504 first mortgages', area: 'Census area tables', enforcement: 'Enforcement orders', mergerapps: 'Merger applications',
   'sba504-search': 'SBA 504 searches', 'sba504-base': 'SBA 504 stored data rebuild',
 });
 // Runs a principal asks for (an ad hoc SBA 504 search, a rebuild of the stored base from the cache) are logged under their own source names. They
@@ -26,6 +26,7 @@ export const QUEUE_HELP = Object.freeze({
   fdic: 'Pulls the latest Call Reports, branches and deposits for every bank in our metros. The longest job: it reads every bank.',
   edgar: 'Reads the CMBS trusts\' loan filings on SEC EDGAR since the last pull, for special servicers and loans in our metros.',
   sba504: 'Reads the SBA\'s quarterly list of 504 loans and keeps the first mortgages banks hold on hotels in our metros. Does nothing when the SBA\'s date has not changed. For principals only; never scored.',
+  area: 'Reads the Census Bureau\'s area tables (rental vacancy, household income and jobs for ZIP areas and the six metros\' counties) once for everyone. Does nothing when the stored vintage is the current one. Public figures about places, never about a person or one property.',
   score: 'Scores every bank again from the stored data and rewrites the bank list and the paper estimates. Quick: it reads nothing new.',
 });
 
