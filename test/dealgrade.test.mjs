@@ -538,3 +538,19 @@ test('end to end: freeze the hotel, then confirm a path and add a top-level sect
   const heavier = clone(later); heavier.place.components.occupancy.weight = 30; heavier.place.components.size.weight = 10;
   assert.equal(gradeFromRun({ frozen: fz, deal: d, rules: heavier, buybox: G.buybox, scoring: G.scoring, bank: gradeHotelBank(), now: '2027-01-10', rulesHash: gradeRulesHash(heavier) }).overall, null);
 });
+
+test('the overall\'s confidence shares are built from the parts\' exact shares, not from their rounded ones: a constructed case where the two differ', () => {
+  const part = (rounded, exactShares) => ({ status: 'ok', exact: 80, points: 80, band: 'strong', coverage: 1, coveragePercent: 100, confidence: rounded, exactShares });
+  // Displayed 33.33 / 66.67, but the exact shares are 33.336 / 66.664. Two such parts: from the exact shares the overall is 33.34 / 66.66 (largest remainder
+  // of 3333.6 and 6666.4); built from the rounded ones it would be 33.33 / 66.67.
+  const rounded = { sourced: 33.33, estimate: 0, imprecise: 0, rule: 66.67 };
+  const exact = { sourced: 33.336, estimate: 0, imprecise: 0, rule: 66.664 };
+  const o = combineParts({ place: part(rounded, exact), position: part(rounded, exact), holder: { status: 'not_applicable' } }, G.rules);
+  assert.deepEqual(o.confidence, { sourced: 33.34, estimate: 0, imprecise: 0, rule: 66.66 });
+  const fromRounded = combineParts({ place: part(rounded, undefined), position: part(rounded, undefined), holder: { status: 'not_applicable' } }, G.rules);
+  assert.deepEqual(fromRounded.confidence, { sourced: 33.33, estimate: 0, imprecise: 0, rule: 66.67 }, 'a part with no exact shares (an old record) falls back to its rounded ones');
+  assert.notDeepEqual(o.confidence, fromRounded.confidence);
+  // And a real grade carries the exact shares beside the rounded ones.
+  const g = grade(gradeHotel(), { comps: gradeHotelComps(), bank: gradeHotelBank() });
+  assert.ok(PARTS.every((p) => Object.keys(g.parts[p].exactShares).sort().join() === 'estimate,imprecise,rule,sourced'));
+});
