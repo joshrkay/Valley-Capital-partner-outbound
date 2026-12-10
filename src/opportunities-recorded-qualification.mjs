@@ -99,7 +99,7 @@ function evaluate({dir,candidate,input,by,reviewDay,rules,rubric,reoRubric,now,s
   const bound=p=>proofOk(p,day)&&p.instrumentRef===chain.id&&same(p.propertyRefs,expected);
   const resolved={}, dates=[];
   for(const [k,docs] of Object.entries(input.facts)){
-    if(docs.length!==2||docs[0].documentRef===docs[1].documentRef||docs[0].sourceId===docs[1].sourceId||docs[0].sha256===docs[1].sha256||docs[0].verifiedBy===docs[1].verifiedBy||docs.some(d=>!bound(d)||d.asOf>input.verifiedOn||d.value===null)||!same(docs[0].value,docs[1].value)){
+    if(docs.length!==2||docs[0].documentRef===docs[1].documentRef||docs[0].sourceId===docs[1].sourceId||docs[0].sourceKind===docs[1].sourceKind||docs[0].sha256===docs[1].sha256||docs[0].verifiedBy===docs[1].verifiedBy||docs.some(d=>!bound(d)||d.asOf>input.verifiedOn||d.value===null)||!same(docs[0].value,docs[1].value)){
       fail(k+'-unverified-or-conflicting');continue;
     }
     // No pre-recording evidence can prove the current state after a later instrument.
