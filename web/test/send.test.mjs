@@ -190,3 +190,32 @@ test('no secret, key or real address ships in the new files', () => {
     for (const m of s.matchAll(/[\w.+-]+@([\w-]+\.)+[a-z]{2,}/gi)) assert.match(m[0], /@([\w-]+\.)*example\.(com|test)$/i, `${relative(REPO, f)}: ${m[0]}`);
   }
 });
+
+// ---- review fixes: the status line and the approve flash tell the truth about the switch ----------------------------------------------------
+import { sendingLine } from '../lib/status-view.mjs';
+import { approvedWords } from '../lib/send-view.mjs';
+
+test('the status line is true in every combination of the sending switch and the kill switch', () => {
+  const none = { config: false, document: false };
+  assert.equal(sendingLine(none, false).text, 'Sending is switched off.');
+  assert.equal(sendingLine(none, undefined).text, 'Sending is switched off.', 'only the boolean true is on');
+  assert.equal(sendingLine(none, 'true').text, 'Sending is switched off.');
+  assert.equal(sendingLine({ config: true, document: false }, false).text, 'Sending is switched off.', 'off wins; the kill switch is mentioned');
+  assert.match(sendingLine({ config: true, document: true }, false).detail, /kill switch is also on \(the setting in config\.json and the KILL document\)/);
+  const killed = sendingLine({ config: false, document: true }, true);
+  assert.deepEqual([killed.paused, killed.text], [true, 'Sending is paused.']);
+  assert.match(killed.detail, /the KILL document/);
+  const allowed = sendingLine(none, true);
+  assert.deepEqual([allowed.paused, allowed.text], [false, 'Sending is allowed.']);
+  assert.doesNotMatch(allowed.detail, /Nothing is ever sent/);
+  assert.match(src(join(WEB, 'app/status/status-view.jsx')), /sendingLine\(s\.kill, s\.sendingOn\)/);
+  assert.match(src(join(WEB, 'lib/ops.mjs')), /sendingOn: rules\.config\.sending\?\.enabled === true/);
+});
+
+test('the approve flash says sending is switched off when it is, and points at the Send button only when that button can be pressed', () => {
+  assert.equal(approvedWords(false), 'Approved. Nothing was sent. Sending is switched off.');
+  assert.equal(approvedWords(undefined), 'Approved. Nothing was sent. Sending is switched off.');
+  assert.match(approvedWords(true), /^Approved\. Nothing was sent\. The sender presses Send under Ready to send/);
+  assert.doesNotMatch(approvedWords(false), /presses Send/);
+  assert.match(src(join(WEB, 'app/drafts/actions.js')), /approvedWords\(await sendingIsOn\(\)\.catch\(\(\) => false\)\)/, 'a failed read of the switch counts as off');
+});

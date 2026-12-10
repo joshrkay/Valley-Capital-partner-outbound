@@ -29,8 +29,9 @@ test('one line: data is current, or what is wrong, most serious first', () => {
 });
 
 test('sending paused or allowed, in words, and each job as a plain label and one line', () => {
-  assert.deepEqual(sendingLine({ config: false, document: false }).text, 'Sending is allowed.');
-  const paused = sendingLine({ config: true, document: true });
+  // sendingLine takes whether sending is switched on: allowed only when it is on and no kill switch is set (more cases in send.test.mjs).
+  assert.deepEqual(sendingLine({ config: false, document: false }, true).text, 'Sending is allowed.');
+  const paused = sendingLine({ config: true, document: true }, true);
   assert.deepEqual([paused.paused, paused.text], [true, 'Sending is paused.']);
   assert.match(paused.detail, /the setting in config\.json and the KILL document/);
   assert.equal(jobLabel('sources.fdic'), 'FDIC data pull');

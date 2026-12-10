@@ -69,12 +69,16 @@ export function healthSummary(overview, { now = new Date(), staleDays = {} } = {
   };
 }
 
-// The kill switch as a sentence: sending paused (and why), or allowed.
-export function sendingLine(kill) {
+// Whether sending is possible, as a sentence, true in every combination of the two switches: config.json's sending.enabled (off unless it is
+// the boolean true) and the kill switch (config.json killSwitch or the KILL document).
+export function sendingLine(kill, sendingOn) {
   const where = [kill?.config ? 'the setting in config.json' : null, kill?.document ? 'the KILL document' : null].filter(Boolean);
-  return where.length
-    ? { paused: true, text: 'Sending is paused.', detail: `No draft is created and no mailbox is touched until it is turned off (${where.join(' and ')}).` }
-    : { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. This app sends nothing by itself. An email goes out only when its own sender presses Send on one approved draft, and only once the owner has switched sending on.' };
+  const killed = where.length > 0;
+  if (sendingOn !== true) {
+    return { paused: true, text: 'Sending is switched off.', detail: `No email goes out until the owner switches sending on, which is a separate reviewed change.${killed ? ` The kill switch is also on (${where.join(' and ')}).` : ''} Drafts can still be created and approved.` };
+  }
+  if (killed) return { paused: true, text: 'Sending is paused.', detail: `No draft is created and no mailbox is touched until it is turned off (${where.join(' and ')}).` };
+  return { paused: false, text: 'Sending is allowed.', detail: 'Drafts can be created. This app sends nothing by itself: an email goes out only when its own sender presses Send on one approved draft.' };
 }
 
 // The people directory build's failure codes (src/platform/worker.mjs runPeopleBuild) in plain words. Counts and fixed wording only.
