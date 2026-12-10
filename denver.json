@@ -1,0 +1,65 @@
+{
+  "_note": "Denver parcel facts and commercial construction permits (docs/denver.md): two public ArcGIS layers of the City and County of Denver, read once for everyone and never for one deal, shown on the deal page for a property in county 08031. Not loaded by loadRules. Whether a pull may run at all is NOT decided here: config.json place.denver carries `enabled` and `decided` (a principal's decision on Denver's terms), and until both are recorded the network pull and the spike refuse before any request. The file import (outbound sources run denver --from-file) is not gated. Values marked [CONFIRM] are a principal's call.",
+  "host": "services1.arcgis.com",
+  "base": "https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services",
+  "userAgent": "Public-data research client",
+  "_userAgentNote": "[CONFIRM] A neutral string with no firm, person or repository name; the owner decides whether the firm identifies itself.",
+  "minIntervalMs": 2000,
+  "timeoutMs": 120000,
+  "retries": 3,
+  "maxBytes": 20000000,
+  "maxRowDropPercent": 2,
+  "pageSize": 2000,
+  "maxPages": 60,
+  "shards": 64,
+  "maxStoredBytes": 8000000,
+  "_maxStoredBytesNote": "[CONFIRM] A pull or an import that would store more than this is refused with counts and stores nothing.",
+  "permitYears": 10,
+  "_permitYearsNote": "[CONFIRM] Only permits issued within this many years of the pull are stored; filtered locally, the request does not change.",
+  "staleDays": 30,
+  "_staleDaysNote": "[CONFIRM] The page warns when the stored pull is older than this.",
+  "maxDropShare": 5,
+  "_maxDropShareNote": "[CONFIRM] The largest percentage of the permits read that may be dropped for any one parse reason (an unreadable number or date). Over it the build is refused with counts and nothing is stored. Drops by design (not linked to a parcel, too old, ambiguous, duplicate) are counted and never refuse.",
+  "lists": {
+    "_note": "[CONFIRM] Closed lists. Text from the service is stored only if it equals an entry here (compared without regard to case); anything else is stored as the fixed marker 'not on the list' and counted per field in state.json. classLabels: the label shown beside a class code, from the layer's own names Seen on 2026-12-10 in the plan (docs/denver.md); a kept class with no entry reads 'not on the list'. permitClasses: the permit CLASS values the plan recorded from the service's summary counts (6 of 13 were named). structureTypes and cancelValues: short placeholder lists, nothing of them was read from the service. zoneWords: zoning words that have no digit or hyphen (placeholder). The class code (D_CLASS) and the zoning code (ZONE_10) are also checked by shape, in src/denver.mjs.",
+    "classLabels": { "1220": "Multi-unit, 4 to 8 units", "1225": "Apartments", "2212": "Retail", "2215": "Hotels and motels", "2220": "Office", "2245": "Commercial condominiums" },
+    "permitClasses": ["Alteration/Tenant Finish", "New Building", "Repair/Replace", "Addition", "New Non-Building Structure", "Move"],
+    "structureTypes": ["Apartment", "Office", "Retail", "Hotel", "Motel", "Warehouse", "Industrial", "Condominium"],
+    "cancelValues": ["Yes", "No", "Y", "N"],
+    "zoneWords": ["PUD"]
+  },
+  "licence": {
+    "_note": "The item text both layers carry (itemInfo.licenseInfo, 1,094 characters, read 2026-12-10). It is a disclaimer and indemnity only: it neither grants nor bars automated use. The pull compares its SHA-256 and each item's id before any data request, and stops if either differs.",
+    "length": 1094,
+    "sha256": "1f4202215cdd0c339099da76b801b65831b73865bad158c7552593ca8a9a71ad"
+  },
+  "layers": {
+    "parcels": {
+      "service": "ODC_PROP_PARCELS_A",
+      "layer": 245,
+      "itemId": "7c53bd0894134e80ae1e478c0789bf49",
+      "credit": "City and County of Denver, Department of Finance / Assessment Division / GIS Section",
+      "keepClasses": ["1220", "1225", "1250"],
+      "keepClassPrefixes": ["2"],
+      "fields": ["OBJECTID", "SCHEDNUM", "SITUS_ADDR_NBR", "SITUS_ADDR_NBR_SUFFIX", "SITUS_STR_NAME_PRE_DIR", "SITUS_STR_NAME", "SITUS_STR_NAME_POST_TYPE", "SITUS_STR_NAME_POST_DIR", "SITUS_UNIT_TYPE", "SITUS_UNIT_IDENT", "SITUS_ZIP",
+        "PROP_CLASS", "D_CLASS", "ZONE_10", "APPRAISED_LAND_VALUE", "APPRAISED_IMP_VALUE", "APPRAISED_TOTAL_VALUE", "ASSESSED_TOTAL_VALUE_LOCAL", "ASSESSED_TOTAL_VALUE_SCH",
+        "LAND_AREA", "RES_ORIG_YEAR_BUILT", "RES_ABOVE_GRADE_AREA", "COM_ORIG_YEAR_BUILT", "COM_GROSS_AREA", "COM_NET_AREA", "COM_STRUCTURE_TYPE", "TOT_UNITS", "SALE_DATE", "SALE_PRICE"],
+      "neverFields": ["OWNER_NAME", "OWNER_ADDRESS_LINE1", "OWNER_ADDRESS_LINE2", "OWNER_CITY", "OWNER_STATE", "OWNER_ZIP", "LEGAL_DESC"]
+    },
+    "permits": {
+      "service": "ODC_DEV_COMMERCIALCONSTPERMIT_P",
+      "layer": 317,
+      "itemId": "4e2cf20443e14710bbb4311126a4362c",
+      "credit": "City and County of Denver Community Planning Division and Technology Services / Business Applications Support",
+      "fields": ["OBJECTID", "PERMIT_NUM", "DATE_ISSUED", "CLASS", "UNITS", "VALUATION", "FINAL_DATE", "CANCEL", "DATE_CO_ISSUED", "SCHEDNUM", "ADDRESS_NUMBER", "ADDRESS_STREETDIR", "ADDRESS_STREETNAME", "ADDRESS_STREETTYPE", "ADDRESS_UNITTYPE", "ADDRESS_UNIT"],
+      "neverFields": ["CONTRACTOR_NAME", "BID_AUTHNAME", "LOCATION"]
+    }
+  },
+  "tolerances": {
+    "_note": "[CONFIRM] Cross-check lines: how far the assessor's figure may differ from the deal's before the line says they differ.",
+    "yearsDiffer": 1,
+    "unitsPercent": 10,
+    "areaPercent": 10,
+    "valuePercent": 10
+  }
+}

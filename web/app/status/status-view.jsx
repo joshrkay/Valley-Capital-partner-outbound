@@ -11,7 +11,7 @@ const STATUS_CHIP = { done: ['done', 'Done'], failed: ['stop', 'Failed'], runnin
 
 export default function StatusView({ s, cov, covError, reminders = [], counties = [], countiesError = null, now = new Date(), outcomes = null, scoreCheck = 'Score check' }) {
   const health = healthSummary(s, { now, staleDays: s.staleDays ?? {} });
-  const sending = sendingLine(s.kill);
+  const sending = sendingLine(s.kill, s.sendingOn);
   const edgar = s.edgar;
   return (
     <div className="page">

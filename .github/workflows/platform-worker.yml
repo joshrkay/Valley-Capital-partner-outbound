@@ -31,7 +31,17 @@ on:
     - cron: '37 23 * * 1-5'      # weekdays 23:37 UTC, after EDGAR's filing day: queue the SEC filings listener, then verify it.
                                  # Only once a principal sets the repository variable FILINGS_ENABLED to "true" (after filling the SEC contact
                                  # and confirming filers), so an unconfigured listener does not turn every run red.
+    - cron: '17 18 8 * *'        # the 8th of each month, 18:17 UTC: queue the Census area tables check (docs/area.md): rental vacancy, household income and jobs
+                                 # for ZIP areas and the six metros' counties, pulled once for everyone. Most months it is two small probes of the next vintage
+                                 # and no pull. Only once a principal has added the repository secret CENSUS_API_KEY and applied the migration that adds the
+                                 # sources.area job kind (supabase/migrations/20261212120000_jobs_area.sql), and then sets the repository variable AREA_ENABLED
+                                 # to "true": until then the database refuses the kind.
   workflow_dispatch:
+    inputs:
+      area_spike:
+        description: 'Print the shapes of four Census responses (header names, row counts, flag letters, jam counts; no values) and write nothing. Needs the secret CENSUS_API_KEY.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -103,12 +113,23 @@ jobs:
       - name: Queue the weekly people-directory build
         if: ${{ github.event.schedule == '23 4 * * 0' && vars.PEOPLE_BUILD_ENABLED == 'true' }}
         run: node cli.mjs enqueue people.build
+      - name: Queue the monthly Census area tables check
+        if: ${{ github.event.schedule == '17 18 8 * *' && vars.AREA_ENABLED == 'true' }}
+        run: node cli.mjs enqueue sources.area
+      # The spike (docs/area.md section 7): started by hand, prints shapes only and writes nothing. It is how the Unconfirmed Census facts move to Checked.
+      # The key is given to this step alone.
+      - name: Census area spike (shapes only, started by hand)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.area_spike }}
+        env:
+          CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}
+        run: node cli.mjs sources run area --spike
       - name: Queue the daily SEC filings listener
         if: ${{ github.event.schedule == '37 23 * * 1-5' && vars.FILINGS_ENABLED == 'true' }}
         run: node cli.mjs enqueue sources.filings
       - name: Run queued jobs
         env:
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}   # only this step: the install scripts above never see it
+          CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}           # only this step and the spike step: the area job reads it, and no result or log line holds it
         run: node cli.mjs worker --max 20
       # The scraper checks (src/sources/verify.mjs): read-only, and a failure turns this run red, which is the alert. Here they print
       # check results only (counts, no names): `platform verify` leaves out the spot-check list unless --sample is given.

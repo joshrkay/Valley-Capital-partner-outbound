@@ -1,6 +1,6 @@
 // Approvals (docs/design-redesign.md, 5.6): drafts waiting for a principal. Each finding of the linter and the guard as a plain sentence, the
 // words it matched highlighted in the draft, blocked drafts last, and each rule's code on a hidden line ("Show rule codes"). Approving runs
-// the same server action as before: it checks the draft again and never sends. There is no send button here by design.
+// the same server action as before: it checks the draft again and never sends. Sending is a separate, two-step press in send-view.jsx, below this list.
 import { findingText, matchedTerm, highlight, sortDrafts } from '../../lib/drafts-view.mjs';
 import { PageHead, Note, Chip } from '../ui.jsx';
 import { approveAction } from './actions.js';
@@ -24,7 +24,7 @@ export default function ApprovalsView({ rows }) {
   const waiting = rows.filter((d) => d.status === 'draft').length;
   return (
     <div className="page">
-      <PageHead icon="approve" tone="t-appr" eyebrow="Approvals" title={`Drafts waiting (${waiting})`} lede="Approving checks a draft again against every rule; it does not send. A principal sends an approved draft from their own mailbox, then records the send on the account." />
+      <PageHead icon="approve" tone="t-appr" eyebrow="Approvals" title={`Drafts waiting (${waiting})`} lede="Approving checks a draft again against every rule; it does not send. Once approved, its own sender can press Send under Ready to send, from their own connected Gmail." />
       {!rows.length ? <p className="muted">Nothing waiting.</p> : (
         <>
           <label className="check codes-toggle" htmlFor="codes"><input type="checkbox" id="codes" /> Show rule codes</label>

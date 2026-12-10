@@ -136,7 +136,11 @@ test('status reads runs and jobs with the principal\'s token, and long work is q
   const s = await ops.statusOverview(rest);
   assert.equal(s.runs[0].outcome, 'ok');
   assert.deepEqual(s.jobs.map((j) => [j.kind, j.params]), [['score.run', { draftBuybox: true }], ['sources.fdic', {}]]);
-  assert.deepEqual(s.kill, { config: false, document: false });
+  assert.deepEqual(s.kill, { config: false, document: false, env: false });
+  // The environment's kill switch reaches the status page too (the engine's send gate honours OUTBOUND_KILL=1).
+  const saved = process.env.OUTBOUND_KILL;
+  process.env.OUTBOUND_KILL = '1';
+  try { assert.deepEqual((await ops.statusOverview(rest)).kill, { config: false, document: false, env: true }); } finally { if (saved === undefined) delete process.env.OUTBOUND_KILL; else process.env.OUTBOUND_KILL = saved; }
 });
 
 test('the principal check: active principals only', async () => {

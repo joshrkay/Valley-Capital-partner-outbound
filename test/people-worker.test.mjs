@@ -42,7 +42,7 @@ test('the kind is in JOB_KINDS, has a status label, and the newest migration tha
   assert.equal(JOB_LABELS['people.build'], 'People directory build');
   const dirM = join(REPO, 'supabase', 'migrations');
   const last = readdirSync(dirM).sort().filter((f) => /jobs_kind_check/.test(readFileSync(join(dirM, f), 'utf8'))).at(-1);
-  assert.equal(last, '20261210120000_jobs_people.sql');
+  assert.equal(last, '20261212120000_jobs_area.sql', 'the newest migration (the people kind is still in its list)');
   const sql = readFileSync(join(dirM, last), 'utf8');
   const kinds = [...sql.match(/check \(kind in \(([^)]*)\)\)/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual([...kinds].sort(), [...JOB_KINDS].sort());

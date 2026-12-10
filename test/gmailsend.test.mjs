@@ -12,7 +12,8 @@ import { readJson, readJsonl, writeJson } from '../src/store.mjs';
 import { snapshotFromDir, applyPlanToDir, withUnitOfWork } from '../src/uow.mjs';
 import { ConflictError } from '../src/platform/client.mjs';
 import { forgetPerson } from '../src/forget.mjs';
-import { sendDraft, resolveSend, senderForPrincipal, sendingEnabled, buildRaw, SEND_URL } from '../src/gmailsend.mjs';
+import { sendDraft, resolveSend, senderForPrincipal, buildRaw, SEND_URL } from '../src/gmailsend.mjs';
+import { sendingEnabled } from '../src/sendgate.mjs';
 import { makeDir, put, account, fakeClient, textReply, SENDER, REPO } from './kit.mjs';
 
 const shipped = loadRules();
@@ -682,4 +683,128 @@ test('ROUND 3 (3): the model-written body may not talk about opting out; only th
   for (const phrase of ['You can unsubscribe at any time.', 'Please opt out if you like.', 'Use our opt-out link.', 'Tell us to stop receiving this.', 'UNSUBSCRIBE here.']) {
     assert.ok(lintBody(`${BODY} ${phrase}`).includes('OPTOUT_IN_BODY'), phrase);
   }
+});
+
+// ---- phase B2 carry-over: a release write that fails is reported as such -----------------------------------------------------------------
+// A platform stand-in whose release (the unit of work after the claim) always fails.
+const failingRelease = (dir) => {
+  const p = platform(dir); const orig = p.unitOfWork.bind(p); let units = 0;
+  p.unitOfWork = async (...args) => { if (++units > 1) throw new Error('write failed'); return orig(...args); };
+  return p;
+};
+
+test('B2 carry-over: Gmail refuses (4xx) and the release write fails: released is false, with its own code, and the draft still shows "sending"', async () => {
+  const dir = await world(); const f = fakeFetch(dir, () => ({ status: 403, body: {} }));
+  const r = await press(dir, { client: failingRelease(dir), fetchImpl: f });
+  assert.deepEqual([r.ok, r.code, r.released, r.cause], [false, 'RELEASE_FAILED', false, 'GMAIL_403']);
+  assert.match(r.reason, /still shows "sending"/);
+  assert.equal(draftOf(dir).status, 'sending');
+  assert.equal(f.calls.length, 1, 'never posted twice');
+  // it can be settled once the wait has passed
+  const later = new Date(NOW.getTime() + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS + 1000);
+  assert.equal((await resolveSend({ client: platform(dir), draft: { account: 'acme-bank', step: 2 }, outcome: 'not_sent', principal: PAT, rules: ON, now: later, env: {} })).ok, true);
+  assert.equal(draftOf(dir).status, 'approved');
+});
+
+test('B2 carry-over: too slow to post and the release write fails: released is false, with its own code', async () => {
+  const dir = await world(); const f = fakeFetch(dir);
+  let t = NOW.getTime(); const clock = () => new Date(t);
+  const p = failingRelease(dir); const orig = p.unitOfWork.bind(p); let units = 0;
+  p.unitOfWork = async (...args) => { units++; const r = await orig(...args); if (units === 1) t += SEND_TIMEOUT_MS - MIN_POST_WINDOW_MS + 1000; return r; };
+  const r = await press(dir, { client: p, fetchImpl: f, clock });
+  assert.deepEqual([r.ok, r.code, r.released, r.cause], [false, 'RELEASE_FAILED', false, 'TOO_SLOW']);
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'sending');
+});
+
+// ---- phase B2: the platform kills the function in the middle of a send ----------------------------------------------------------------
+test('B2: a function killed after the claim leaves "sending"; Settle refuses until the deadline and margin pass, then resolves it either way', async () => {
+  for (const outcome of ['not_sent', 'sent']) {
+    const dir = await world(); const h = held();
+    const f = fakeFetch(dir, async () => { await h.gate; return { status: 200, body: {} }; });
+    const pending = press(dir, { fetchImpl: f });          // never answers: the process is gone
+    await wait();
+    assert.equal(draftOf(dir).status, 'sending');
+    const settle = (now) => resolveSend({ client: platform(dir), draft: { account: 'acme-bank', step: 2 }, outcome, principal: PAT, rules: ON, now, env: {} });
+    assert.equal((await settle(new Date(NOW.getTime() + 1000))).code, 'IN_PROGRESS');
+    const r = await settle(new Date(NOW.getTime() + SEND_TIMEOUT_MS + RESOLVE_MARGIN_MS + 1000));
+    assert.equal(r.ok, true, outcome);
+    assert.equal(draftOf(dir).status, outcome === 'sent' ? 'sent' : 'approved');
+    h.release(); await pending.catch(() => {});
+  }
+});
+
+test('sendDecision is the decision the send gate makes: with sending on, the kill switch from config, from OUTBOUND_KILL and from a KILL file all refuse, and unset it sends', async () => {
+  const { sendDecision } = await import('../src/sendgate.mjs');
+  const dir = await world();
+  const f = fakeFetch(dir);
+  const cases = [
+    [{ rules: ON, env: {} }, { config: ON.config, env: {} }, null],
+    [{ rules: { ...ON, config: { ...ON.config, killSwitch: true } }, env: {} }, { config: { ...ON.config, killSwitch: true }, env: {} }, 'KILL_SWITCH'],
+    [{ rules: ON, env: { OUTBOUND_KILL: '1' } }, { config: ON.config, env: { OUTBOUND_KILL: '1' } }, 'KILL_SWITCH'],
+  ];
+  for (const [press_, decide, code] of cases) {
+    const d = sendDecision(decide);
+    assert.equal(d.code, code);
+    if (code) {
+      const r = await press(dir, { ...press_, fetchImpl: f });
+      assert.equal(r.code, d.code, 'the engine refuses with the code the decision names');
+    }
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
+});
+
+// ---- round 5: the decision lives in src/sendgate.mjs, a module that cannot send ---------------------------------------------------------
+test('src/sendgate.mjs imports nothing that can send or reach the network: no gmailsend, nothing under src/sources/, no fetch, no token, no Gmail', () => {
+  const text = readFileSync(join(REPO, 'src', 'sendgate.mjs'), 'utf8');
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
+  assert.deepEqual([...code.matchAll(/\bimport\b[^;\n]*/g)].map((m) => m[0]), [], 'it has no import statement at all');
+  assert.doesNotMatch(code, /\brequire\s*\(|\bimport\s*\(|getBuiltinModule/, 'and no dynamic way in');
+  assert.doesNotMatch(code, /\bfrom\s*['"]/, 'and no re-export or other `from` clause');
+  assert.doesNotMatch(code, /\bexport\s*(?:\*|\{[^}]*\}\s*from)/, 'and no export-from');
+  assert.doesNotMatch(code, /gmailsend|sources\/|mailbox|oauth|token|googleapis|\bfetch\b|node:https?|node:net/i);
+  // The send module takes its two functions from it (one copy of the logic).
+  const sender = readFileSync(join(REPO, 'src', 'gmailsend.mjs'), 'utf8');
+  assert.match(sender, /import \{ sendingEnabled, sendDecision \} from '\.\/sendgate\.mjs'/);
+  assert.doesNotMatch(sender, /export (?:const|function) (?:sendingEnabled|sendDecision)\b/);
+});
+
+test('the decision: sending off wins over the kill switch (the order is pinned); any truthy killSwitch counts as on; only OUTBOUND_KILL=1 counts; the result shape is fixed', async () => {
+  const { sendDecision } = await import('../src/sendgate.mjs');
+  const on = { sending: { enabled: true } };
+  const off = { sending: { enabled: false } };
+  assert.deepEqual(Object.keys(sendDecision({ config: on, env: {} })).sort(), ['allowed', 'code', 'kill', 'killed', 'on']);
+  assert.deepEqual(sendDecision({ config: on, env: {} }), { on: true, killed: false, kill: { config: false, file: false, env: false }, allowed: true, code: null });
+  // Off and killed: the code is SENDING_OFF, whichever kill source is on.
+  for (const d of [{ config: { ...off, killSwitch: true }, env: {} }, { config: off, killFile: true, env: {} }, { config: off, env: { OUTBOUND_KILL: '1' } }]) {
+    const r = sendDecision(d);
+    assert.deepEqual([r.on, r.killed, r.allowed, r.code], [false, true, false, 'SENDING_OFF']);
+  }
+  // Any truthy killSwitch is a kill switch.
+  for (const v of ['yes', 1, 'true', {}, [], 'false']) { const r = sendDecision({ config: { ...on, killSwitch: v }, env: {} }); assert.deepEqual([r.killed, r.code], [true, 'KILL_SWITCH'], String(v)); }
+  for (const v of [false, 0, '', null, undefined]) assert.equal(sendDecision({ config: { ...on, killSwitch: v }, env: {} }).allowed, true, String(v));
+  for (const v of ['0', 'true', ' 1', 'yes', '']) assert.equal(sendDecision({ config: on, env: { OUTBOUND_KILL: v } }).allowed, true, `OUTBOUND_KILL=${JSON.stringify(v)} is not the switch`);
+  assert.equal(sendDecision({ config: on, env: { OUTBOUND_KILL: '1' } }).code, 'KILL_SWITCH');
+});
+
+test('the engine agrees with the decision: killSwitch "yes" refuses with KILL_SWITCH; with sending off and the kill switch on it refuses with SENDING_OFF; neither reaches the network', async () => {
+  const dir = await world();
+  const f = fakeFetch(dir);
+  const yes = await press(dir, { rules: { ...ON, config: { ...ON.config, killSwitch: 'yes' } }, fetchImpl: f });
+  assert.equal(yes.code, 'KILL_SWITCH');
+  const offAndKilled = await press(dir, { rules: { ...ON, config: { ...ON.config, sending: { ...ON.config.sending, enabled: false }, killSwitch: true } }, env: { OUTBOUND_KILL: '1' }, fetchImpl: f });
+  assert.equal(offAndKilled.code, 'SENDING_OFF');
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
+});
+
+test('a KILL file in the data folder refuses with KILL_SWITCH through the real sendDraft, with sending on, and Google is never called', async () => {
+  const dir = await world();
+  const f = fakeFetch(dir);
+  put(dir, 'KILL', 'stop');
+  const r = await press(dir, { fetchImpl: f });
+  assert.equal(r.code, 'KILL_SWITCH');
+  assert.equal(f.calls.length, 0);
+  assert.equal(draftOf(dir).status, 'approved');
 });

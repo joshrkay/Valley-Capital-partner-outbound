@@ -26,6 +26,7 @@ import { loadContext, recordObservedSend, touchFromAccount } from './guard.mjs';
 import { recheckDraft, draftPath, textHash, SEND_STATES } from './draft.mjs';
 import { sendLoads } from './uow.mjs';
 import { emailSyntaxOk } from './accounts.mjs';
+import { sendingEnabled, sendDecision } from './sendgate.mjs';   // the decision lives there, in a module that cannot send; this gate uses it
 
 // The POST's own timeout (on a timeout the outcome is UNKNOWN), and the margin resolveSend adds before it will settle a draft left in "sending".
 export const SEND_TIMEOUT_MS = 30000;
@@ -37,9 +38,6 @@ export const MIN_POST_WINDOW_MS = 5000;
 export const SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 const refuse = (code, reason) => ({ ok: false, code, reason });
-
-// THE SWITCH, read in one place. Anything but the boolean true is off.
-export const sendingEnabled = (config) => config?.sending?.enabled === true;
 
 // The one sender whose mailbox is the principal's sign-in address (case-insensitive), or null when there is none or more than one.
 export function senderForPrincipal(senders, principal) {
@@ -100,7 +98,7 @@ const stateReason = {
 async function gate({ dir, rules, id, step, principal, getAccessToken, now, env }) {
   if (!sendingEnabled(rules.config)) return refuse('SENDING_OFF', 'Sending is switched off. Nothing sends until the owner turns it on.');
   const ctx = loadContext({ dir, config: rules.config, env });
-  if (rules.config.killSwitch || ctx.kill) return refuse('KILL_SWITCH', 'The kill switch is on. Nothing sends until it is turned off.');
+  if (sendDecision({ config: rules.config, killFile: ctx.kill, env }).killed) return refuse('KILL_SWITCH', 'The kill switch is on. Nothing sends until it is turned off.');
   const file = `${draftPath(dir, id, step, 'email')}.json`;
   const rec = readJson(file, null);
   if (!rec) return refuse('NO_DRAFT', 'There is no such email draft.');
@@ -124,7 +122,7 @@ async function gate({ dir, rules, id, step, principal, getAccessToken, now, env 
   if (errors.length) return refuse('OPTOUT_OR_ADDRESS', 'The email lacks the fixed opt-out sentence or the sender\'s postal address. Draft it again and approve it again.');
   let token;
   try { token = await getAccessToken({ email: principal.email, name: principal.name }); } catch { token = null; }
-  if (!token?.accessToken || !token?.mailbox) return refuse('NO_CONNECTION', 'Your Gmail is not connected, or the connection could not be used. Connect Gmail again.');
+  if (!token?.accessToken || !token?.mailbox) return refuse('NO_CONNECTION', 'Your Gmail connection is missing or no longer valid. Connect again on the Mail page.');
   if (lower(token.mailbox) !== lower(mine.mailbox)) return refuse('MAILBOX_MISMATCH', 'The connected Gmail is not the sender\'s mailbox. Connect the right account.');
   let raw;
   try { raw = buildRaw({ from: mine.mailbox, to: rec.recipient, text: rec.text }); } catch (e) { if (e?.subject) return refuse('SUBJECT_INVALID', 'The subject is blank or holds an invisible formatting character. Draft it again.'); return refuse('MESSAGE_INVALID', 'The message cannot be built safely (a control character in the subject, an address or the body).'); }
@@ -205,6 +203,7 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
     return { ok: true, sent: true, recorded: true, messageId: out.messageId, threadId: out.threadId };
   }
 
+  // Returns true only when the write that settles the claim went through. A failed write leaves the draft marked "sending".
   const settle = async (mutate) => {
     try {
       await client.unitOfWork(sendLoads(id), (dir) => {
@@ -214,14 +213,20 @@ export async function sendDraft({ client, id, step, principal, rules, getAccessT
         writeJson(file(dir), rec);
         audit(dir, { type: out.kind === 'refused' || out.kind === 'toolate' ? 'send_released' : 'send_unknown', accountId: id, channel: 'email', step: rec.step, code: out.code });
       }, { retries: 5 });
-    } catch { /* the claim stays: the draft cannot be sent again */ }
+      return true;
+    } catch { return false; /* the claim stays: the draft cannot be sent again */ }
   };
+  // The release write failed: nothing was sent, but the draft still shows "sending" and nobody can press Send on it. Say so, with its own
+  // code, and never claim it was released. It can be settled by hand once its deadline and the margin have passed.
+  const notReleased = (cause) => ({ ...refuse('RELEASE_FAILED', 'Nothing was sent, but the draft could not be put back and still shows "sending". Wait a couple of minutes, then settle it as not sent.'), released: false, cause });
   if (out.kind === 'toolate') {
-    await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: 'TOO_SLOW', at: now.toISOString() }; });
+    const released = await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: 'TOO_SLOW', at: now.toISOString() }; });
+    if (!released) return notReleased('TOO_SLOW');
     return { ...refuse('TOO_SLOW', 'Sending took too long to start. Press Send again.'), released: true };
   }
   if (out.kind === 'refused') {
-    await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: out.code, at: now.toISOString() }; });
+    const released = await settle((rec) => { rec.status = 'approved'; delete rec.send; rec.sendFailure = { code: out.code, at: now.toISOString() }; });
+    if (!released) return notReleased(out.code);
     return { ...refuse(out.code, 'Gmail refused the message, so it was not sent. The draft is approved again; check your Gmail connection, then press Send once more.'), released: true };
   }
   await settle((rec) => { rec.status = 'send_unknown'; rec.send = { ...rec.send, state: 'unknown', code: out.code }; });

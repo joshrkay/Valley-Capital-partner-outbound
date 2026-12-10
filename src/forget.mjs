@@ -29,6 +29,7 @@
 //                   source). At every other bank only contact details are looked for, no record is removed and no rejected list is touched; a
 //                   record there with the same name key is reported for a principal to look at (peopleReview), because it may be them. A
 //                   directory file that cannot be read is replaced by an empty one marked damaged (peopleDamaged). It never waits on people.json.
+//   deals/          a deal's property name or street (typed text) that names them is blanked (src/deals.mjs). Saved runs hold no deal text.
 //   touches.jsonl   a value that mentions them becomes "[removed]". The event itself (type, account, institution, date) stays: a reply or
 //                   an opt-out must keep stopping the sequence. outcomes.jsonl the same (it holds no names by design).
 //   suppression.json  plain entries for their address or name become hashes; hashed entries for the address and for the name at this
@@ -50,6 +51,7 @@ import { forgetFromBook } from './contactbook.mjs';
 import { roleWordsOf } from './contactcheck.mjs';
 import { loadRules } from './rules.mjs';
 import { computeVerdicts, sweepConfig, factCounts, mentionsSuppressed, canonBank } from './sweep.mjs';
+import { writeDeal } from './deals.mjs';
 import { loadPeopleRules, defaultPeopleRules, refreshPerson, personKeys, personKey, sameKeys } from './people.mjs';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s || s === 'true') throw new Error(`${what} is required.`); return s; };
@@ -589,8 +591,33 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
   const routesAfter = routesFiles(dir);
   counts.routes = [...new Set([...Object.keys(routesBefore), ...Object.keys(routesAfter)])].filter((k) => routesBefore[k] !== routesAfter[k]).length;
 
+  // Deals (src/deals.mjs, docs/underwriting.md). A deal holds no person field, but its property name and street are typed text, so a name
+  // or street that names them (their full name, address, phone or street address, at the 'strong' level: a deal belongs to no institution,
+  // so a surname alone is left, as in another institution's records) is blanked in the deal. Saved runs hold no text from the deal, so the
+  // record is all there is to rewrite. Counts only: how many deals changed.
+  let dealsChanged = 0, dealsUnreadable = 0;
+  for (const f of listFiles(join(dir, 'deals'), '.json')) {
+    const p = join(dir, 'deals', f);
+    let doc;
+    try { doc = readJson(p, undefined); } catch { dealsUnreadable++; continue; }   // a file that is not JSON is left as it is, and counted
+    if (doc === null || doc === undefined || typeof doc !== 'object' || Array.isArray(doc)) { dealsUnreadable++; continue; }   // a string, a number, true, null or a list is not a record: left as it is, and counted
+    if (!doc.property || typeof doc.property !== 'object') continue;   // a record with no property text holds nothing to blank
+    const property = { ...doc.property };
+    let touched = false;
+    for (const k of ['name', 'street']) if (typeof property[k] === 'string' && m.mentions(property[k], 'strong')) { property[k] = null; touched = true; }
+    // The Denver parcel (a schedule number the assessor ties to one property) goes with the name or the street whenever either was blanked, so the
+    // property cannot be looked up from what is left (docs/denver.md).
+    if (touched && property.parcel !== undefined && property.parcel !== null) property.parcel = null;
+    // updatedAt moves, so a page drawn before the deletion (it carries the old one) cannot save and write the name or street back (src/deals.mjs saveInputs).
+    // The actor is the principal who made the request, as in the audit line; never the person forgotten.
+    // stage and moves are spread through untouched: a deletion request changes only the text that names the person, and stamps updatedAt.
+    if (touched) { writeDeal(dir, { ...doc, property }, { stamp: { at, by: who }, prev: doc, file: f }); dealsChanged++; }   // back to the file it was read from, whatever its id says
+  }
+  if (dealsChanged) counts.deals = dealsChanged;
+
   audit(dir, { type: 'person_forgotten', accountId: id, by: who, at, counts });
-  return { accountId: id, counts, ...(review.length ? { contactbookReview: review } : {}), ...(damaged.length ? { contactbookDamaged: damaged } : {}), ...(skipped.length ? { contactbookSkipped: skipped } : {}), ...(Object.keys(bookRemoved).length ? { contactbookRemoved: bookRemoved } : {}), ...(peopleReview.length ? { peopleReview: [...new Set(peopleReview)].sort() } : {}), ...(peopleDamaged.length ? { peopleDamaged } : {}) };
+  // A deal file that is not a record cannot be rewritten, so it is left as it is and said so, in the same words every page uses for it.
+  return { accountId: id, counts, ...(dealsUnreadable ? { dealsUnreadable: { count: dealsUnreadable, words: "This deal's record could not be read. Nothing was changed." } } : {}), ...(review.length ? { contactbookReview: review } : {}), ...(damaged.length ? { contactbookDamaged: damaged } : {}), ...(skipped.length ? { contactbookSkipped: skipped } : {}), ...(Object.keys(bookRemoved).length ? { contactbookRemoved: bookRemoved } : {}), ...(peopleReview.length ? { peopleReview: [...new Set(peopleReview)].sort() } : {}), ...(peopleDamaged.length ? { peopleDamaged } : {}) };
 }
 
 const CHOICE_REMOVED = 'A deletion request removed a person it used, so the choice was removed with it.';

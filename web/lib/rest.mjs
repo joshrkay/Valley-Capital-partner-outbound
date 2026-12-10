@@ -14,8 +14,20 @@ export function restReader({ url, key, accessToken, fetchImpl = globalThis.fetch
     if (!res.ok) throw new Error(data?.message ?? `Reading ${table} failed (HTTP ${res.status}).`);
     return data ?? [];
   }
+  async function rpc(name, args = {}) {
+    // A database function (POST /rpc/<name>), as the signed-in principal. The error carries the HTTP status and Postgres's error code
+    // only, never the server's text: the Gmail functions handle sealed tokens, and nothing about them may land in a message.
+    if (!/^[a-z_]+$/.test(name)) throw new Error('Bad function name.');
+    const res = await fetchImpl(`${base}/rpc/${name}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(8000) });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (!res.ok) throw Object.assign(new Error('The database call failed.'), { status: res.status, code: typeof data?.code === 'string' ? data.code : '' });
+    return data;
+  }
   return {
     get,
+    rpc,
     // The signed-in user's principal row, or null. Row-level security returns no row to anyone who is not an active principal.
     async principal(email) {
       if (!email) return null;

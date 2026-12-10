@@ -10,6 +10,10 @@ import { verifyFdic, verifyEdgar } from './src/sources/verify.mjs';
 import { runFilings, verifyFilings, loadFilingRules, discoveredFilers } from './src/sources/filings.mjs';
 import { runFdicSales, verifyFdicSales } from './src/sources/fdicsales.mjs';
 import { runSba504, runSba504Search, runSba504Base } from './src/sources/sba504.mjs';
+import { runArea, spikeArea, censusKey } from './src/sources/area.mjs';
+import { loadAreaRules } from './src/area.mjs';
+import { runDenver, spikeDenver, runImport } from './src/sources/denver.mjs';
+import { loadDenverRules } from './src/denver.mjs';
 import { lenderShown, sba504Rules, sba504Paths, readSba504State, bankSummaries, loansFor, buildSba504Index, listSearches, readSearch, filtersFromFlags, FLAG_FILTERS, lenderMatcher, withheldSearch, jobParams, LABEL_LIST, CONTEXT_NOTE as CONTEXT_NOTE_504 } from './src/sba504.mjs';
 import { fdicPaths } from './src/sources/fdic.mjs';
 import { loadAliases } from './src/candidates.mjs';
@@ -202,6 +206,12 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
 
   SBA 504 first mortgages (docs/sba-504.md): the SBA's quarterly public file of every 504 loan names the bank that made the first
   mortgage. A holdings census, not a distress list. Context for principals only: never scored, never given to a model, never in a message.
+  outbound sources run area [--force] | [--spike]   the Census area tables (docs/area.md): rental vacancy, household income and jobs for the stored ZIP areas and the six
+                                                  metros' counties, pulled once for everyone (needs CENSUS_API_KEY in the environment). Does nothing when the stored vintage is the
+                                                  current one; --force pulls anyway; --spike prints shapes only (headers, row counts, flag letters) and writes nothing.
+  outbound sources run denver [--force] | [--spike] | [--from-file DIR]   Denver's parcel and commercial construction permit tables (docs/denver.md). The pull and --spike
+                                                  are OFF: they refuse before any request, with one sentence, until config.json place.denver records a principal's decision on
+                                                  Denver's terms. --from-file reads a download the owner saved in DIR (named columns only; owner columns are never read).
   outbound sources run sba504 [--force]           the standing view (hotels, the six metros, $1M to $25M first mortgage, active): reads the SBA's
                                                   catalogue, does nothing more when its as-of date is the one stored, else downloads, stores each
                                                   loan, the quarter's change, one file per matched bank and the review list. --force downloads
@@ -399,7 +409,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
-  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--lane ID] [--force] [--bank fdic:CERT (people.build)]
+  outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build|sources.area [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--lane ID] [--force] [--bank fdic:CERT (people.build)]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
   outbound platform pull --to DIR                 write everything back to a new or empty folder outside this repository
   outbound platform verify [fdic|edgar|filings|fdicsales|enforcement|occorders|mergerapps|sales] [--sample N]   the same checks on the platform's data (read-only); no spot-check list unless asked
@@ -481,6 +491,7 @@ async function main() {
     }
     if (cmd === 'enqueue') {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
+      if (sub === 'sources.area' && flags.force !== undefined && flags.force !== true) throw new Error('--force takes no value.');
       const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}),
         ...(flags.candidate && flags.candidate !== true ? { candidate: String(flags.candidate) } : {}), ...(flags.tier && flags.tier !== true ? { tier: String(flags.tier) } : {}), ...(flags.limit && flags.limit !== true ? { limit: Number(flags.limit) } : {}),
         ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}), ...(flags.lane && flags.lane !== true ? { lane: String(flags.lane) } : {}), ...(flags.force ? { force: true } : {}),
@@ -676,6 +687,35 @@ async function main() {
       const r = await runEnforcement({ dir, enforcement: rules.config.enforcement });
       if (r.outcome === 'failed') process.exitCode = 1;
       return out(r);
+    }
+    if (sub === 'run' && pos[2] === 'area') {   // The Census area tables (docs/area.md): pulled once for everyone, never for a deal. The key is CENSUS_API_KEY in the environment only.
+      if (flags.force !== undefined && flags.force !== true) { process.exitCode = 1; return out('Failed: --force takes no value.'); }
+      const areaRules = loadAreaRules();
+      if (flags.spike) {   // shapes only (header names, row counts, flag letters, jam counts); nothing is written
+        let key;
+        try { key = censusKey(); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.reason}. ${e.message}`); }
+        return out(JSON.stringify(await spikeArea({ rules: areaRules, metros: rules.metros?.metros, key }), null, 2));
+      }
+      const r = await runArea({ dir, rules: areaRules, metros: rules.metros?.metros, force: flags.force === true });
+      if (r.outcome === 'failed') process.exitCode = 1;
+      return out(JSON.stringify(r, null, 2));
+    }
+    if (sub === 'run' && pos[2] === 'denver') {   // Denver's parcel and commercial construction permit tables (docs/denver.md). The network pull and --spike ship OFF: they refuse, before any request, until config.json place.denver records a principal's decision. --from-file imports an owner-run download and is not gated.
+      for (const f of ['force', 'spike']) if (flags[f] !== undefined && flags[f] !== true) { process.exitCode = 1; return out(`Failed: --${f} takes no value.`); }
+      if (flags['from-file'] !== undefined && (flags['from-file'] === true || !String(flags['from-file']).trim())) { process.exitCode = 1; return out('Failed: --from-file needs the folder the download is in.'); }
+      let denverRules;
+      try { denverRules = loadDenverRules(); } catch { process.exitCode = 1; return out('Failed: the Denver rules (denver.json) could not be read.'); }
+      if (flags['from-file']) {
+        const r = runImport({ dir, fromDir: String(flags['from-file']), rules: denverRules });
+        if (r.outcome === 'failed') process.exitCode = 1;
+        return out(JSON.stringify(r, null, 2));
+      }
+      if (flags.spike) {
+        try { return out(JSON.stringify(await spikeDenver({ rules: denverRules, config: rules.config }), null, 2)); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.message}`); }
+      }
+      const r = await runDenver({ dir, rules: denverRules, config: rules.config, force: flags.force === true });
+      if (r.outcome === 'failed') process.exitCode = 1;
+      return out(JSON.stringify(r, null, 2));
     }
     if (sub === 'run' && pos[2] === 'sba504') {   // SBA 504 first mortgages (docs/sba-504.md): reads the catalogue, and does nothing more when its as-of date is the stored one, unless --force
       const r = await runSba504({ dir, sba504: rules.config.sba504, buybox: rules.buybox, metros: rules.metros, force: !!flags.force, cacheDir: join(dir, 'cache', 'sba504') });
