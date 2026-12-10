@@ -2,7 +2,7 @@
 // the touch with its real date (S2); any inbound mail from a bank stops outreach there, and bounces and opt-outs are handled at once
 // (S3); replies are sorted by kind, with a model when one is given (S4).
 //
-// THE LIMIT, enforced in code: this file reaches Gmail through five calls only, and none of them delivers mail. It creates drafts and
+// THE LIMIT, enforced in code: this file reaches Gmail through six calls only, and none of them delivers mail. It creates drafts and
 // reads drafts, threads, messages and the profile. Google's permission for creating drafts also covers delivery [verify scope], so the
 // restriction is here, in the client's shape, and a test fails if this file names a delivery endpoint. A person presses the button.
 //
@@ -21,7 +21,7 @@ const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 export const mailboxPaths = (dir) => ({ state: join(dir, 'mailbox', 'state.json'), review: join(dir, 'mailbox', 'review.json') });
 
-// ---- The client: five calls, none of which delivers mail ---------------------------------------------------------------------------
+// ---- The client: six calls, none of which delivers mail ---------------------------------------------------------------------------
 export function gmailClient({ env = process.env, fetchImpl = fetch } = {}) {
   const need = ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'].filter((k) => !env[k]);
   if (need.length) throw new Error(`The mailbox needs ${need.join(', ')} in the environment (an OAuth client and a refresh token for the principal's own Gmail). They are never kept in a data file.`);

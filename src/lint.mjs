@@ -134,3 +134,17 @@ export function lintDraft(input) {
   if (!facts.length) warn('NO_FACTS', 'No cleared facts were available, so the message is generic. Run the briefer or choose another account.');
   return { errors, warnings, words: wc };
 }
+
+// An EMAIL's assembled text must carry the fixed opt-out sentence (config.json optOut.email, added by code in draft.mjs assemble) and the
+// sender's street address (CAN-SPAM). Checked on the whole assembled text, not on what the model wrote. Returns [{ code, message }]. Pure.
+export function lintEmailTail({ text, sender, config }) {
+  const errors = [];
+  const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const line = squash(config?.optOut?.email);
+  const t = squash(text);
+  if (!line) errors.push({ code: 'OPTOUT_NOT_CONFIGURED', message: 'config.json optOut.email holds no opt-out sentence, so no email can go out.' });
+  else if (!t.includes(line)) errors.push({ code: 'OPTOUT_MISSING', message: 'The email does not carry the fixed opt-out sentence. Draft it again.' });
+  const addr = squash(sender?.address);
+  if (!addr || !t.includes(addr)) errors.push({ code: 'POSTAL_ADDRESS_MISSING', message: "The email does not carry the sender's street address. Draft it again." });
+  return errors;
+}

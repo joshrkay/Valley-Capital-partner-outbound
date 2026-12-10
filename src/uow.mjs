@@ -122,6 +122,9 @@ export const LOADS = Object.freeze({
   // (recordObservedSend), or a reply, opt-out, bounce, meeting or handoff (recordEvent). The guard's files and the one account, narrowed
   // by recordLoads(). An opt-out writes suppression.json, which the guard's list holds; the touch log is only appended to.
   record: [...GUARD, 'accounts/'],
+  // Sending ONE approved email (src/gmailsend.mjs): every check the send makes reads from these, so a concurrent change to any document the
+  // claim writes back (the draft, the account, senders.json, suppression.json) makes the claim lose. Narrowed to one account by sendLoads().
+  send: [...GUARD, 'accounts/', 'facts/', 'drafts/', 'regulatory/'],
   // The sender settings (src/senders.mjs): senders.json, and the KILL document for the readiness rule. Removing a sender also reads the
   // touch log, because a sender a recorded touch names is never removed.
   senders: ['senders.json', 'KILL'],
@@ -153,6 +156,12 @@ export const LOADS = Object.freeze({
 export function recordLoads(id) {
   safeId(id);
   return LOADS.record.map((p) => (p === 'accounts/' ? `accounts/${id}.json` : p));
+}
+
+// Sending one draft or resolving a stuck send: LOADS.send narrowed to the one account (its file, facts, drafts), with regulatory/ whole.
+export function sendLoads(id) {
+  safeId(id);
+  return LOADS.send.map((p) => (p === 'accounts/' ? `accounts/${id}.json` : p === 'facts/' ? `facts/${id}.json` : p === 'drafts/' ? `drafts/${id}/` : p));
 }
 
 // The Calibration page's load list with the one stored report it shows. The hash is checked before it becomes part of a path; its form

@@ -152,7 +152,7 @@ test('a good draft is assembled by the script: greeting, approved claim wording,
   assert.match(rec.text, /^Subject: Introduction from a hotel loan buyer\n\nHi Jordan,\n\n/);
   assert.ok(rec.text.includes('We do not contact borrowers, guarantors, brands, or hotel staff without the consent of the party that sent it.'));
   assert.ok(rec.text.includes('https://valleycapitalpartner.com/banks/information-to-send/'));
-  assert.ok(rec.text.endsWith('Pat Example\nPrincipal, Valley Capital Partners\n555-0100\n1 Example Way, Anytown'));
+  assert.ok(rec.text.endsWith('Pat Example\nPrincipal, Valley Capital Partners\n555-0100\n1 Example Way, Anytown\n\n' + rules.config.optOut.email));   // the fixed opt-out sentence, added by code, after the sender block
   assert.deepEqual(rec.claimsUsed, ['confidential-no-borrower-contact', 'one-page-summary', 'reply-or-decline', 'no-obligation']);
   assert.deepEqual(rec.factsUsed, ['acme-bank:F1']);
   assert.ok(existsSync(join(s.dir, 'drafts', 'acme-bank', '2-email.md')));

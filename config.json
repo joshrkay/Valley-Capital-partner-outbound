@@ -2,6 +2,8 @@
   "_note": "Rules for the guard and the drafter. NO prospect data lives here. Every number below is a PLACEHOLDER, not a researched figure (see docs/research-agenda.md, G7 and G8). Tune them from the pilot, not from a guess.",
   "siteUrl": "https://valleycapitalpartner.com",
   "killSwitch": false,
+  "sending": { "_note": "THE SWITCH. false: no send path makes a network call (src/gmailsend.mjs refuses first). Only the owner turns it on, by a reviewed change made together with test/gmailsend.test.mjs, after counsel has read docs/outbound-plan.md section on email. Approving a draft never sends. The kill switch above still overrides.", "enabled": false },
+  "optOut": { "_note": "PLACEHOLDER wording, waiting for the owner's and counsel's approval. Added to every EMAIL draft by code (src/draft.mjs assemble), never by the model; the linter refuses an email without it. One plain sentence that asks for nothing but a reply.", "email": "If you would rather not hear from us, reply to this message and say so, and we will not write to you again." },
   "pilot": { "_note": "PRD E1. Accounts the pipeline created cannot be researched until a principal records a pilot pass: at least minAccounts fully reviewed accounts and zero fabrications. 10 is the PRD's floor, not a researched number.", "minAccounts": 10, "requiredForPipelineAccounts": true },
   "channels": {
     "allowed": ["email", "letter", "call", "linkedin_note"],
