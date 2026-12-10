@@ -17,7 +17,7 @@ import { buildLedger } from '../sales.mjs';
 import { writeRegistry } from '../intermediaries.mjs';
 import { runScoring } from '../score.mjs';
 import { runTriage, triageLoads, triageSummary, ymd } from '../triage.mjs';
-import { runSweepOn, sweepSummary } from '../sweep.mjs';
+import { runSweepOn, sweepSummary, resolveLane, sweepConfig } from '../sweep.mjs';
 import { runBriefer } from '../research.mjs';
 import { loadEvents } from '../events.mjs';
 import { runDrafter } from '../draft.mjs';
@@ -29,8 +29,9 @@ import { COUNTY_SOURCES } from '../counties.mjs';
 import { buildCmbsLinks } from '../cmbslinks.mjs';
 import { lookupParcels } from '../parcels.mjs';
 import { realSleep } from '../sources/http.mjs';
+import { buildPeople, seatTable, accountsAt, bankKeysWithAccounts, peopleLoads, loadPeopleRules, suppressionEntries } from '../people.mjs';
 
-export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract'];
+export const JOB_KINDS = ['sources.fdic', 'sources.edgar', 'sources.filings', 'sources.fdicsales', 'sources.sba504', 'sources.enforcement', 'sources.mergerapps', 'loans.watch', 'score.run', 'triage.run', 'sweep.run', 'research.run', 'draft.run', 'call.prep', 'call.extract', 'people.build'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CHANNELS = ['email', 'letter', 'call', 'linkedin_note'];
 
@@ -85,6 +86,50 @@ const sba504Summary = (r, params) => ({ outcome: r.outcome, action: r.action, as
 
 // Counts only, for a job's stored result.
 const ledgerSummary = (l) => (l ? { outcome: l.outcome, events: l.events ?? null, added: l.added ?? null, unsupported: l.unsupported ?? null, byKind: l.byKind ?? null } : null);
+
+// The people directory (docs/people-directory.md), built on the platform. Its stored result holds NUMBERS ONLY: the worker's logs are public, and the
+// build knows refused names, titles, page addresses and hosts that only the person running the CLI may see. Nothing of those is returned here, and a
+// failure is reported as a code, never as the error's text (which can hold a path, and so a bank key).
+const BANK_KEY = /^fdic:\d{1,10}$/;
+const failureCode = (e) => {
+  const m = String(e?.message ?? e);
+  if (/suppression list \(suppression\.json\) cannot be read/i.test(m)) return 'suppression_unreadable';
+  if (/cannot be read, so it was not overwritten/.test(m)) return 'directory_unreadable';
+  if (/Conflict|changed since it was loaded|created by someone else/i.test(m)) return 'conflict';
+  if (/Nothing to build/.test(m)) return 'nothing_to_build';
+  return 'error';
+};
+export async function runPeopleBuild({ client, rules, params = {}, deps = {} }) {
+  const keys = Object.keys(params ?? {}).filter((k) => params[k] !== undefined);
+  if (keys.some((k) => k !== 'bank') || (keys.includes('bank') && !BANK_KEY.test(String(params.bank)))) return { ok: false, summary: { reason: 'bad_parameters' } };
+  const R = { ...rules, people: loadPeopleRules() };
+  const now = deps.now?.() ?? new Date();
+  // One read-only unit of work: the suppression list must be readable (fail closed, nothing is written otherwise), and which banks have accounts.
+  let plan;
+  try {
+    plan = (await client.unitOfWork(['accounts/', 'suppression.json'], (dir) => {
+      suppressionEntries(dir);
+      const banks = keys.includes('bank') ? [params.bank] : bankKeysWithAccounts(dir);
+      return banks.map((k) => ({ key: k, accountIds: accountsAt(dir, k).map((a) => a.id) }));
+    }, { retries: 1 })).result;
+  } catch (e) { return { ok: false, summary: { reason: failureCode(e) } }; }
+  const t = { banks: plan.length, built: 0, failed: 0, failedBy: {}, records: 0, seatsFilled: 0, seatsEmpty: 0, sources: 0, suppressed: 0, dropped: {} };
+  // One unit of work per bank, so one bank's conflict or failure never loses another's. Nothing here prints anything.
+  for (const { key, accountIds } of plan) {
+    try {
+      const { result } = await client.unitOfWork(peopleLoads('build', key, accountIds), (dir) => {
+        const r = buildPeople({ dir, institutionKey: key, rules: R, now, accountIds });
+        const table = seatTable({ dir, institutionKey: key, rules: R, today: now.toISOString().slice(0, 10) });
+        return { people: r.doc.people, dropped: r.summary.dropped, filled: table.seats.filter((x) => x.holders.length).length, empty: table.seats.filter((x) => !x.holders.length).length };
+      }, { retries: 1 });
+      t.built++; t.records += result.people.length; t.sources += result.people.reduce((n, p) => n + (Array.isArray(p.sources) ? p.sources.length : 0), 0);
+      t.seatsFilled += result.filled; t.seatsEmpty += result.empty;
+      for (const [reason, n] of Object.entries(result.dropped ?? {})) if (/^[a-zA-Z]+$/.test(reason) && Number.isInteger(n) && n > 0) t.dropped[reason] = (t.dropped[reason] ?? 0) + n;
+    } catch (e) { t.failed++; const c = failureCode(e); t.failedBy[c] = (t.failedBy[c] ?? 0) + 1; }
+  }
+  t.suppressed = t.dropped.suppressed ?? 0;
+  return { ok: t.failed === 0, summary: t };
+}
 
 function account(dir, id) {
   if (!ID.test(String(id ?? ''))) throw new Error('The job needs a valid account id (params.account).');
@@ -163,6 +208,7 @@ export async function runJob({ client, job, rules, deps = {} }) {
       // which is how a principal hears of it.
       return { ok: counties.every((c) => c.outcome === 'ok') && cmbsLinks.outcome === 'ok', summary: { watched: counties.length, counties, cmbsLinks } };
     }
+    case 'people.build': return runPeopleBuild({ client, rules, params: p, deps });   // the people directory: internal; counts only in the result (docs/people-directory.md)
     case 'score.run': {
       const { result } = await client.unitOfWork(LOADS.score, (dir) => runScoring({ dir, buybox: rules.buybox, scoring: rules.scoring, metros: rules.metros, allowPlaceholders: !!p.draftBuybox, now: deps.now?.() ?? new Date() }));
       const n = (t) => result.items.filter((i) => i.tier === t).length;
@@ -175,6 +221,15 @@ export async function runJob({ client, job, rules, deps = {} }) {
     }
     case 'sweep.run': {   // the disclosure sweep: internal, for the principals; its result holds counts, verdict counts and cost, never names
       const env = deps.env ?? process.env;
+      // The lane (param `lane`, default general) and `force` are checked before anything is loaded or spent: a lane that is unknown, not turned
+      // on or not a lane id, or a `force` that is not a boolean, is the bad-parameters shape (an unusable lanes.json its own reason).
+      if (p.force !== undefined && p.force !== null && typeof p.force !== 'boolean') return { ok: false, summary: { reason: 'bad_parameters' } };
+      if (p.lane !== undefined && p.lane !== null && p.lane !== '') {
+        if (typeof p.lane !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(p.lane)) return { ok: false, summary: { reason: 'bad_parameters' } };
+      }
+      const picked = resolveLane({ params: { lane: p.lane ?? undefined }, blocked: sweepConfig(rules.models).blocked });
+      if (!picked.ok) return { ok: false, summary: { reason: picked.reason === 'lanes_invalid' ? 'lanes_invalid' : 'bad_parameters' } };
+      if ((p.escalate === true || p.escalate === 'true') && picked.lane.id !== 'general') return { ok: false, summary: { reason: 'bad_parameters' } };   // the medium rerun is for the general lane only
       if (!env.PERPLEXITY_API_KEY) return { ok: false, summary: { reason: 'missing_perplexity_key' } };   // up front: nothing loaded, nothing spent
       // Not one big unit of work: the banks are chosen in a read-only one, each paid call is made outside any, and each bank is written in its
       // own unit of work over its one document (src/sweep.mjs runSweepOn), so a crash or a conflict never loses a result already paid for.

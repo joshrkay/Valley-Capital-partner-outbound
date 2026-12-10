@@ -1,0 +1,947 @@
+{
+ "plain": {
+  "prompt": "Bank: Zephyr Test Bank 101, Anytown, CO. FDIC certificate number 101.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+  "request": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 101, Anytown, CO. FDIC certificate number 101.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "body": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 101, Anytown, CO. FDIC certificate number 101.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "ciks": {
+  "prompt": "Bank: Zephyr Test Bank 102, Anytown, CO. FDIC certificate number 102.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nThis bank's SEC filings are filed under CIK 1, 2. A filing by any other company is not a source for this bank, even if its figures look relevant.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+  "request": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 102, Anytown, CO. FDIC certificate number 102.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nThis bank's SEC filings are filed under CIK 1, 2. A filing by any other company is not a source for this bank, even if its figures look relevant.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "body": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 102, Anytown, CO. FDIC certificate number 102.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nThis bank's SEC filings are filed under CIK 1, 2. A filing by any other company is not a source for this bank, even if its figures look relevant.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "nocity": {
+  "prompt": "Bank: Zephyr Test Bank 103. FDIC certificate number 103.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+  "request": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 103. FDIC certificate number 103.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "body": {
+   "effort": "low",
+   "input": "Bank: Zephyr Test Bank 103. FDIC certificate number 103.\nSeveral banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank's own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to \"ambiguous\", return no facts and stop.\nNo SEC filer is confirmed for this bank. Do not use another company's SEC filings.\nTask: find what this bank has disclosed publicly between 2025-12-09 and 2026-12-09. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.\nTopics:\n- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope \"loan\" or \"relationship\" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope \"category\". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of hospitality, multifamily, retail, office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.\n- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.\n- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.\n- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.\n- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank's own site or a filing.\n- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.\nRules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.",
+   "tools": [
+    {
+     "type": "web_search",
+     "filters": {
+      "search_domain_filter": [
+       "-linkedin.com",
+       "-facebook.com",
+       "-instagram.com",
+       "-x.com",
+       "-twitter.com",
+       "-zoominfo.com",
+       "-contactout.com",
+       "-leadiq.com",
+       "-rocketreach.co",
+       "-apollo.io",
+       "-signalhire.com",
+       "-lusha.com",
+       "-bankregreports.com",
+       "-ibanknet.com"
+      ]
+     }
+    },
+    {
+     "type": "fetch_url"
+    }
+   ],
+   "max_steps": 6,
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "sweep",
+     "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "identity",
+       "facts",
+       "notFound"
+      ],
+      "properties": {
+       "identity": {
+        "type": "string",
+        "enum": [
+         "identified",
+         "ambiguous"
+        ]
+       },
+       "facts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "topic",
+          "scope",
+          "statement",
+          "sourceUrl",
+          "sourceDate",
+          "quote"
+         ],
+         "properties": {
+          "topic": {
+           "type": "string",
+           "enum": [
+            "problem_loan",
+            "sale",
+            "charge_off",
+            "owned_real_estate",
+            "person",
+            "event"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "loan",
+            "relationship",
+            "category"
+           ]
+          },
+          "statement": {
+           "type": "string"
+          },
+          "sourceUrl": {
+           "type": "string"
+          },
+          "sourceDate": {
+           "type": "string"
+          },
+          "quote": {
+           "type": "string"
+          },
+          "amountUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "propertyType": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "personTitle": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "priceUsd": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "priceRelativeToBalance": {
+           "type": "string",
+           "enum": [
+            "below_balance",
+            "at_balance",
+            "above_balance",
+            "not_stated"
+           ]
+          }
+         }
+        }
+       },
+       "notFound": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "problem_loan",
+          "sale",
+          "charge_off",
+          "owned_real_estate",
+          "person",
+          "event"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

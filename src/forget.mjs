@@ -396,18 +396,29 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     const names = (x) => (x?.topic === 'person' && typeof x.personName === 'string' && (m.isName(x.personName, lv) || (strong && akin(x.personName))))
       || m.mentions(text(x), lv)
       || (strong && mentionsSuppressed(nameEntry, [x.statement, x.quote, x.personName, x.personTitle].filter(Boolean), instNames, [x.sourceUrl]));
-    const gone = new Set(doc.facts.filter(names).map((x) => x.id));
+    const laneFacts = doc.lanes && typeof doc.lanes === 'object' && !Array.isArray(doc.lanes) ? Object.values(doc.lanes).flatMap((s) => (Array.isArray(s?.facts) ? s.facts : [])) : [];   // a copy the union left out (the same fact from two lanes) is named too
+    const gone = new Set([...doc.facts, ...laneFacts].filter(names).map((x) => x.id));
     // The titles the sweep kept for an SEC filer it did not confirm are other companies' page titles: scrubbed the same way.
     // They are another company's titles in EVERY bank's record, so they are scrubbed at the strong level wherever the sweep is.
     const titleGone = (t) => m.mentions(String(t), 'strong') || mentionsSuppressed(nameEntry, [String(t)], instNames);
     const filersNow = Array.isArray(doc.unconfirmedFilers) ? doc.unconfirmedFilers.map((u) => ({ ...u, titles: (u.titles ?? []).filter((t) => !titleGone(t)) })) : doc.unconfirmedFilers;
     const titlesChanged = Array.isArray(doc.unconfirmedFilers) && doc.unconfirmedFilers.some((u, i) => (u.titles ?? []).length !== filersNow[i].titles.length);
-    if (!gone.size && !titlesChanged && !mentionsDeep(doc.facts, m, lv)) continue;
+    // One section per lane (src/sweep.mjs): the same facts are in each lane's section and in the union above, so a deletion cleans both, and
+    // every lane's filer titles too. A document from before lanes has none and is handled as before.
+    const lanesIn = doc.lanes && typeof doc.lanes === 'object' && !Array.isArray(doc.lanes) ? doc.lanes : null;
+    const secFilers = (s) => (Array.isArray(s?.unconfirmedFilers) ? s.unconfirmedFilers.map((u) => ({ ...u, titles: (u.titles ?? []).filter((t) => !titleGone(t)) })) : s?.unconfirmedFilers);
+    const lanesTitles = lanesIn ? Object.values(lanesIn).some((s) => Array.isArray(s?.unconfirmedFilers) && s.unconfirmedFilers.some((u, i) => (u.titles ?? []).length !== secFilers(s)[i].titles.length)) : false;
+    if (!gone.size && !titlesChanged && !lanesTitles && !mentionsDeep(doc.facts, m, lv) && !(lanesIn && mentionsDeep(lanesIn, m, lv))) continue;
     const rules2 = routeRules();
     const cfg = sweepConfig(rules2.models);
     const facts = doc.facts.filter((x) => !gone.has(x.id)).map((x) => ({ ...x, statement: m.redact(x.statement ?? '', lv), quote: m.redact(x.quote ?? '', lv) }));
     const { verdicts, basis } = computeVerdicts({ facts, buybox: rules2.buybox, cfg, now });
-    const next = { ...doc, facts, verdicts, basis, ...(filersNow !== undefined ? { unconfirmedFilers: filersNow } : {}), checks: { ...doc.checks, ...factCounts(facts) } };
+    const lanesNext = lanesIn ? Object.fromEntries(Object.entries(lanesIn).map(([id, s]) => {
+      if (!s || typeof s !== 'object') return [id, s];
+      const lf = (Array.isArray(s.facts) ? s.facts : []).filter((x) => !gone.has(x.id)).map((x) => ({ ...x, statement: m.redact(x.statement ?? '', lv), quote: m.redact(x.quote ?? '', lv) }));
+      return [id, { ...s, facts: lf, ...(s.unconfirmedFilers !== undefined ? { unconfirmedFilers: secFilers(s) } : {}), checks: { ...(s.checks ?? {}), ...factCounts(lf) } }];
+    })) : null;
+    const next = { ...doc, facts, verdicts, basis, ...(filersNow !== undefined ? { unconfirmedFilers: filersNow } : {}), ...(lanesNext ? { lanes: lanesNext } : {}), checks: { ...doc.checks, ...factCounts(facts) } };
     if (!same(doc, next)) { writeJson(p, next); sweepsChanged++; }
   }
   if (sweepsChanged) counts.sweeps = sweepsChanged;

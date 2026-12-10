@@ -68,7 +68,7 @@ Valley Capital buys commercial real estate loans, and sometimes the properties b
 |---|---|---|
 | Send and track through Resend | Gmail drafts in the principal's own mailbox, on a separate warmed sending domain | Resend's acceptable use policy prohibits unsolicited mail, including cold outreach and scraped or purchased lists. A suspension could also take the newsletter down. |
 | Track opens | No tracking pixels or tracked links | Bank email filters quarantine them. The blueprint itself also says to avoid them. |
-| An "Approve & Send" button | "Approve" creates a Gmail draft; the principal clicks send in Gmail | Keeps the rule that nothing here sends, at the cost of one click. |
+| An "Approve & Send" button | "Approve" creates a Gmail draft; the principal clicks send in Gmail | Keeps the rule that nothing sends by itself, at the cost of one click. (Since phase B1 a principal can also send one approved email from the tool when the owner has switched sending on; it ships off. See E9.) |
 | Emails use quarter-end pressure, "as-is/where-is", "15-day close" | Quarter-end decides **when** a follow-up is offered for review, never what it says. The linter keeps blocking all three phrases. | No approved claim backs a 15-day close. Broker language reads as a broker. |
 | Claude scores each loan and assigns tiers | Scores are computed in code from a readable formula. A model writes only the summary, and code checks every number in it. | A score in code can be explained, tested and argued with. |
 | Python, Meltano, Next.js | Node 22 in this repository; a small review screen in Release 2 | One language for one small team. |
@@ -683,7 +683,7 @@ Rules across the epic:
 
 **E8-S3. Approval queue.** *As a principal, I want to read a draft beside its facts, lint result and guard result, edit it, and approve it so that approving is quick and safe.* P0, R2.
 - [ ] Every edit re-runs the linter and the guard (existing `approveDraft`). A blocked draft shows its reasons and cannot be approved.
-- [ ] Approve never sends. It creates the Gmail draft (E9-S1).
+- [ ] Approve never sends. It creates the Gmail draft (E9-S1) from the command line; for an email it also records the recipient address checked and a hash of the text. Sending one approved email is a separate, switched-off step (E9, "Sending, phase B1").
 - [ ] Who approved and when is audited.
 
 **E8-S4. Market view.** *As a principal, I want a map of distress across the six metros so that I can see where pressure is building.* P2.
@@ -714,10 +714,12 @@ Rules across the epic:
 
 **Built November 17, 2026** (`src/mailbox.mjs`, `outbound mailbox draft|sync|review`, `test/mailbox.test.mjs`, against a fake Gmail; not yet run against a real mailbox).
 - **Setup is a principal's:** an OAuth client in Google Cloud and a refresh token for the sender's own Gmail, in the environment as `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN`. They are never kept in a data file. The scopes needed are Gmail's compose (drafts) and read-only ones **[verify]**; compose also allows delivery, so the limit is in code.
-- **The limit in code:** the client has six calls (profile, create draft, get draft, get thread, list messages, get message). None delivers mail, and a test fails if the source names a delivery endpoint.
+- **The limit in code:** `src/mailbox.mjs` has six calls (profile, create draft, get draft, get thread, list messages, get message). None delivers mail, and a test fails if the source names a delivery endpoint.
 - **It runs from the command line, on a principal's machine,** not in the platform worker: the credentials belong to a person's mailbox. A worker job can follow once the credentials have a place on the platform.
 - **S4's model sees up to 500 characters of a reply** (subject and snippet, no address), so reply text does reach the model provider. Nothing is kept: only the category and the date. Opt-outs, bounces and auto-replies are decided in code and never sent to it.
 - **Opt-out wording is a pattern** (unsubscribe, remove me, stop emailing, do not contact, and similar) **[verify with real replies]**. Anything unclear is a reply and stops outreach.
+
+**Sending, phase B1 (built December 10, 2026, SWITCHED OFF):** `src/gmailsend.mjs` sends one approved email through the Gmail API as the principal who presses Send, with a send-only (`gmail.send`) connection per principal; the tool never reads the mailbox with it. `config.json` `sending.enabled` is false until the owner turns it on, after counsel ("Nothing sends before counsel", Q16). Every email draft carries a fixed opt-out sentence added by code (`optOut.email`, wording waiting for the owner and counsel) and the sender's postal address. The claim, the checks and the recovery are described in the README under "Sending one approved email". Known limit: the daily cap can be passed by two different drafts pressed in the same instant. The Connect Gmail pages, the token table and the Send button are phase B2.
 
 **E9-S1. Approve creates a Gmail draft.** *As a principal, I want an approved email to appear as a draft in my own Gmail so that I can send it with one click from my real mailbox.* P0, R2.
 - [x] The draft holds the approved text exactly, in plain text, with the sender's signature. No tracking pixel, no tracked links. It is from the principal's mailbox on the sending domain.

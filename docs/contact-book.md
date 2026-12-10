@@ -145,7 +145,7 @@ items; no model-facing action can load the book (`LOADS`, `src/uow.mjs`).
 get round that is a reminder only, stored under the flag with who and when.
 - *Refused, flag or no flag:* an email address in real syntax (after NFKC, and after `%40`, `&#64;`, `&#x40;` and `&commat;` are read as an at sign;
   a domain with a dot may start with a letter or a digit ("jordan@53.com"), one with no dot must start with a letter, so "note@85" is not one; an
-  address in brackets such as "jordan@[192.0.2.1]", and "jordan @ samplebank.com" with spaces around the at sign and a real domain, are refused too); a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash
+  address in brackets such as "jordan@[192.0.2.1]" or "service@[IPv6:2001:db8::1]", a domain written in any script such as "service@école.fr", and "jordan @ samplebank.com" with spaces around the at sign and a real domain, are refused too); a phone-shaped number (any Unicode decimal digit counts as its ASCII digit, any dash
   as a separator): 10 to 15 digits in a run that is one long group, starts with a plus, has a bracketed area code, or is at most five groups ending in a
   group of four digits or more, or the seven-digit 3-4 form. "Branches 101 102 103 104 105 are closing" is not a phone number.
 - *Needs the flag, never refused:* "at ... dot ..." forms, digits written as words, ten to fifteen digits in groups of four or fewer that are not

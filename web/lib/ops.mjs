@@ -6,6 +6,7 @@ import { engine, loadRules } from './engine.mjs';
 import { visibleCandidates } from './candidates-view.mjs';
 import { sortServicers, loansFor, edgarStatus, countyFilingsFor } from './servicers.mjs';
 import { partyLink, sellerRow } from './sales-view.mjs';
+import { peopleFailureWords } from './status-view.mjs';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
@@ -472,6 +473,34 @@ export async function outcomesOverview(client, { now = new Date() } = {}) {
 
 export const queueSources = (client) => client.enqueue('sources.fdic', {});
 export const queueEdgar = (client) => client.enqueue('sources.edgar', {});
+// "Rebuild this list" on a bank's people card (docs/people-directory.md, worker job). Only { bank } is ever queued, for a key of the form fdic:<CERT>; a
+// job already queued or running for this bank, or for every bank (no parameters), is not repeated. The result is a code, never text from the database.
+const PEOPLE_BANK = /^fdic:\d{1,10}$/;
+const coversBank = (j, key) => j?.kind === 'people.build' && (!j.params || Object.keys(j.params).length === 0 || j.params.bank === key);
+export async function queuePeopleBuild(client, rest, key) {
+  if (typeof key !== 'string' || !PEOPLE_BANK.test(key)) return { status: 'bad_key' };
+  const item = await client.candidate(key);
+  if (!item || item.key !== key) return { status: 'bad_key' };   // the page's own candidate: nothing else is queued
+  const jobs = await rest.jobs(50);
+  if (jobs.some((j) => coversBank(j, key) && ['queued', 'running'].includes(j.status))) return { status: 'already' };
+  try { await client.enqueue('people.build', { bank: key }); } catch (e) {
+    if (/jobs_kind_check|check constraint|23514/i.test(String(e?.message ?? e))) return { status: 'not_set_up' };
+    return { status: 'failed' };
+  }
+  return { status: 'queued' };
+}
+// The latest people.build job that covers this bank, for the card: its state in plain words and its date. Counts and fixed wording only.
+export async function peopleJobState(rest, key) {
+  try {
+    const j = (await rest.jobs(50)).find((x) => coversBank(x, key));
+    if (!j) return null;
+    const day = String(j.finished_at ?? j.started_at ?? j.created_at ?? '').slice(0, 10);
+    if (j.status === 'queued') return { status: 'queued', line: 'A rebuild is queued.' };
+    if (j.status === 'running') return { status: 'running', line: 'A rebuild is running.' };
+    if (j.status === 'failed') return { status: 'failed', line: `The last rebuild failed${day ? ` (${day})` : ''}${peopleFailureWords(j.result) ? `: ${peopleFailureWords(j.result)}` : ''}.` };
+    return { status: 'done', line: `The last rebuild finished${day ? ` on ${day}` : ''}.` };
+  } catch { return null; }
+}
 // SBA 504 first mortgages (docs/sba-504.md). No filters: the standing view is refreshed (the worker does nothing more when the SBA's
 // catalogue shows the as-of date already stored, unless `force`). With filters and a name: an ad hoc search, stored as
 // sba504/searches/<name>.json. The parameters are checked here with the engine's own rules, so a bad filter is refused before it is queued,

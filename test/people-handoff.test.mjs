@@ -5,7 +5,7 @@
 //     the disclosure sweep, the triage, scoring, routes, the pilot) does, narrowed or not;
 //   - building the directory loads no loans/, sba504/, contactbook/, network/, routes/ or calls/ (nor drafts/, paper/, regulatory/ or the touch log);
 //   - the test can fail: a deliberately widened copy of each model-facing list is caught by the same check;
-//   - no source file that reaches a model, a search or a mailbox names the directory, and no worker job runs on it yet;
+//   - no source file that reaches a model, a search or a mailbox names the directory, and no worker job but people.build runs on it;
 //   - end to end: the briefer, the drafter and call prep, inside a unit of work with exactly their load lists, cannot read the directory, and the
 //     text they send holds nothing from it.
 // The names are invented and distinctive, so a leak is easy to spot.
@@ -87,13 +87,17 @@ test('building the directory loads one bank\'s sweep and briefs and no loans, SB
   for (const p of ['research/acme-bank.json', 'sweeps/fdic-99999.json']) assert.ok(!LOADS.peopleBuild.some((x) => covers(x, p)), `static peopleBuild covers ${p}`);
 });
 
-test('every source file that reaches a model, a search or a mailbox names no people directory, and no worker job runs on it', () => {
+test('every source file that reaches a model, a search or a mailbox names no people directory, and no worker job but people.build runs on it', () => {
   const files = ['score.mjs', 'triage.mjs', 'draft.mjs', 'research.mjs', 'guard.mjs', 'calls.mjs', 'candidates.mjs', 'paper.mjs', 'events.mjs', 'accounts.mjs', 'routes.mjs', 'sweep.mjs', 'model.mjs', 'mailbox.mjs', 'pilot.mjs', 'network.mjs', 'outcomes.mjs', 'contactbook.mjs',
     ...readdirSync(new URL('../src/retrieval/', import.meta.url)).map((f) => `retrieval/${f}`)];
   const NAMED = /src\/people|people\.mjs|people\.json|people-directory|peopleBuild|peopleShow|peopleLoads|buildPeople|seatTable|linkedInSearch|['"`]people\//i;
   for (const f of files) assert.doesNotMatch(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), NAMED, `src/${f} must not read the people directory`);
   const worker = readFileSync(new URL('../src/platform/worker.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(worker, NAMED, 'no worker job kind runs on the directory yet');
+  // Exactly one job runs on the directory: people.build, which builds it from what the tool holds and returns counts only (test/people-worker.test.mjs). Without
+  // its import, its function and its case, the worker names the directory nowhere: no model-facing job kind can reach it.
+  const rest = worker.replace(/^import \{[^}]*\} from '\.\.\/people\.mjs';\n/m, '').replace(/\n\/\/ The people directory \(docs\/people-directory\.md\)[\s\S]*?\nexport async function runPeopleBuild[\s\S]*?\n\}\n/, '\n').replace(/^ *case 'people\.build':.*\n/m, '');
+  assert.ok(rest.length < worker.length - 1000, 'the people.build job was found and removed');
+  assert.doesNotMatch(rest, NAMED, 'no other worker job kind runs on the directory');
   assert.doesNotMatch(JSON.stringify({ ...rules.scoring, ...rules.triage, health: undefined }), /people-directory|peopleBuild|people\//i);
   assert.doesNotMatch(JSON.stringify(rules.playbooks), /people-directory|peopleBuild|people\/fdic/i);
 });

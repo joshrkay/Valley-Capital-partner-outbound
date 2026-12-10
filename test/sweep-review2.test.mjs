@@ -95,13 +95,13 @@ test('forget scrubs every form from the sweep, decisionMaker falls with the remo
   put(dir, 'accounts/zb.json', acct());
   const facts = [P({ statement: 'Patrick Sample is CCO.', personName: 'Patrick Sample', sourceUrl: A }), P({ personName: 'Pat Jordan Sample', sourceUrl: B, quote: 'Chief Credit Officer' }),
     F({ statement: 'A new chief credit officer was appointed.', sourceUrl: PATH_URL, quote: 'appointed' }), F({ statement: 'SAMPLE, PAT A. JR. signed the 10-K.', quote: 'signed' }), F({ statement: 'Unrelated merger news.' })];
-  await run(dir, { candidate: 'fdic:101' }, async () => out(facts));
+  await run(dir, { candidate: 'fdic:101', force: true }, async () => out(facts));
   assert.equal(readSweep({ dir, key: 'fdic:101' }).verdicts.decisionMaker, true);
   await forget(dir);
   const after = readSweep({ dir, key: 'fdic:101' });
   assert.deepEqual([names(after), after.verdicts.decisionMaker, after.basis.decisionMaker, after.checks.kept], [['Unrelated merger news.'], false, [], 1]);
   assert.doesNotMatch(JSON.stringify(after), /Sample/);
-  await run(dir, { candidate: 'fdic:101' }, async () => out([P({ statement: 'Sample, Pat is the CCO.', personName: 'Sample, Pat' }), P({ personName: 'Pat J. Sample', quote: 'q' }), P({ personName: 'Pat Jordan Sample' }),
+  await run(dir, { candidate: 'fdic:101', force: true }, async () => out([P({ statement: 'Sample, Pat is the CCO.', personName: 'Sample, Pat' }), P({ personName: 'Pat J. Sample', quote: 'q' }), P({ personName: 'Pat Jordan Sample' }),
     F({ statement: 'New CCO appointed.', sourceUrl: PATH_URL }), F({ statement: 'Pat Sample named CCO.' }), F({ statement: 'Unrelated merger news.' })]));
   const again = readSweep({ dir, key: 'fdic:101' });
   assert.deepEqual([names(again), again.checks.dropped.suppressedPerson, again.verdicts.decisionMaker], [['Unrelated merger news.'], 5, false]);
@@ -119,7 +119,7 @@ test('canonBank strips legal suffixes and a leading "The", and keeps "Bank" and 
 test('forget uses the strong check for the person\'s own bank when the sweep names it differently: a suffix, or a candidate alias; not for another bank', async () => {
   const dir = world([bank(101, { name: 'Zephyr Test Bank 101, N.A.' })]);
   put(dir, 'accounts/zb.json', acct({ institutionKey: undefined }));
-  await run(dir, { candidate: 'fdic:101' }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' }), F({ statement: 'Unrelated.' })]));
+  await run(dir, { candidate: 'fdic:101', force: true }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' }), F({ statement: 'Unrelated.' })]));
   assert.equal(readSweep({ dir, key: 'fdic:101' }).facts.length, 2);
   const r = await forget(dir);
   assert.deepEqual([r.counts.sweeps, names(readSweep({ dir, key: 'fdic:101' }))], [1, ['Unrelated.']]);
@@ -127,12 +127,12 @@ test('forget uses the strong check for the person\'s own bank when the sweep nam
   const d2 = world([bank(101, { name: 'Zephyr Holding Group' })]);
   put(d2, 'candidates/aliases.json', { 'fdic:101': ['Zephyr Test Bank 101'] });
   put(d2, 'accounts/zb.json', acct({ institutionKey: undefined }));
-  await run(d2, { candidate: 'fdic:101' }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' })]));
+  await run(d2, { candidate: 'fdic:101', force: true }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' })]));
   assert.equal((await forget(d2)).counts.sweeps, 1);
   // "& Trust" is another bank: its sweep is looked at for contact details only.
   const d3 = world([bank(101, { name: 'Zephyr Test Bank 101 & Trust' })]);
   put(d3, 'accounts/zb.json', acct({ institutionKey: undefined }));
-  await run(d3, { candidate: 'fdic:101' }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' })]));
+  await run(d3, { candidate: 'fdic:101', force: true }, async () => out([P({ statement: 'Pat Sample is CCO.', personName: 'Pat Sample' })]));
   assert.equal((await forget(d3)).counts.sweeps, undefined);
   assert.equal(readSweep({ dir: d3, key: 'fdic:101' }).facts.length, 1);
 });

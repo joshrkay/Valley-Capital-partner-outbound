@@ -18,7 +18,8 @@ import { suppressedBy } from './candidates.mjs';
 import { loadFilers } from './sources/filers.mjs';
 import { norm } from './guard.mjs';
 import { suppressedPerson, nameWords } from './guard.mjs';
-import { callAgent, EFFORTS } from './retrieval/perplexity-agent.mjs';
+import { callAgent, buildAgentBody, EFFORTS } from './retrieval/perplexity-agent.mjs';
+import { GENERAL, fillQuestion, laneDue, loadLanes, pickLane } from './lanes.mjs';
 
 export const INTERNAL_NOTE = 'Internal: for the firm\'s principals only. It is never sent to anyone and never given to the drafter or the briefer. These are leads found on public pages by a search agent, not verified findings: a principal reads the source before relying on any of them. The verdicts are computed in code from the kept facts, never taken from the model.';
 export const TOPICS = Object.freeze(['problem_loan', 'sale', 'charge_off', 'owned_real_estate', 'person', 'event']);
@@ -104,10 +105,10 @@ export function sweepConfig(models = {}) {
 
 // ---- The request -----------------------------------------------------------------------------------------------------------------
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
-export function windowFrom(now) { const d = new Date(now); d.setUTCMonth(d.getUTCMonth() - 12); return ymd(d); }
+export function windowFrom(now, months = 12) { const d = new Date(now); d.setUTCMonth(d.getUTCMonth() - months); return ymd(d); }
 
-const FACT_PROPS = {
-  topic: { type: 'string', enum: [...TOPICS] },
+const factProps = (topics) => ({
+  topic: { type: 'string', enum: [...topics] },
   scope: { type: 'string', enum: [...SCOPES] },
   statement: { type: 'string' },
   sourceUrl: { type: 'string' },
@@ -119,43 +120,65 @@ const FACT_PROPS = {
   personTitle: { type: ['string', 'null'] },
   priceUsd: { type: ['number', 'null'] },
   priceRelativeToBalance: { type: 'string', enum: [...PRICE_RELATIONS] },
-};
-export const SWEEP_SCHEMA = Object.freeze({
+});
+// The answer schema for a set of topics: a lane's topics are the only ones the model may name in a fact or in notFound.
+export const schemaFor = (topics) => Object.freeze({
   type: 'object', additionalProperties: false, required: ['identity', 'facts', 'notFound'],
   properties: {
     identity: { type: 'string', enum: ['identified', 'ambiguous'] },
-    facts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['topic', 'scope', 'statement', 'sourceUrl', 'sourceDate', 'quote'], properties: FACT_PROPS } },
-    notFound: { type: 'array', items: { type: 'string', enum: [...TOPICS] } },
+    facts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['topic', 'scope', 'statement', 'sourceUrl', 'sourceDate', 'quote'], properties: factProps(topics) } },
+    notFound: { type: 'array', items: { type: 'string', enum: [...topics] } },
   },
 });
+export const SWEEP_SCHEMA = schemaFor(TOPICS);
 
-export function buildSweepPrompt({ candidate, now, buybox = {} }) {
+// The lane the sweep ran before lanes existed, used when a caller names none (a test, or an old caller): the same question, topics and
+// deny list. It is the in-code twin of the `general` entry in lanes.json, which the CLI and the worker load: test/sweep-general-snapshot.test.mjs holds this one to the old prompt, and test/sweep-lanes-fixes.test.mjs holds the SHIPPED lanes.json entry to the same prompt and request body.
+const GENERAL_QUESTION = 'Task: find what this bank has disclosed publicly between {from} and {to}. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.';
+export const GENERAL_LANE = Object.freeze({ id: GENERAL, name: 'General disclosures', topics: Object.freeze([...TOPICS]), question: GENERAL_QUESTION, sites: null, windowMonths: 12, cadenceDays: 30, effort: null, maxSteps: null, maxCostUsdPerRun: null, enabled: true });
+
+const topicLines = (sectors) => ({
+  problem_loan: '- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope "loan" or "relationship" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope "category". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of ' + sectors + ', office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.',
+  sale: '- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.',
+  charge_off: '- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.',
+  owned_real_estate: '- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.',
+  person: '- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank\'s own site or a filing.',
+  event: '- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.',
+});
+
+export function buildSweepPrompt({ candidate, now, buybox = {}, lane = GENERAL_LANE }) {
   const sectors = (buybox.sectors?.include ?? []).join(', ') || 'hospitality, multifamily, retail';
   const where = [candidate.city, candidate.state].map((x) => String(x ?? '').trim()).filter(Boolean).join(', ');
   const ciks = [...new Set((candidate.ciks ?? []).map(cikNum).filter(Boolean))];
+  const lines = topicLines(sectors);
   return [
     `Bank: ${candidate.name}${where ? `, ${where}` : ''}. FDIC certificate number ${candidate.cert}.`,
     'Several banks share a name. Confirm that every source you use is about this exact bank (the certificate number, the city and state, or the bank\'s own site or filing). If you cannot tell it apart from another bank of the same or a similar name, set identity to "ambiguous", return no facts and stop.',
     ciks.length
       ? `This bank's SEC filings are filed under CIK ${ciks.join(', ')}. A filing by any other company is not a source for this bank, even if its figures look relevant.`
       : 'No SEC filer is confirmed for this bank. Do not use another company\'s SEC filings.',
-    `Task: find what this bank has disclosed publicly between ${windowFrom(now)} and ${ymd(now)}. Report FACTS ONLY. Give no opinion, no ranking, no yes or no verdict and no summary of whether the bank is a seller or a good prospect. Each fact has: topic, scope, statement, sourceUrl, sourceDate (the date of the document, YYYY-MM-DD) and quote (a short verbatim excerpt from that page that supports the statement). Use only URLs that your searches returned. Every amount is in whole US dollars (a number like 6200000), never in thousands or millions.`,
+    fillQuestion(lane.question, { bank: candidate.name, where, cert: candidate.cert, from: windowFrom(now, lane.windowMonths), to: ymd(now) }),
     'Topics:',
-    '- problem_loan: a specific non-accrual, classified, criticized, substandard or past-due commercial real estate loan or relationship. scope "loan" or "relationship" only when the source describes that one loan or borrower relationship; a bank-wide or portfolio total is scope "category". Put the balance in amountUsd (a number in US dollars) and the property type in propertyType (one of ' + sectors + ', office, industrial, land, mixed_use, other), using hospitality for hotels, motels and short-term rental portfolios.',
-    '- sale: loans held for sale, or a sale of loans or notes. Put the amount in amountUsd. If the source states the price, put it in priceUsd; set priceRelativeToBalance to below_balance, at_balance or above_balance only when the source itself states or plainly shows it, otherwise not_stated.',
-    '- charge_off: a charge-off or a specific reserve on a named loan or relationship (scope loan or relationship), or on a category.',
-    '- owned_real_estate: real estate the bank has taken in (foreclosed, other real estate owned), added in the period.',
-    '- person: the chief executive officer, the president, the chief credit officer, the chief lending officer and the head of special assets or workout. Name and title only, in personName and personTitle, from the bank\'s own site or a filing.',
-    '- event: a merger or acquisition, a regulatory order, a capital raise, or a change among the senior credit managers.',
+    ...lane.topics.map((t) => lines[t]),
     'Rules: professional information only. No email addresses, phone numbers or home addresses. Do not use LinkedIn or any people-data or contact-lookup site. If you cannot find a topic, do not infer it: leave it out and list the topic in notFound. A figure in a fact must be a figure printed in the source.',
   ].join('\n');
 }
 
-export function buildSweepRequest({ candidate, effort, cfg, buybox, now }) {
-  const input = buildSweepPrompt({ candidate, now, buybox });
-  const deny = cfg.blocked.slice(0, 20);
-  return { effort, input, tools: [{ type: 'web_search', filters: { search_domain_filter: deny.map((d) => `-${d}`) } }, { type: 'fetch_url' }], max_steps: cfg.maxSteps,
-    response_format: { type: 'json_schema', json_schema: { name: 'sweep', schema: SWEEP_SCHEMA } } };
+// The hosts a lane may read for a bank: the bank's own site (when the lane asks for it and the bank has one) and the lane's named hosts.
+// null for a lane with no site list (it uses the blocked list as a deny list instead).
+export function laneAllow(lane, candidate) {
+  if (!lane.sites) return null;
+  return [...new Set([...(lane.sites.bankSite && candidate.site ? [candidate.site] : []), ...lane.sites.hosts])];
+}
+// The lane's effort and step budget: its own, or the models.json `sweep` value when the lane says null.
+export const laneEffort = (lane, cfg) => lane.effort ?? cfg.effort;
+export const laneSteps = (lane, cfg) => lane.maxSteps ?? cfg.maxSteps;
+
+// The request one call sends, built here for the real call and for the dry run alike (callBank sends exactly this body).
+export function buildSweepRequest({ candidate, effort, cfg, buybox, now, lane = GENERAL_LANE }) {
+  const allow = laneAllow(lane, candidate);
+  return buildAgentBody({ input: buildSweepPrompt({ candidate, now, buybox, lane }), effort, maxSteps: laneSteps(lane, cfg), schema: schemaFor(lane.topics), name: 'sweep',
+    ...(allow ? { allowDomains: allow } : { excludeDomains: cfg.blocked }) });
 }
 
 // ---- Reading the model's answer --------------------------------------------------------------------------------------------------
@@ -183,9 +206,9 @@ export function bankHost(website) {
 }
 
 // A fact as the code accepts it: only the fields it knows, whatever else the model sent (a verdict, a rank) is dropped here.
-function cleanFact(f) {
+function cleanFact(f, topics = TOPICS) {
   if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-  if (!TOPICS.includes(f.topic) || !SCOPES.includes(f.scope)) return null;
+  if (!topics.includes(f.topic) || !SCOPES.includes(f.scope)) return null;
   const statement = str(f.statement), sourceUrl = str(f.sourceUrl, 2000);
   if (!statement || !sourceUrl) return null;
   const isPerson = f.topic === 'person';
@@ -208,7 +231,7 @@ export function quoteCheck(quote, snippets) {
 
 // Is a fact's source date inside the 12-month window (with a grace of cfg.windowGraceDays before it)? 'ok', 'outOfWindow' (older, or in
 // the future) or 'undated' (no date, or a year alone). A month alone counts if any day of it is inside.
-export function dateStatus(date, now, cfg) {
+export function dateStatus(date, now, cfg, months = 12) {
   const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(date ?? ''));
   if (!m) return 'undated';
   const y = Number(m[1]), mo = Number(m[2]);
@@ -216,7 +239,7 @@ export function dateStatus(date, now, cfg) {
   const start = Date.UTC(y, mo - 1, m[3] ? Number(m[3]) : 1);
   const end = m[3] ? start : Date.UTC(y, mo, 0);
   if (m[3] && new Date(start).getUTCDate() !== Number(m[3])) return 'undated';
-  const from = Date.parse(`${windowFrom(now)}T00:00:00Z`) - cfg.windowGraceDays * DAY_MS;
+  const from = Date.parse(`${windowFrom(now, months)}T00:00:00Z`) - cfg.windowGraceDays * DAY_MS;
   return end >= from && start <= new Date(now).getTime() ? 'ok' : 'outOfWindow';
 }
 
@@ -330,19 +353,22 @@ function namedIn(texts, tie) {
 // that were cited but are not confirmed for this bank (`unconfirmedFilers`: cik, how many facts, up to 3 returned titles).
 // `institutions` are the bank's names (its name, aliases and key), for a suppression entry that names a person at an institution.
 // `tie`: { cert, names, city, shared, ciks, filerNames, longerNames } says which sources are this bank's; with none, only its own site is.
-export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, suppression = [], institutions = [], now = new Date() }) {
+export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, suppression = [], institutions = [], now = new Date(), topics = TOPICS, allow = null, windowMonths = 12, skipPhrases = [] }) {
   const returned = new Map();
   for (const r of results) { const k = canonUrl(r.url); const e = returned.get(k) ?? { snippets: [], titles: [] }; e.snippets.push(r.snippet); if (r.title) e.titles.push(String(r.title)); returned.set(k, e); }
   const confirmed = new Set((tie.ciks ?? []).map(cikNum).filter(Boolean));
-  const dropped = { malformed: 0, blocked: 0, unparseable: 0, notReturned: 0, contactDetails: 0, suppressedPerson: 0, filerNotConfirmed: 0, otherBank: 0, personNotPrimary: 0 };
+  const dropped = { malformed: 0, blocked: 0, unparseable: 0, notReturned: 0, contactDetails: 0, suppressedPerson: 0, filerNotConfirmed: 0, otherBank: 0, personNotPrimary: 0, ...(allow ? { notAllowedSite: 0 } : {}), ...(skipPhrases.length ? { excludedPhrase: 0 } : {}) };
   const unconf = new Map();
   const kept = [];
   for (const raw of Array.isArray(facts) ? facts : []) {
-    const f = cleanFact(raw);
+    const f = cleanFact(raw, topics);
     if (!f) { dropped.malformed++; continue; }
     const block = hostBlocked(f.sourceUrl, cfg.blocked);
     if (block === 'unparseable') { dropped.unparseable++; continue; }
     if (block) { dropped.blocked++; continue; }
+    if (allow && !allow.some((d) => hostIn(hostOf(f.sourceUrl), d))) { dropped.notAllowedSite++; continue; }   // a lane with a site list: the host must be one of them (label boundary), whatever the search returned
+    // A lane's own phrases (lanes.json skipPhrases) that mark what it must not hold, such as an action against a person: the fact is dropped and counted, nothing more is kept.
+    if (skipPhrases.length) { const low = `${f.statement} \n ${f.quote}`.toLowerCase(); if (skipPhrases.some((p) => low.includes(p))) { dropped.excludedPhrase++; continue; } }
     const info = returned.get(canonUrl(f.sourceUrl));
     if (!info) { dropped.notReturned++; continue; }
     const texts = [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean);
@@ -381,7 +407,7 @@ export function checkFacts({ facts, results, cfg, bankSite = null, tie = {}, sup
     // On sec.gov only a filing under a confirmed filer number counts at all (every other SEC page is unconfirmed).
     const primary = own || (onSec ? sourceMatch === 'filer' : sourceMatch !== 'unconfirmed' && hostIn(host, FDIC_HOST));
     if (f.topic === 'person' && !primary) { dropped.personNotPrimary++; continue; }   // a person is named only from the bank's own site or a filing of this bank
-    kept.push({ id: `F${kept.length + 1}`, ...f, host, primary, sourceMatch, dateStatus: dateStatus(f.sourceDate, now, cfg), quoteCheck: quoteCheck(f.quote, info.snippets) });
+    kept.push({ id: `F${kept.length + 1}`, ...f, host, primary, sourceMatch, dateStatus: dateStatus(f.sourceDate, now, cfg, windowMonths), quoteCheck: quoteCheck(f.quote, info.snippets) });
   }
   return { kept, dropped, unconfirmedFilers: [...unconf.values()] };
 }
@@ -487,11 +513,12 @@ export const factCounts = (facts) => ({ kept: facts.length, verified: facts.filt
 // The paid call and its checks. Touches no store. Never throws. { ok: true, effort, model, costUsd, costAssumed, status, facts, ... } or
 // { ok: false, reason, costUsd, costAssumed }. A call whose cost is not known (no usage.cost, a timeout, a drop after the request went
 // out) is counted at cfg.assumedCallCostUsd, so the run's cap holds.
-export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fetchImpl, sleep }) {
+export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fetchImpl, sleep, lane = GENERAL_LANE }) {
   const bank = { institutions: candidate.institutions ?? [candidate.name, candidate.key], suppression: candidate.suppression ?? [], bankSite: candidate.site ?? null,
     tie: { longerNames: candidate.longerNames ?? [], cert: candidate.cert, names: candidate.names ?? [candidate.name, canonBank(candidate.name)], city: candidate.city ?? '', shared: !!candidate.sharedName, ciks: candidate.ciks ?? [], filerNames: candidate.filerNames ?? [] } };
-  const req = buildSweepRequest({ candidate, effort, cfg, buybox, now });
-  const r = await callAgent({ input: req.input, effort, maxSteps: cfg.maxSteps, schema: SWEEP_SCHEMA, name: 'sweep', excludeDomains: cfg.blocked, apiKey, fetchImpl, timeoutMs: cfg.timeoutMs, ...(sleep ? { sleep } : {}) });
+  const allow = laneAllow(lane, candidate);
+  const req = buildSweepRequest({ candidate, effort, cfg, buybox, now, lane });
+  const r = await callAgent({ input: req.input, effort, maxSteps: laneSteps(lane, cfg), schema: schemaFor(lane.topics), name: 'sweep', ...(allow ? { allowDomains: allow } : { excludeDomains: cfg.blocked }), apiKey, fetchImpl, timeoutMs: cfg.timeoutMs, ...(sleep ? { sleep } : {}) });
   const assumed = r.costKnown === false;
   const costUsd = assumed ? cfg.assumedCallCostUsd : r.costUsd ?? 0;
   if (!r.ok) return { ok: false, reason: r.reason, costUsd, costAssumed: assumed };
@@ -499,45 +526,122 @@ export async function callBank({ candidate, effort, cfg, buybox, now, apiKey, fe
   if (!answer) return { ok: false, reason: 'invalid_output', costUsd, costAssumed: assumed };
   const base = { ok: true, effort, model: r.model, costUsd, costAssumed: assumed, searchResults: r.results.length };
   if (answer.identity !== 'identified') return { ...base, status: 'ambiguous', facts: [], dropped: {}, returned: 0, notFound: [] };   // "ambiguous", or anything else: no facts
-  const { kept, dropped, unconfirmedFilers } = checkFacts({ facts: answer.facts, results: r.results, cfg, now, ...bank });
-  const notFound = (Array.isArray(answer.notFound) ? answer.notFound : []).filter((t) => TOPICS.includes(t));
+  const { kept, dropped, unconfirmedFilers } = checkFacts({ facts: answer.facts, results: r.results, cfg, now, topics: lane.topics, allow, windowMonths: lane.windowMonths, skipPhrases: lane.skipPhrases ?? [], ...bank });
+  const notFound = (Array.isArray(answer.notFound) ? answer.notFound : []).filter((t) => lane.topics.includes(t));
   return { ...base, status: 'ok', facts: kept, dropped, unconfirmedFilers, returned: answer.facts.length, notFound: [...new Set(notFound)] };
 }
 
-// The stored document for one bank, from this run and the one it replaces (kept short in `history`: date, effort, verdicts).
-export function buildRecord({ candidate, run, calls, buybox, cfg, now, prior = null }) {
-  const { verdicts, basis } = run.status === 'ok' ? computeVerdicts({ facts: run.facts, buybox, cfg, now }) : { verdicts: { ...EMPTY_VERDICTS }, basis: EMPTY_BASIS() };
-  const history = [...(prior && typeof prior === 'object' && prior.date ? [{ date: prior.date, effort: prior.effort, verdicts: prior.verdicts }] : []), ...(Array.isArray(prior?.history) ? prior.history : [])].slice(0, HISTORY_MAX);
+// ---- The stored document: one section per lane ----------------------------------------------------------------------------------------
+// Top level as before lanes (key, name, date, verdicts, basis, checks, notFound, unconfirmedFilers, facts, history), so everything that
+// reads a sweep keeps working; those fields now cover ALL lanes (facts is every lane's current facts, the verdicts are computed over them).
+// `lanes` holds one section per lane: { askedAt, date, effort, model, status, window, costUsd, calls, costAssumed, notFound,
+// unconfirmedFilers, checks, facts }. A new run REPLACES its own lane's section and never touches another lane's. A fact carries its
+// `lane`; its id is F1, F2 ... for the general lane (as before) and <lane>.F1 ... for any other, so ids are unique across the file.
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const laneOrder = (ids) => [...ids].sort((a, b) => (a === GENERAL ? -1 : b === GENERAL ? 1 : a < b ? -1 : a > b ? 1 : 0));
+const tagFacts = (facts, laneId) => facts.map((f) => ({ ...f, lane: laneId, id: laneId === GENERAL || String(f.id).startsWith(`${laneId}.`) ? f.id : `${laneId}.${f.id}` }));
+
+// The sections of a stored document. A document from before lanes (no `lanes` map) is read as the general lane's, in memory only: its
+// askedAt is its runAt (or its date), its facts take lane "general". Nothing is migrated; the next write stores the new shape.
+function rawLanes(doc) {
+  if (!isObj(doc)) return {};
+  if (isObj(doc.lanes)) {
+    return Object.fromEntries(Object.entries(doc.lanes).filter(([, s]) => isObj(s)).map(([id, s]) => [id, { ...s, facts: (Array.isArray(s.facts) ? s.facts : []).filter(isObj).map((f) => ({ ...f, lane: f.lane ?? id })) }]));
+  }
+  if (!Array.isArray(doc.facts)) return {};
+  const askedAt = typeof doc.runAt === 'string' ? doc.runAt : doc.date ? `${doc.date}T00:00:00.000Z` : null;
+  return { [GENERAL]: { askedAt, date: doc.date, effort: doc.effort, model: doc.model, status: doc.status, window: doc.window, costUsd: doc.costUsd, calls: doc.calls, costAssumed: doc.costAssumed, notFound: doc.notFound ?? [],
+    unconfirmedFilers: doc.unconfirmedFilers ?? [], checks: doc.checks, facts: doc.facts.filter(isObj).map((f) => ({ ...f, lane: f.lane ?? GENERAL })) } };
+}
+// Was this lane asked for this bank, and when? (a stored document or null in, a lane's section or undefined out)
+// A null-prototype map, so a lane named like an object member ("constructor") is never found by inheritance.
+export const storedLanes = (doc) => Object.assign(Object.create(null), rawLanes(doc));
+export const laneSection = (doc, laneId) => { const s = storedLanes(doc); return Object.hasOwn(s, laneId) ? s[laneId] : undefined; };
+
+const mergeFilers = (sections) => {
+  const by = new Map();
+  for (const s of sections) for (const u of Array.isArray(s.unconfirmedFilers) ? s.unconfirmedFilers : []) {
+    const e = by.get(u.cik) ?? { cik: u.cik, facts: 0, titles: [] };
+    e.facts += Number(u.facts) || 0;
+    for (const t of u.titles ?? []) if (e.titles.length < 3 && !e.titles.includes(t)) e.titles.push(t);
+    by.set(u.cik, e);
+  }
+  return [...by.values()];
+};
+
+// The stored document for one bank, from this run's lane, the sections already stored for the other lanes, and the document it replaces
+// (kept short in `history`: date, lane, effort, verdicts).
+export function buildRecord({ candidate, lane = GENERAL_LANE, run, calls, buybox, cfg, now, prior = null }) {
   const costUsd = Math.round(calls.reduce((s, c) => s + c.costUsd, 0) * 1e6) / 1e6;
+  const callList = calls.map((c) => ({ effort: c.effort, costUsd: c.costUsd, ...(c.costAssumed ? { costAssumed: true } : {}) }));
+  const window = { from: windowFrom(now, lane.windowMonths), to: ymd(now), graceDays: cfg.windowGraceDays, months: lane.windowMonths };
+  const unconfirmedFilers = Array.isArray(run.unconfirmedFilers) ? run.unconfirmedFilers : [];
+  const mine = { askedAt: new Date(now).toISOString(), date: ymd(now), effort: run.effort, model: run.model, status: run.status, window, costUsd, calls: callList, costAssumed: calls.some((c) => c.costAssumed),
+    notFound: run.notFound, unconfirmedFilers, checks: { returned: run.returned, dropped: run.dropped, ...factCounts(run.facts), searchResults: run.searchResults }, facts: tagFacts(run.facts, lane.id) };
+  const sections = Object.assign(Object.create(null), storedLanes(prior), { [lane.id]: mine });
+  // Facts age: each is dated again against its OWN lane's window as of this run, in the lane section too, so a verdict counts only facts in window now.
+  for (const id of Object.keys(sections)) {
+    const s = sections[id], months = Number(s.window?.months) || 12;
+    const aged = s.facts.map((f) => ({ ...f, dateStatus: dateStatus(f.sourceDate, now, cfg, months) }));
+    sections[id] = { ...s, facts: aged, checks: { ...(s.checks ?? {}), ...factCounts(aged) } };
+  }
+  const ids = laneOrder(Object.keys(sections));
+  // The union holds one copy of a fact (same source page, same quote, same topic) that two lanes both returned: the lane that comes first.
+  // Each lane section keeps its own copy.
+  const first = new Map(), facts = [];
+  for (const id of ids) for (const f of sections[id].facts) {
+    const k = [canonUrl(f.sourceUrl), normText(f.quote), f.topic].join(' | ');
+    if (first.has(k) && first.get(k) !== id) continue;
+    first.set(k, id); facts.push(f);
+  }
+  const { verdicts, basis } = computeVerdicts({ facts, buybox, cfg, now });
+  const sum = (f) => ids.reduce((s, id) => s + (Number(f(sections[id])) || 0), 0);
+  const dropped = {};
+  for (const id of ids) for (const [k, n] of Object.entries(sections[id].checks?.dropped ?? {})) dropped[k] = (dropped[k] ?? 0) + (Number(n) || 0);
+  const found = new Set(facts.map((f) => f.topic));
+  const notFound = [...new Set(ids.flatMap((id) => (Array.isArray(sections[id].notFound) ? sections[id].notFound : [])))].filter((t) => !found.has(t));
+  const history = [...(prior && typeof prior === 'object' && prior.date ? [{ date: prior.date, lane: typeof prior.lane === 'string' ? prior.lane : GENERAL, effort: prior.effort, verdicts: prior.verdicts }] : []), ...(Array.isArray(prior?.history) ? prior.history : [])].slice(0, HISTORY_MAX);
   return {
     _note: INTERNAL_NOTE, key: candidate.key, cert: String(candidate.cert), name: candidate.name, city: candidate.city ?? '', state: candidate.state ?? '',
-    date: ymd(now), runAt: new Date(now).toISOString(), window: { from: windowFrom(now), to: ymd(now), graceDays: cfg.windowGraceDays }, effort: run.effort, model: run.model, status: run.status,
-    costUsd, calls: calls.map((c) => ({ effort: c.effort, costUsd: c.costUsd, ...(c.costAssumed ? { costAssumed: true } : {}) })), costAssumed: calls.some((c) => c.costAssumed),
-    verdicts, basis, notFound: run.notFound, unconfirmedFilers: Array.isArray(run.unconfirmedFilers) ? run.unconfirmedFilers : [],
-    checks: { returned: run.returned, dropped: run.dropped, ...factCounts(run.facts), searchResults: run.searchResults },
-    facts: run.facts, history,
+    date: ymd(now), runAt: new Date(now).toISOString(), lane: lane.id, window, effort: run.effort, model: run.model, status: ids.some((id) => sections[id].status === 'ok') ? 'ok' : run.status,
+    costUsd, calls: callList, costAssumed: calls.some((c) => c.costAssumed),
+    verdicts, basis, notFound, unconfirmedFilers: mergeFilers(ids.map((id) => sections[id])),
+    checks: { returned: sum((s) => s.checks?.returned), dropped, ...factCounts(facts), searchResults: sum((s) => s.checks?.searchResults) },
+    facts, lanes: Object.fromEntries(ids.map((id) => [id, sections[id]])), history,
   };
 }
 
 // Writes one bank's document, merging history from the stored one. No paid call here, so the platform may retry it on a conflict. The
 // suppression list is read again HERE, not taken from the start of the run: a person deleted while the run was in flight is dropped from
-// what is about to be stored, and the verdicts and counts are recomputed. A stored document that is not usable (corrupt) is replaced and
-// its history starts over.
-export function storeBank({ dir, candidate, run, calls, buybox, cfg, now }) {
+// what is about to be stored (this run's facts AND the other lanes' stored ones), and the verdicts and counts are recomputed. A stored
+// document that is not usable (corrupt) is replaced and its history starts over.
+export function storeBank({ dir, candidate, lane = GENERAL_LANE, run, calls, buybox, cfg, now }) {
   let prior = null;
   try { prior = readSweep({ dir, key: candidate.key }); } catch { prior = null; }
   const suppression = readJson(join(dir, 'suppression.json'), { entries: [] }).entries ?? [];
+  const insts = candidate.institutions ?? [candidate.name, candidate.key];
+  const hit = (f) => mentionsSuppressed(suppression, [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean), insts, [f.sourceUrl]);
+  const people = suppression.some((e) => e?.type === 'person');
   let fresh = run;
-  if (run.status === 'ok' && suppression.some((e) => e?.type === 'person')) {
-    const facts = run.facts.filter((f) => !mentionsSuppressed(suppression, [f.statement, f.quote, f.personName, f.personTitle].filter(Boolean), candidate.institutions ?? [candidate.name, candidate.key], [f.sourceUrl]));
+  if (run.status === 'ok' && people) {
+    const facts = run.facts.filter((f) => !hit(f));
     if (facts.length !== run.facts.length) fresh = { ...run, facts, dropped: { ...run.dropped, suppressedPerson: (run.dropped.suppressedPerson ?? 0) + run.facts.length - facts.length } };
   }
-  if (run.status === 'ok' && suppression.some((e) => e?.type === 'person') && Array.isArray(run.unconfirmedFilers)) {
-    fresh = { ...fresh, unconfirmedFilers: run.unconfirmedFilers.map((u) => ({ ...u, titles: u.titles.filter((t) => !mentionsSuppressed(suppression, [t], candidate.institutions ?? [candidate.name, candidate.key])) })) };
+  if (run.status === 'ok' && people && Array.isArray(run.unconfirmedFilers)) {
+    fresh = { ...fresh, unconfirmedFilers: run.unconfirmedFilers.map((u) => ({ ...u, titles: u.titles.filter((t) => !mentionsSuppressed(suppression, [t], insts)) })) };
   }
-  const rec = buildRecord({ candidate, run: fresh, calls, buybox, cfg, now, prior });
+  let base = prior;
+  if (people && prior) {
+    const secs = storedLanes(prior);
+    for (const [id, s] of Object.entries(secs)) {
+      const facts = s.facts.filter((f) => !hit(f));
+      if (facts.length !== s.facts.length) secs[id] = { ...s, facts, checks: { ...(s.checks ?? {}), ...factCounts(facts) } };
+    }
+    base = { ...prior, lanes: secs };
+  }
+  const rec = buildRecord({ candidate, lane, run: fresh, calls, buybox, cfg, now, prior: base });
   writeJson(sweepPath(dir, candidate.key), rec);
-  audit(dir, { type: 'sweep_bank', key: candidate.key, status: rec.status, kept: rec.checks.kept, effort: rec.effort, costUsd: rec.costUsd });
+  audit(dir, { type: 'sweep_bank', key: candidate.key, lane: lane.id, status: rec.status, kept: rec.checks.kept, effort: rec.effort, costUsd: rec.costUsd });
   return rec;
 }
 
@@ -552,6 +656,8 @@ export function sweepParams(p = {}) {
   const limit = posInt(p.limit, 'limit'); if (limit) out.limit = limit;
   if (p.effort !== undefined && p.effort !== null && p.effort !== '') { if (!EFFORTS.includes(String(p.effort))) throw new Error(`effort must be ${EFFORTS.join(' or ')}.`); out.effort = String(p.effort); }
   if (p.escalate !== undefined && p.escalate !== null) out.escalate = p.escalate === true || p.escalate === 'true';
+  if (p.lane !== undefined && p.lane !== null && p.lane !== '') { if (typeof p.lane !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(p.lane) || p.lane.length > 40) throw new Error('lane must be a lane id: lower-case letters, digits and hyphens.'); out.lane = p.lane; }
+  if (p.force !== undefined && p.force !== null) out.force = p.force === true || p.force === 'true';
   return out;
 }
 
@@ -599,7 +705,7 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
   }
   if (latest.provisional) throw new Error('The candidate list is provisional (the buy box has [CONFIRM] values), so the default selection is refused. Name a bank with --candidate, or have a principal fill the buy box and run scoring.');
   const tier = params.tier ?? 'A';
-  const limit = Math.min(params.limit ?? cfg.defaultLimit, cfg.maxLimit);
+  const limit = params.scan ?? Math.min(params.limit ?? cfg.defaultLimit, cfg.maxLimit);   // `scan`: how many to look at when the run checks which are due (sweepRun)
   const today = ymd(now);
   return items.filter((i) => i.tier === tier && i.latestRepdte === latest.latestRepdte && !suppressedBy(i, suppression, aliases) && !heldBack(i, decisions[i.key], today))
     .sort((a, b) => (b.score - a.score) || (String(a.cert) < String(b.cert) ? -1 : 1)).slice(0, limit).map(small);
@@ -609,35 +715,72 @@ export function selectBanks({ dir, params, cfg, now = new Date() }) {
 const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
+// The lane a run uses, or a plain reason it cannot run (nothing is requested). `lanes` is the checked list from lanes.json.
+export function resolveLane({ params = {}, lanes, blocked = [] }) {
+  let list = lanes;
+  if (!list) { try { list = loadLanes(undefined, { topics: TOPICS, blocked }); } catch (e) { return { ok: false, reason: 'lanes_invalid', detail: `${String(e?.message ?? e)} Nothing was requested.` }; } }
+  return pickLane(list, params.lane);
+}
+
 // The run, for any store. `select()` returns the banks (a read, no spend); `write(key, fn)` runs fn(dir) where one bank's document may be
-// written (the CLI: the data folder; the platform: one unit of work over that one path and the suppression list). The cap is checked before
-// each call, so a run can exceed maxCostUsd by at most one call. Each bank is paid for, then written at once, so a
+// written (the CLI: the data folder; the platform: one unit of work over that one path and the suppression list); `readPrior(key)` reads
+// one bank's stored document (or null) for the already-asked check. One run covers ONE lane (default general). A bank whose lane is not
+// due (never asked, or askedAt + cadenceDays has passed) is skipped with no paid call, unless params.force; skipped pairs are counted.
+// The lane's spend in this run is capped by the smaller of its maxCostUsdPerRun and models.json sweep.maxCostUsd. The cap is checked before
+// each call, so a run can exceed it by at most one call. Each bank is paid for, then written at once, so a
 // failure later in the run never loses a bank already paid for; one bank's failure (a call, a corrupt prior document, a write conflict)
-// is counted and the run goes on. Never throws once the options are valid and the banks selected. A missing key returns at once.
-export async function sweepRun({ select, write, models, buybox, params = {}, env = process.env, fetchImpl = globalThis.fetch, now = new Date(), sleep, dryRun = false }) {
+// is counted and the run goes on. Never throws once the options are valid and the banks selected. An unknown or disabled lane, an
+// unusable lanes.json or a missing key returns at once, before anything is requested.
+export async function sweepRun({ select, write, readPrior, lanes, models, buybox, params = {}, env = process.env, fetchImpl = globalThis.fetch, now = new Date(), sleep, dryRun = false }) {
   const cfg = sweepConfig(models);
   const p = sweepParams(params);
-  const effort = p.effort ?? cfg.effort;
+  const picked = resolveLane({ params: p, lanes, blocked: cfg.blocked });
+  if (!picked.ok) return { ok: false, reason: picked.reason, detail: picked.detail, selected: 0, swept: 0, failed: 0, costUsd: 0 };
+  const lane = picked.lane;
+  const effort = p.effort ?? laneEffort(lane, cfg);
   if (!dryRun && !env?.PERPLEXITY_API_KEY) return { ok: false, reason: 'missing_perplexity_key', detail: 'The sweep needs PERPLEXITY_API_KEY. Nothing was requested.', selected: 0, swept: 0, failed: 0, costUsd: 0 };
-  const banks = await select({ params: p, cfg, now });
+  if (p.escalate && lane.id !== GENERAL) return { ok: false, reason: 'escalate_general_only', detail: `--escalate (the medium-effort rerun) is for the "${GENERAL}" lane only; it is not available for "${lane.id}". Nothing was requested.`, selected: 0, swept: 0, failed: 0, costUsd: 0 };
+  // The limit counts banks that are DUE, not banks looked at: unless the run is forced (or names one bank), the default selection looks at
+  // more banks than the limit (ten times the limit, at least the limit and at most 200) and the first `wanted` due ones, in the usual
+  // order, are swept. So a repeated run moves on to banks not yet asked instead of meeting the same ones again. Reads only, no paid call.
+  const wanted = p.candidate ? 1 : Math.min(p.limit ?? cfg.defaultLimit, cfg.maxLimit);
+  const scan = dryRun || p.force || p.candidate || !readPrior ? null : Math.max(wanted, Math.min(wanted * 10, 200));
+  const banks = await select({ params: scan ? { ...p, scan } : p, cfg, now });
   if (dryRun) {
     const c = banks[0];
-    if (!c) return { ok: true, dryRun: true, selected: 0, request: null, costUsd: 0 };
-    return { ok: true, dryRun: true, selected: banks.length, bank: { key: c.key, name: c.name }, request: buildSweepRequest({ candidate: c, effort, cfg, buybox, now }), costUsd: 0 };
+    if (!c) return { ok: true, dryRun: true, lane: lane.id, selected: 0, request: null, costUsd: 0 };
+    return { ok: true, dryRun: true, lane: lane.id, selected: banks.length, bank: { key: c.key, name: c.name }, request: buildSweepRequest({ candidate: c, effort, cfg, buybox, now, lane }), costUsd: 0 };
   }
   const apiKey = env.PERPLEXITY_API_KEY;
-  const res = { ok: true, selected: banks.length, swept: 0, ambiguous: 0, failed: 0, writeFailed: 0, escalated: 0, stoppedForCost: false, notRun: 0, costUsd: 0, maxCostUsd: cfg.maxCostUsd, costAssumed: 0, effort,
+  const laneCap = lane.maxCostUsdPerRun ?? Infinity;   // null: the lane has no cap of its own and follows models.json sweep.maxCostUsd
+  const limitUsd = Math.min(cfg.maxCostUsd, laneCap);
+  const res = { ok: true, lane: lane.id, selected: banks.length, skippedNotDue: 0, skippedNoSite: 0, swept: 0, ambiguous: 0, failed: 0, writeFailed: 0, escalated: 0, stoppedForCost: false, stoppedForLaneCap: false, notRun: 0, costUsd: 0, maxCostUsd: cfg.maxCostUsd, laneMaxCostUsd: lane.maxCostUsdPerRun, costAssumed: 0, effort,
     factsKept: 0, factsDropped: 0, filerNotConfirmed: 0, banksWithUnconfirmedFilers: 0, failures: {}, verdicts: { inBox: {}, sellerBehavior: {}, decisionMaker: {}, publishesFilings: {} } };
-  const spent = () => res.costUsd >= cfg.maxCostUsd;
-  for (const [i, c] of banks.entries()) {
-    if (spent()) { res.stoppedForCost = true; res.notRun = banks.length - i; break; }
+  // The already-asked check and the site check: reads only, no paid call.
+  const todo = [];
+  let looked = 0;
+  for (const c of banks) {
+    if (todo.length >= wanted) break;
+    looked++;
+    if (!p.force && readPrior) {
+      let doc = null;
+      try { doc = await readPrior(c.key); } catch { doc = null; }   // an unreadable document is replaced by the next write, so the pair is due
+      if (!laneDue(laneSection(doc, lane.id), lane, now)) { res.skippedNotDue++; continue; }
+    }
+    if (lane.sites && laneAllow(lane, c).length === 0) { res.skippedNoSite++; continue; }   // the lane reads only the bank's own site and the bank has none
+    todo.push(c);
+  }
+  res.selected = looked;
+  const spent = () => { if (res.costUsd >= laneCap) res.stoppedForLaneCap = true; return res.costUsd >= limitUsd; };
+  for (const [i, c] of todo.entries()) {
+    if (spent()) { res.stoppedForCost = true; res.notRun = todo.length - i; break; }
     try {
-      const call = (e) => callBank({ candidate: c, effort: e, cfg, buybox, now, apiKey, fetchImpl, sleep });
+      const call = (e) => callBank({ candidate: c, effort: e, cfg, buybox, now, apiKey, fetchImpl, sleep, lane });
       const calls = [];
       let run = await call(effort);
       calls.push({ effort, costUsd: run.costUsd, costAssumed: run.costAssumed }); res.costUsd += run.costUsd; if (run.costAssumed) res.costAssumed++;
       if (!run.ok) { res.failed++; bump(res.failures, run.reason); continue; }
-      if (p.escalate && effort === 'low' && run.status === 'ok' && computeVerdicts({ facts: run.facts, buybox, cfg, now }).verdicts.publishesFilings) {
+      if (p.escalate && lane.id === GENERAL && effort === 'low' && run.status === 'ok' && computeVerdicts({ facts: run.facts, buybox, cfg, now }).verdicts.publishesFilings) {   // the rerun is the same invocation's: the due check does not block it
         if (spent()) res.stoppedForCost = true;
         else {
           const second = await call('medium');
@@ -645,11 +788,12 @@ export async function sweepRun({ select, write, models, buybox, params = {}, env
           if (second.ok) { run = second; res.escalated++; } else bump(res.failures, `escalation_${second.reason}`);
         }
       }
-      const rec = await write(c.key, (dir) => storeBank({ dir, candidate: c, run, calls, buybox, cfg, now }));
-      if (rec.status === 'ambiguous') { res.ambiguous++; continue; }
+      const rec = await write(c.key, (dir) => storeBank({ dir, candidate: c, lane, run, calls, buybox, cfg, now }));
+      if (run.status === 'ambiguous') { res.ambiguous++; continue; }
       res.swept++;
-      res.factsKept += rec.checks.kept; res.factsDropped += Object.values(rec.checks.dropped).reduce((s, n) => s + n, 0);
-      res.filerNotConfirmed += rec.checks.dropped.filerNotConfirmed ?? 0; if (rec.unconfirmedFilers?.length) res.banksWithUnconfirmedFilers++;
+      const mine = rec.lanes?.[lane.id]?.checks ?? rec.checks;   // this lane's counts, not the whole file's
+      res.factsKept += mine.kept; res.factsDropped += Object.values(mine.dropped ?? {}).reduce((s, n) => s + n, 0);
+      res.filerNotConfirmed += mine.dropped?.filerNotConfirmed ?? 0; if ((rec.lanes?.[lane.id]?.unconfirmedFilers ?? rec.unconfirmedFilers)?.length) res.banksWithUnconfirmedFilers++;
       for (const [k, v] of Object.entries(rec.verdicts)) bump(res.verdicts[k], String(v));
     } catch (e) { res.writeFailed++; bump(res.failures, 'write_failed'); }
   }
@@ -659,22 +803,28 @@ export async function sweepRun({ select, write, models, buybox, params = {}, env
 }
 
 // The command line's run, over a data folder on disk: every bank is written as soon as it is paid for.
-export const runSweep = (o) => sweepRun({ ...o, select: (a) => selectBanks({ dir: o.dir, ...a }), write: async (key, fn) => fn(o.dir) });
+export const runSweep = (o) => sweepRun({ ...o, select: (a) => selectBanks({ dir: o.dir, ...a }), write: async (key, fn) => fn(o.dir), readPrior: async (key) => readSweep({ dir: o.dir, key }) });
 
 // The platform's run: the banks are chosen in a read-only unit of work, every paid call is made outside any unit of work, and each bank
 // is written in its own unit of work over its one document and the suppression list, read afresh there (no paid call inside, so a
-// conflict may be retried once).
+// conflict may be retried once). The already-asked check reads that one bank's document in its own read-only unit of work.
 export const runSweepOn = ({ client, ...o }) => sweepRun({ ...o,
   select: async (a) => (await client.unitOfWork(LOADS.sweepSelect, (dir) => selectBanks({ dir, ...a }), { retries: 1 })).result,
+  readPrior: async (key) => (await client.unitOfWork([sweepRel(key)], (dir) => readSweep({ dir, key }), { retries: 1 })).result,
   write: async (key, fn) => (await client.unitOfWork([sweepRel(key), 'suppression.json'], (dir) => fn(dir), { retries: 1 })).result });
 
 // A job's stored result: counts, verdict counts and cost. No bank name, key, certificate number or fact.
-export const sweepSummary = (r) => (r.reason ? { reason: r.reason } : { selected: r.selected, swept: r.swept, ambiguous: r.ambiguous, failed: r.failed, writeFailed: r.writeFailed, escalated: r.escalated, stoppedForCost: r.stoppedForCost, notRun: r.notRun,
-  effort: r.effort, factsKept: r.factsKept, factsDropped: r.factsDropped, filerNotConfirmed: r.filerNotConfirmed, banksWithUnconfirmedFilers: r.banksWithUnconfirmedFilers, costAssumed: r.costAssumed, failures: r.failures, verdicts: r.verdicts, costUsd: r.costUsd, maxCostUsd: r.maxCostUsd });
+export const sweepSummary = (r) => (r.reason ? { reason: r.reason } : { lane: r.lane, selected: r.selected, skippedNotDue: r.skippedNotDue, skippedNoSite: r.skippedNoSite, swept: r.swept, ambiguous: r.ambiguous, failed: r.failed, writeFailed: r.writeFailed, escalated: r.escalated, stoppedForCost: r.stoppedForCost, stoppedForLaneCap: r.stoppedForLaneCap, notRun: r.notRun,
+  effort: r.effort, factsKept: r.factsKept, factsDropped: r.factsDropped, filerNotConfirmed: r.filerNotConfirmed, banksWithUnconfirmedFilers: r.banksWithUnconfirmedFilers, costAssumed: r.costAssumed, failures: r.failures, verdicts: r.verdicts, costUsd: r.costUsd, maxCostUsd: r.maxCostUsd, laneMaxCostUsd: r.laneMaxCostUsd });
 
 // The stored document in words, for `outbound sweep show`.
 export function renderSweep(rec) {
-  const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost $${rec.costUsd.toFixed(4)}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
+  const allSecs = Object.values(storedLanes(rec));
+  const total = allSecs.reduce((s, x) => s + (Number(x.costUsd) || 0), 0);
+  const costText = allSecs.length > 1 ? `$${total.toFixed(4)} across ${allSecs.length} lanes (last run $${rec.costUsd.toFixed(4)})` : `$${rec.costUsd.toFixed(4)}`;
+  const L = [`${rec.name} (${rec.key}), swept ${rec.date} at ${rec.effort} effort, model ${rec.model || 'unreported'}, cost ${costText}${rec.costAssumed ? ' (assumed: the exact cost was not reported)' : ''}`, rec._note, ''];
+  const secs = storedLanes(rec);
+  if (Object.keys(secs).length) L.push(`Lanes asked: ${laneOrder(Object.keys(secs)).map((id) => `${id} ${String(secs[id].askedAt ?? secs[id].date ?? 'unknown date').slice(0, 10)}${secs[id].status === 'ambiguous' ? ' (ambiguous)' : ''}`).join('; ')}. The verdicts below cover the current facts of every lane.`, '');
   if (rec.status === 'ambiguous') return [...L, 'The agent could not tell this bank apart from another of the same name, and stopped. No facts.'].join('\n');
   if ((rec.facts ?? []).some((f) => !f.sourceMatch)) L.push('This record was stored before sources were checked against the bank. Its verdicts may rest on facts that no longer count. Sweep this bank again.', '');
   const v = rec.verdicts;

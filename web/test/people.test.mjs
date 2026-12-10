@@ -230,9 +230,10 @@ test('the card shows the marker beside the holder, a person placed in several se
 const WEB = fileURLToPath(new URL('..', import.meta.url));
 const src = (f) => readFileSync(join(WEB, f), 'utf8');
 
-test('the card is read-only and plain: no form, no button, no action, no script, no request of its own; its links open safely', () => {
+test('the card is plain: one form (the rebuild button), no script, no request of its own; its links open safely', () => {
   const card = src('app/candidates/[key]/people.jsx');
-  assert.doesNotMatch(card, /title=|<form|<button|<input|<select|<textarea|action=|onClick|onSubmit|'use server'|use client|dangerouslySetInnerHTML|<script|fetch\(|useEffect/);
+  assert.doesNotMatch(card, /title=|<select|<textarea|onClick|onSubmit|'use server'|use client|dangerouslySetInnerHTML|<script|fetch\(|useEffect/);
+  assert.deepEqual([card.match(/<form/g).length, card.match(/<button/g).length, card.match(/<input/g).length, card.match(/action=/g).length], [1, 1, 1, 1], 'exactly the rebuild form');
   assert.match(card, /if \(!c\) return null;/);
   assert.match(card, /target=\{h\.linkedIn\.target\} rel=\{h\.linkedIn\.rel\}/);
   assert.match(card, /target="_blank" rel="noreferrer noopener nofollow"/);
@@ -242,7 +243,7 @@ test('the card is read-only and plain: no form, no button, no action, no script,
   assert.doesNotMatch(view, /fetch\(|\bimport\(|XMLHttpRequest|localStorage|document\./);
   assert.match(view, /target: '_blank', rel: 'noreferrer noopener'/);
   const record = src('app/candidates/[key]/bank-record.jsx');
-  assert.match(record, /<PeopleCard table=\{people\} \/>/);
+  assert.match(record, /<PeopleCard table=\{people\} bankKey=\{item\.key\} job=\{peopleJob\} \/>/);
   assert.match(src('app/candidates/[key]/page.jsx'), /people=\{d\.people\}/);
   assert.match(src('app/candidates/[key]/page.jsx'), /await requirePrincipal\(\)[\s\S]*ctx\.denied\) return <NotAuthorized/, 'the page still checks the principal first');
   const ops_ = src('lib/ops.mjs');

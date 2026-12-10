@@ -220,6 +220,22 @@ outbound people show --bank KEY               the seats, their people, state, ea
 outbound people reject --bank KEY --person KEY --by NAME     the record goes; later builds never propose them again
 ```
 
+## Worker job
+
+The directory is also built on the platform: the worker job `people.build` (`src/platform/worker.mjs`, `runPeopleBuild`). It runs the same `buildPeople` as the CLI, one unit of work per bank, so one bank's
+conflict or failure never loses another's. No network, no model, no key.
+
+- **Parameters:** `{ "bank": "fdic:<CERT>" }` builds that bank; none builds every bank that has an account (the CLI's `--all`). `outbound enqueue people.build [--bank fdic:12345]` queues it. Any other parameter, or a
+  malformed bank key, fails the job with the reason `bad_parameters` before anything is loaded.
+- **Counts only.** The worker's logs are public and a job's result is stored and shown on the status page, so the result holds numbers: `banks`, `built`, `failed`, `failedBy` (counts by failure code),
+  `records`, `seatsFilled`, `seatsEmpty`, `sources`, `suppressed`, and `dropped` (counts by reason code). It never holds a name, title, page address, host, bank name or bank key, and a failure is a code
+  (`suppression_unreadable`, `directory_unreadable`, `conflict`, `nothing_to_build`, `error`), never the error's text. The refused names, titles, addresses and hosts that the CLI prints to the terminal are never printed,
+  returned or stored by the job.
+- **Fails closed.** An unreadable `suppression.json` fails the job and writes nothing. A bank whose directory file cannot be read fails that bank without overwriting it, and the job reports failure (`ok: false`) while the other banks are still built.
+- **Migration:** `supabase/migrations/20261210120000_jobs_people.sql` adds the kind to the database's list. The documents table's path rule already accepts the directory's `people/` paths. The owner applies it.
+- **Rebuild button:** the bank page's people card has "Rebuild this list", which queues `people.build` for that one bank (the key is checked as `fdic:<CERT>` and as the page's own bank on the server; nothing else can be queued through it), and does not queue another while one for this bank, or for every bank, is queued or running. The card shows the state of the latest such job, and the Status page a line from its counts; neither shows a name, title, page address or host. If the database does not know the kind yet, the card says the migration has not been applied.
+- **Schedule:** a weekly enqueue step in `.github/workflows/platform-worker.yml` (Sundays), off unless the repository variable `PEOPLE_BUILD_ENABLED` is `true`; apply the migration first, or the database refuses the kind.
+
 ## Known limits
 
 - A page on the bank's own site, or a regulator's, is trusted as the bank's or regulator's. The sign-in and attendee list catches common wording only: the shapes above are refused (a people word with an area word, and the listed words), but

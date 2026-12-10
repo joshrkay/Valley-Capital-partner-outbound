@@ -42,6 +42,8 @@ export function lintDraft(input) {
   const factsHay = normText(digits(`${facts.map((f) => `${f.claim} ${f.quote} ${f.publisher}`).join(' ')} ${sender?.phone ?? ''}`));   // the sender's own callback number is allowed
 
   if (malformed) err('MALFORMED_MARKER', 'A {{...}} marker is malformed. Use {{claim:id}} or {{page:/path/}}.');
+  // The only opt-out wording in an email is the fixed sentence the code adds; what the model writes may not talk about it.
+  if (channel === 'email' && /unsubscribe|opt[\s-]?out|stop receiving/i.test(`${subject}\n${free}`)) err('OPTOUT_IN_BODY', 'Do not mention unsubscribing or opting out: the email carries one fixed opt-out sentence, added for you.');
   if (/<[a-z][^>]*>/i.test(looseText)) err('HTML', 'Plain text only: no HTML.');
   if (/\p{Extended_Pictographic}/u.test(looseText)) err('EMOJI', 'No emoji.');
   if (/!/.test(looseText)) err('EXCLAMATION', 'No exclamation marks.');
@@ -133,4 +135,23 @@ export function lintDraft(input) {
   if (!pers.length && facts.length) warn('NO_PERSONALIZATION', 'Cleared facts were available but the message uses none. That is allowed; check it is not generic.');
   if (!facts.length) warn('NO_FACTS', 'No cleared facts were available, so the message is generic. Run the briefer or choose another account.');
   return { errors, warnings, words: wc };
+}
+
+// An EMAIL's assembled text must carry the fixed opt-out sentence (config.json optOut.email, added by code in draft.mjs assemble) and the
+// sender's street address (CAN-SPAM). Checked on the whole assembled text, not on what the model wrote. Returns [{ code, message }]. Pure.
+export function lintEmailTail({ text, sender, config }) {
+  const errors = [];
+  const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const line = squash(config?.optOut?.email);
+  const t = squash(text);
+  if (!line) errors.push({ code: 'OPTOUT_NOT_CONFIGURED', message: 'config.json optOut.email holds no opt-out sentence, so no email can go out.' });
+  else {
+    const count = t.split(line).length - 1;
+    const lastLine = squash(String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean).pop());
+    if (count === 0) errors.push({ code: 'OPTOUT_MISSING', message: 'The email does not carry the fixed opt-out sentence. Draft it again.' });
+    else if (count > 1 || lastLine !== line) errors.push({ code: 'OPTOUT_MISPLACED', message: 'The fixed opt-out sentence must appear once, as the last line of the email. Draft it again.' });
+  }
+  const addr = squash(sender?.address);
+  if (!addr || !t.includes(addr)) errors.push({ code: 'POSTAL_ADDRESS_MISSING', message: "The email does not carry the sender's street address. Draft it again." });
+  return errors;
 }

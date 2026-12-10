@@ -3,7 +3,7 @@
 import { cache } from 'react';
 import { requirePrincipal as signedIn } from '../../../lib/session.mjs';
 import { loadRules } from '../../../lib/engine.mjs';
-import { candidateDetail, routeOf, triageFlags } from '../../../lib/ops.mjs';
+import { candidateDetail, routeOf, triageFlags, peopleJobState } from '../../../lib/ops.mjs';
 import { tabOf } from '../../../lib/bank-view.mjs';
 import { NotAuthorized, Problem } from '../../ui.jsx';
 import BankRecord from './bank-record.jsx';
@@ -36,5 +36,7 @@ export default async function Bank({ params, searchParams }) {
   // How this bank sells (next-five E19-S4): unknown unless a source or a principal shows it. Its own load; a failure hides only this line.
   let route = null;
   try { route = await routeOf(ctx.client, d.item.key); } catch { route = null; }
-  return <BankRecord item={d.item} paper={d.paper} loans={d.loans} watched={d.watched} sba504={d.sba504} people={d.people} decision={d.decision} suppressed={d.suppressed} route={route} tab={tab} scoring={rules.scoring} isNew={flags.isNew} inConversation={flags.inConversation} />;
+  // The state of the latest people.build job that covers this bank (the jobs the Status page reads); its own read, so a failure hides only that line.
+  const peopleJob = await peopleJobState(ctx.rest, d.item.key);
+  return <BankRecord peopleJob={peopleJob} item={d.item} paper={d.paper} loans={d.loans} watched={d.watched} sba504={d.sba504} people={d.people} decision={d.decision} suppressed={d.suppressed} route={route} tab={tab} scoring={rules.scoring} isNew={flags.isNew} inConversation={flags.inConversation} />;
 }
