@@ -122,7 +122,7 @@ export function fakePostgrest({ principals = ['pat@example.test'] } = {}) {
       if (path === 'candidates') {
         let rows = [...candidates.values()];
         const eq = (k) => s.get(k)?.replace(/^eq\./, '');
-        if (s.get('key')) rows = rows.filter((r) => r.key === eq('key'));
+        if (s.get('key')) { const k = s.get('key'); rows = k.startsWith('in.(') ? rows.filter((r) => k.slice(4, -1).split(',').includes(r.key)) : rows.filter((r) => r.key === eq('key')); }   // key=in.(a,b) too, as PostgREST reads it
         if (s.get('tier')) rows = rows.filter((r) => r.tier === eq('tier'));
         if (s.get('metros')) { const m = s.get('metros').replace(/^cs\.\{|\}$/g, ''); rows = rows.filter((r) => r.metros.includes(m)); }
         rows.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.key < b.key ? -1 : 1));

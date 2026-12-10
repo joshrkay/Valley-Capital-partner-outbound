@@ -124,12 +124,15 @@ test('every writer of deals/<id>.json is listed here, and each moves updatedAt',
   const seen = [stamp()];
   saveInputs({ dir, id, by: BY, now: at, patch: { property: { city: 'Elsewhere' } } });
   seen.push(stamp());
-  saveRun({ dir, id, by: BY, now: at });
+  saveInputs({ dir, id, by: BY, now: at, patch: { holderKind: 'bank' } });   // the new field is written by the same writer
   seen.push(stamp());
+  assert.equal(readDeal(dir, id).loan.holderKind, 'bank');
+  saveRun({ dir, id, by: BY, now: at });
+  seen.push(stamp());   // a saved run writes the run file and moves the deal's updatedAt
   const named = createDeal({ dir, by: BY, now: at, patch: { property: { type: 'retail', name: 'Jordan Sample Annex' } } }).id;
   seen.push(readDeal(dir, named).updatedAt);
   forgetPerson({ dir, id: 'acme-bank', by: BY, reason: 'Jordan Sample asked by email to be removed.', confirm: CONFIRM, now: NOW });
   assert.equal(readDeal(dir, named).property.name, null);
   assert.ok(readDeal(dir, named).updatedAt > seen.at(-1), 'forget moved it');
-  for (let i = 1; i < 3; i++) assert.ok(seen[i] > seen[i - 1], `writer ${i} moved updatedAt`);
+  for (let i = 1; i < 4; i++) assert.ok(seen[i] > seen[i - 1], `writer ${i} moved updatedAt`);
 });

@@ -10,12 +10,14 @@
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, writeJson, listFiles, safeId } from './store.mjs';
-import { TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, typed, typedAssumption } from './dealfields.mjs';
+import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, typed, typedAssumption } from './dealfields.mjs';
 import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
-import { occupancyShare } from './comps.mjs';
+import { occupancyShare, buildComps, compsFor } from './comps.mjs';
+import { freezeGrade, loadGradeInputs } from './dealgrade.mjs';
 
 export const SCHEMA = 1;
+const compsAllConfirmed = (rules) => ['comps.capBand', 'comps.maxValuationAgeYears', 'comps.minCount'].every((p) => rules.confirmed.includes(p));
 export const dealPath = (dir, id) => join(dir, 'deals', `${safeId(id)}.json`);
 export const runPath = (dir, id, n) => join(dir, 'deals', safeId(id), `run-${String(n).padStart(4, '0')}.json`);
 export const newDealId = (rowId = null) => `deal-${rowId ? createHash('sha256').update(String(rowId)).digest('hex').slice(0, 10) : randomBytes(5).toString('hex')}`;
@@ -68,6 +70,10 @@ export function applyPatch(deal, patch, { by, now }) {
     setPath(next, path, entry);
   }
   if ('interestOnly' in patch && !!patch.interestOnly !== !!next.loan.interestOnly) next.loan.interestOnly = !!patch.interestOnly;
+  if ('holderKind' in patch) {
+    if (patch.holderKind !== null && !Object.hasOwn(HOLDER_KINDS, patch.holderKind)) throw new Error('Who holds the loan is a bank, a securitised trust or someone else.');
+    if ((next.loan.holderKind ?? null) !== (patch.holderKind ?? null)) { if (patch.holderKind === null) delete next.loan.holderKind; else next.loan.holderKind = patch.holderKind; }
+  }
   for (const [key, val] of Object.entries(patch.overrides ?? {})) {
     if (!Object.hasOwn(ASSUMPTIONS, key)) throw new Error(`"${key}" is not an assumption.`);
     if (val === null) { delete next.overrides[key]; continue; }
@@ -90,6 +96,7 @@ export function parseForm(get, deal, { now }) {
   if (t('metro') !== null) { const v = t('metro').trim(); if (!v || metroOf(v)) patch.property.metro = v || null; else errors.push('Choose one of the six metros, or none.'); }
   if (t('state') !== null) { const v = t('state').trim().toUpperCase(); if (!v || /^[A-Z]{2}$/.test(v)) patch.property.state = v || null; else errors.push('The state is a two-letter code such as TX.'); }
   if (t('form') === 'deal') patch.interestOnly = t('interestOnly') === 'on';
+  if (t('holderKind') !== null) { const v = t('holderKind').trim(); if (!v || Object.hasOwn(HOLDER_KINDS, v)) patch.holderKind = v || null; else errors.push('Who holds the loan: choose a bank, a securitised trust or someone else.'); }
   for (const f of FIELDS) {
     const raw = t(`v:${f.path}`);
     if (raw === null) continue;
@@ -123,6 +130,7 @@ export function formDefaults(deal) {
   const p = deal.property ?? {};
   const f = { form: 'deal', seen: deal.updatedAt, type: p.type ?? '', metro: p.metro ?? '', state: p.metro ? '' : p.state ?? '', name: p.name ?? '', street: p.street ?? '', city: p.city ?? '' };
   if (deal.loan?.interestOnly) f.interestOnly = 'on';
+  f.holderKind = deal.loan?.holderKind ?? '';
   for (const fld of FIELDS) {
     const s = getPath(deal, fld.path);
     f[`v:${fld.path}`] = fld.kind === 'status' || fld.kind === 'lien' ? String(s?.value ?? '') : typed(fld.kind, s?.value);
@@ -155,7 +163,9 @@ export function saveInputs({ dir, id, patch, by, now = new Date().toISOString() 
 
 // ---- Saving a run -----------------------------------------------------------------------------------------------------------------
 // The result is computed here from the stored deal, never taken from the page. A run holds no text from the deal.
-export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting() }) {
+// `loans`: the stored CMBS loans (sources/edgar/loans.json), when the unit of work loaded them, for the comparables the frozen grade reads; without them
+// the comparables are missing from the grade, said so in it.
+export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = loadUnderwriting(), loans = null }) {
   const who = need(by, 'Who saved the run');
   const deal = readDeal(dir, id);
   if (!deal) throw new Error('No such deal.');
@@ -164,7 +174,12 @@ export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = l
   const n = (deal.runCount ?? 0) + 1;
   const file = runPath(dir, id, n);
   if (readJson(file, null)) throw new Error('That run number is already taken. Reload the deal and try again.');
-  const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result };
+  // The grade's place and position parts are frozen with the run (the holder part reads a live bank score and is not): points, bands, components, the
+  // grade rule file's content hash and whether it was provisional. It holds no text from the deal.
+  const gi = loadGradeInputs();
+  const group = loans && deal.property?.metro && deal.property?.type ? compsFor(buildComps({ loans, rules: rules.comps, now: today(now) }), deal.property.metro, deal.property.type) : null;
+  const grade = freezeGrade({ deal, result, comps: group, compsConfirmed: compsAllConfirmed(rules), minCount: rules.comps.minCount, rules: gi.rules, buybox: gi.buybox, scoring: gi.scoring, now: today(now), rulesHash: gi.rulesHash });
+  const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result, grade };
   writeJson(file, run);
   const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok && e.highestBid > 0).map((e) => e.highestBid);   // a bid at or below zero is not a bid: the list shows "no bid meets the target"
   const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, exitsWorked: result.exitsWorked ?? 0, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
@@ -282,7 +297,7 @@ export function startFromRow({ dir, rowId, by, now = new Date().toISOString() })
   const got = kind === 'county' ? fromCounty({ dir, rowId: row, today: t }) : kind === 'cmbs' ? fromCmbs({ dir, rowId: row, today: t }) : fromSba({ dir, rowId: row, today: t });
   let deal = emptyDeal(id, who, now, { kind, rowId: got.rowId });
   const sourced = Object.fromEntries(Object.entries(got.sourced).map(([p, v]) => [p, v]));
-  deal = applyPatch(deal, { property: got.property, sourced }, { by: who, now });
+  deal = applyPatch(deal, { property: got.property, sourced, ...(kind === 'cmbs' ? { holderKind: 'trust' } : {}) }, { by: who, now });   // a CMBS loan is held by a trust
   // The copied numbers carry the row's id.
   for (const path of Object.keys(sourced)) setPath(deal, path, { ...getPath(deal, path), rowId: got.rowId });
   validateDeal(deal, { catalogue: ASSUMPTIONS });

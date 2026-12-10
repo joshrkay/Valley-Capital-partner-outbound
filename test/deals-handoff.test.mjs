@@ -39,14 +39,15 @@ const walk = (dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); 
 const ROOT = new URL('..', import.meta.url).pathname;
 const NOW = new Date('2026-11-14T15:00:00Z');
 const PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
-const LEAKS = ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'deal-0a1b2c3d4e', 'deals/', '9000000', '8,000,000', 'Zephyr'];
+// The grade's own words and keys are leaks too: a bank certificate no account holds, the grade rule file's hash and component ids, and the grade sentence.
+const LEAKS = ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'deal-0a1b2c3d4e', 'deals/', '9000000', '8,000,000', 'Zephyr', '77777', 'rulesHash', 'marketOccupancy', 'bidRoom', 'incomeSupport', 'holderKind', 'Grade under these assumptions', 'dealgrade'];
 const OWN = ['deals', 'dealShow', 'forget'];
 const KEY = 'fdic:99999';
 const ROWS = ['cmbs:1234567:7', 'sba504:0123456789abcdef0123', 'example-county:2026-777001'];
 
 // ---- The two checks, as functions, so they can be checked themselves ----------------------------------------------------------------------------------
 // Text that names the deals folder in quotes ('deals', "deals/", `deals/${id}`), a deal module, or a deal load function.
-export const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
+export const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|dealgrade|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
 const DEALS_PATHS = ['deals/deal-0a1b2c3d4e.json', 'deals/deal-0a1b2c3d4e/run-0001.json', 'deals/'];
 // Argument lists to try on every *Loads function: ids, dates, hashes, kinds, banks. A function that none of them satisfies fails the test, so it is looked at.
 const TRIES = [[], ['acme-bank'], ['2026-11-14'], ['0123456789abcdef'], ['deal-0a1b2c3d4e'], ['cmbs:1234567:7'], ['sba504:0123456789abcdef0123'], ['example-county:2026-777001'],
@@ -129,7 +130,7 @@ test('the test can fail: with "deals" added to any model-facing list, the engine
 
 
 test('no source file outside the deal modules names deals/ or imports the calculator, no web file outside the deals pages and their helpers does, and no worker job runs on deals', () => {
-  const SRC_OK = new Set(['src/deals.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealfields.mjs', 'src/uow.mjs', 'src/forget.mjs']);
+  const SRC_OK = new Set(['src/deals.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealfields.mjs', 'src/dealgrade.mjs', 'src/uow.mjs', 'src/forget.mjs']);
   const files = [...walk(join(ROOT, 'src')), join(ROOT, 'cli.mjs'), ...walk(join(ROOT, 'scripts'))].filter((f) => /\.m?js$/.test(f));
   let checked = 0;
   for (const f of files) {
@@ -159,8 +160,8 @@ test('no source file outside the deal modules names deals/ or imports the calcul
 test('end to end: the briefer, the drafter and call prep, with exactly their load lists, cannot read a deal, and what they send holds nothing from it', async () => {
   const dir = setup({ paper: false });
   const { id } = createDeal({ dir, by: 'Pat Example', now: '2026-11-10T12:00:00.000Z', patch: { property: { type: 'hospitality', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville', metro: '12420' },
-    sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' } } } });
-  saveRun({ dir, id, by: 'Pat Example', now: '2026-11-10T13:00:00.000Z' });
+    sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' }, 'loan.fdicCert': { value: '77777', source: 'principal_estimate', asOf: '2026-11-01' }, 'loan.lien': { value: 'first', source: 'bank_tape', asOf: '2026-11-01' } }, holderKind: 'bank' } });
+  saveRun({ dir, id, by: 'Pat Example', now: '2026-11-10T13:00:00.000Z' });   // the run now holds the frozen place and position grade
   put(dir, 'deals/deal-0a1b2c3d4e.json', readJson(join(dir, 'deals', `${id}.json`)));   // a deal at the id the leak list names
   const a = readJson(join(dir, 'accounts', `${ID}.json`));
   const snap = snapshotFromDir(dir);
@@ -211,4 +212,17 @@ test('the scan and the walk can fail: each way into deals that they exist to cat
   assert.deepEqual(readersOfDeals(evil, ['src/new.mjs:dealLoads']), ['src/new.mjs:newLoads']);
   assert.deepEqual(readersOfDeals({ 'x:oddLoads': (a, b, c, d) => { if (d) return []; throw new Error('wrong arguments'); } }, []), []);
   assert.deepEqual(Object.values(runLoads({ 'x:oddLoads': () => { throw new Error('never works'); } })), [null], 'a function no argument list satisfies is reported, not skipped');
+});
+
+test('the grade rules are not in loadRules, and no rule file a model-facing step reads names the grade or deals', () => {
+  assert.ok(!Object.keys(rules).some((k) => /grade|deal|underwrit/i.test(k)), `loadRules keys: ${Object.keys(rules).join(', ')}`);
+  for (const [name, v] of [['scoring', rules.scoring], ['triage', rules.triage], ['playbooks', rules.playbooks], ['config', rules.config], ['models', rules.models]]) assert.doesNotMatch(JSON.stringify(v), /dealgrade|deals\/|holderKind/, name);
+});
+
+test('the grade module is a pure module: it imports only the deal field rules and node: modules', () => {
+  const text = readFileSync(join(ROOT, 'src/dealgrade.mjs'), 'utf8');
+  const imports = [...text.matchAll(/^import .* from '([^']+)';/gm)].map((m) => m[1]);
+  assert.ok(imports.length >= 4);
+  for (const i of imports) assert.ok(i.startsWith('node:') || i === './dealfields.mjs', `dealgrade.mjs imports ${i}`);
+  assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /fetch\(|process\.env|Date\.now|new Date\(|Math\.random|from '\.\/(score|uow|store|guard|draft|research)/);
 });

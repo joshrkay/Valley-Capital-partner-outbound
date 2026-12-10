@@ -467,3 +467,77 @@ test('a copied number whose source is changed by hand is no longer the row\'s: t
   const e = unchangedSave(dir, id, { 's:loan.balance': 'bank_tape' });
   assert.deepEqual(e.after.loan.balance, { value: 5400000, source: 'bank_tape', asOf: '2026-10-31', rowId: null, copiedFrom: CMBS_KEY });
 });
+
+// ---- Who holds the loan, and the grade frozen into a run (U2a) ------------------------------------------------------------------------------------------
+import { HOLDER_KINDS, holderKindOf } from '../src/dealfields.mjs';
+
+test('who holds the loan is a closed choice: a bank, a securitised trust or someone else; a CMBS start is a trust; none stored is derived from where the deal began', () => {
+  assert.deepEqual(Object.keys(HOLDER_KINDS), ['bank', 'trust', 'other']);
+  const dir = cmbsDir();
+  const { id } = startFromRow({ dir, rowId: CMBS_KEY, by: BY, now: NOW });
+  assert.equal(readDeal(dir, id).loan.holderKind, 'trust');
+  const cdir = countyDir();
+  const c = startFromRow({ dir: cdir, rowId: COUNTY_ID, by: BY, now: NOW });
+  assert.equal(readDeal(cdir, c.id).loan.holderKind, undefined, 'a county start is not assumed to be a trust');
+  assert.equal(holderKindOf({ loan: {}, startedFrom: { kind: 'cmbs' } }), 'trust');
+  assert.equal(holderKindOf({ loan: {}, startedFrom: { kind: 'county' } }), null);
+  assert.equal(holderKindOf({ loan: { holderKind: 'bank' }, startedFrom: { kind: 'cmbs' } }), 'bank');
+  assert.equal(holderKindOf({ loan: {}, startedFrom: null }), null);
+  const d = readDeal(dir, id);
+  assert.throws(() => validateDeal({ ...d, loan: { ...d.loan, holderKind: 'servicer' } }), /not a bank, a securitised trust or someone else/);
+  assert.throws(() => applyPatch(d, { holderKind: 'servicer' }, { by: BY, now: NOW }), /a bank, a securitised trust or someone else/);
+  assert.equal(parseForm(form({ holderKind: 'bank' }), d, { now: NOW }).patch.holderKind, 'bank');
+  assert.equal(parseForm(form({ holderKind: '' }), d, { now: NOW }).patch.holderKind, null);
+  assert.match(parseForm(form({ holderKind: 'servicer' }), d, { now: NOW }).errors.join(' '), /Who holds the loan: choose a bank/);
+  assert.ok(!('holderKind' in parseForm(form({}), d, { now: NOW }).patch), 'a form without the field leaves it alone');
+});
+
+test('who holds the loan follows the unchanged-save and stale-page rules: an unchanged form changes nothing, a change is one write, an old page is refused', () => {
+  const dir = cmbsDir();
+  const { id } = startFromRow({ dir, rowId: CMBS_KEY, by: BY, now: NOW });
+  const same = unchangedSave(dir, id);
+  assert.equal(same.out.changed, false);
+  assert.deepEqual(same.after, same.before);
+  const stale = formDefaults(readDeal(dir, id));
+  assert.equal(stale.holderKind, 'trust');
+  const one = unchangedSave(dir, id, { holderKind: 'bank' });
+  assert.equal(one.out.changed, true);
+  assert.deepEqual([one.after.loan.holderKind, one.after.updatedAt > one.before.updatedAt], ['bank', true]);
+  // Back to "not stated" removes the key, and an unchanged save after that changes nothing again.
+  const none = unchangedSave(dir, id, { holderKind: '' });
+  assert.equal('holderKind' in none.after.loan, false);
+  assert.equal(unchangedSave(dir, id).out.changed, false);
+  // A page drawn before is refused.
+  const f = { ...stale, holderKind: 'other' };
+  const { patch } = parseForm((k) => (Object.hasOwn(f, k) ? f[k] : null), readDeal(dir, id), { now: NOW });
+  assert.throws(() => saveInputs({ dir, id, patch, by: BY, now: '2026-12-13T00:00:00.000Z' }), (e) => e.message === STALE_WORDS);
+  assert.equal(readDeal(dir, id).loan.holderKind, undefined);
+});
+
+test('a saved run freezes the place and position grade with the rule file\'s hash: no name, street or city in it, the holder is marked live, and the deal holds no grade', () => {
+  const dir = makeDir();
+  const sourced = { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'property.yearBuilt': { value: 1998, source: 'public_record', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' },
+    'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' }, 'income.occupancy': { value: 0.68, source: 'broker', asOf: '2026-11-01' }, 'loan.fdicCert': { value: '71829', source: 'principal_estimate', asOf: '2026-11-01' } };
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', name: 'Zephyr Test Hotel', street: '100 Example Street', city: 'Testville', metro: '12420' }, sourced, holderKind: 'bank' } });
+  const loans = { 'cmbs:1:1': { key: 'cmbs:1:1', properties: [1, 2, 3, 4, 5].map((n) => ({ sector: 'hospitality', metro: { cbsa: '12420', label: 'Austin' }, units: 100, noi: 1000000, valuation: 10000000, valuationDate: '2026-03-01', occupancy: 0.7 + n / 100, dscr: 1.2 })) } };
+  saveRun({ dir, id, by: BY, now: NOW, rules, loans });
+  const run = readRuns(dir, id)[0];
+  assert.equal(run.grade.rulesHash, readJson(join(dir, 'deals', id, 'run-0001.json')).grade.rulesHash);
+  assert.match(run.grade.rulesHash, /^[0-9a-f]{16}$/);
+  assert.equal(run.grade.holder, 'live');
+  assert.equal(run.grade.provisional, true);
+  assert.equal(run.grade.place.status, 'ok');
+  const mo = run.grade.place.components.find((c) => c.id === 'marketOccupancy');
+  assert.equal(mo.status, 'scored', 'the comparables the unit of work loaded were read');
+  assert.ok(Math.abs(mo.value - 0.73) < 1e-9);
+  assert.ok(run.grade.position.points > 0);
+  const text = JSON.stringify(run.grade);
+  for (const leak of ['Zephyr Test Hotel', '100 Example Street', 'Testville', 'Zephyr', 'Example Street', '71829', 'fdic']) assert.ok(!text.includes(leak), `the frozen grade holds "${leak}"`);
+  // Without the loans the comparables are missing, and the grade says so.
+  const dir2 = makeDir();
+  const two = createDeal({ dir: dir2, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420' }, sourced } }).id;
+  saveRun({ dir: dir2, id: two, by: BY, now: NOW, rules });
+  assert.equal(readRuns(dir2, two)[0].grade.place.components.find((c) => c.id === 'marketOccupancy').status, 'missing');
+  // The grade is stored nowhere on the deal: no key of the record names it.
+  assert.doesNotMatch(JSON.stringify(readDeal(dir, id)), /"grade"|"band"|"parts"|strong|fair|weak/);
+});
