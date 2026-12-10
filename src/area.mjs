@@ -42,7 +42,15 @@ export function validateAreaRules(rules, metros) {
 }
 // The states of the six metros' counties (first two digits of the county codes), and their counties.
 // The metros as the rule loader holds them ({ metros: [...] }) or as the list itself.
-const metroArray = (m) => (Array.isArray(m) ? m : m?.metros ?? []);
+export const NO_METROS = 'There are no metro counties to pull.';
+// The metros as a non-empty list of metros that between them hold at least one five-digit county code, or one plain sentence and nothing else: a bad shape never
+// becomes a request, a download or a raw error.
+export function metroArray(m) {
+  const list = Array.isArray(m) ? m : Array.isArray(m?.metros) ? m.metros : null;
+  const ok = list && list.length && list.every((x) => x && typeof x === 'object' && !Array.isArray(x) && x.counties && typeof x.counties === 'object' && !Array.isArray(x.counties) && Object.keys(x.counties).every((f) => /^\d{5}$/.test(f)));
+  if (!ok || !list.some((x) => Object.keys(x.counties).length)) throw new Error(NO_METROS);
+  return list;
+}
 export const stateFipsOf = (metros) => [...new Set(metroArray(metros).flatMap((m) => Object.keys(m.counties ?? {}).map((f) => f.slice(0, 2))))].sort();
 export const metroCounties = (metros) => new Set(metroArray(metros).flatMap((m) => Object.keys(m.counties ?? {})));
 export const zipStatesOf = (rules) => Object.keys(rules.zipRanges ?? {}).filter((k) => !k.startsWith('_'));
@@ -75,6 +83,7 @@ const GEO = {
   'cbp:county': { for: 'county:*', cols: ['state', 'county'] },
 };
 export function requestList(rules, metros) {
+  metroArray(metros);
   const out = [];
   const states = stateFipsOf(metros);
   const a = rules.acs5, c = rules.cbp;
@@ -110,10 +119,18 @@ export function probeList(rules) {
     { table: 'cbp', vintage: rules.cbp.vintage + 1, url: `${rules.endpoint}/${rules.cbp.vintage + 1}/${rules.cbp.dataset}/geography.json` }];
 }
 // The key never goes anywhere: this removes its value, and any `key=...` text, from a piece of text before it is stored, logged or thrown.
+// Idempotent: scrubbing scrubbed text changes nothing.
 export function scrubKey(text, key) {
   let t = String(text ?? '');
-  if (typeof key === 'string' && key.length >= 4) t = t.split(key).join('[key removed]').split(encodeURIComponent(key)).join('[key removed]');
-  return t.replace(/([?&;\s"'])key=[^&\s"'<>]*/gi, '$1key=[removed]');
+  if (typeof key === 'string' && key.length >= 4) t = t.split(key).join('[key-removed]').split(encodeURIComponent(key)).join('[key-removed]');
+  return t.replace(/(^|[?&;\s"'])key=[^&\s"'<>]*/gi, '$1key=[removed]');
+}
+// Every string in a result, however deep, scrubbed of the key: nothing that leaves the module (a result, a printed line, a job summary) is left unscrubbed.
+export function scrubDeep(v, key) {
+  if (typeof v === 'string') return scrubKey(v, key);
+  if (Array.isArray(v)) return v.map((x) => scrubDeep(x, key));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrubKey(k, key), scrubDeep(x, key)]));
+  return v;
 }
 
 // ---- Cells: jam codes are missing, never numbers ------------------------------------------------------------------------------------------------------
@@ -132,7 +149,7 @@ export function readCell(raw, kind, annotation = null) {
     return n >= 0 ? { v: n, why: null } : { v: null, why: 'unreadable' };
   }
   if (Object.hasOwn(JAM_ESTIMATE, String(n))) return { v: null, why: JAM_ESTIMATE[String(n)] };
-  if (n <= -100000000) return { v: null, why: 'unreadable' };   // some other jam code: never a number
+  if (n < 0) return { v: null, why: 'unreadable' };   // a negative estimate that is not a jam code listed above is never a number (these tables have none)
   return { v: n, why: /^median[-+]$/.test(String(annotation ?? '')) ? 'open' : null };
 }
 // One ACS cell as stored: [e, m] | [e, null, 'moe'] | [null, null, why] | [e, m, 'open'].
@@ -158,9 +175,12 @@ function table(json, req) {
   if (rows.some((r) => r.length !== header.length)) problems.push('a row is not as wide as the header');
   return { problems, idx, rows, header };
 }
+// A geography id is digits of the exact length: five for a ZIP area, two for a state and three for a county. Nothing else from the response is used as text.
 function geoIdOf(row, idx, req) {
-  const id = req.geoCols.length === 1 ? String(row[idx.get(req.geoCols[0])] ?? '') : req.geoCols.map((c) => String(row[idx.get(c)] ?? '')).join('');
-  return /^\d{5}$/.test(id) ? id : null;
+  const part = (c, n) => { const v = row[idx.get(c)]; return typeof v === 'string' && new RegExp(`^\\d{${n}}$`).test(v) ? v : null; };
+  if (req.geoCols.length === 1) return part(req.geoCols[0], 5);
+  const st = part(req.geoCols[0], 2), co = part(req.geoCols[1], 3);
+  return st && co ? `${st}${co}` : null;
 }
 export function parseAcsResponse(json, req, rules) {
   const t = table(json, req);
@@ -179,7 +199,8 @@ export function parseAcsResponse(json, req, rules) {
   }
   return { geos, problems: [...new Set(problems)] };
 }
-const flagOf = (f) => (f === null || f === undefined || String(f).trim() === '' ? null : String(f).trim());
+// A flag is one or two capital letters; anything else in a flag cell is not stored, only the word "unreadable". No text from a response body is ever stored.
+const flagOf = (f) => { if (f === null || f === undefined || (typeof f === 'string' && f.trim() === '')) return null; return typeof f === 'string' && /^[A-Z]{1,2}$/.test(f.trim()) ? f.trim() : 'unreadable'; };
 function cbpCell(raw, flag) {
   const f = flagOf(flag);
   if (f) return [null, null, f];
@@ -195,8 +216,8 @@ export function parseCbpResponse(json, req) {
     const id = geoIdOf(row, t.idx, req);
     if (!id) { problems.push('a row has a geography code that is not five digits'); continue; }
     if (Object.hasOwn(geos, id)) { problems.push('a geography appears twice'); continue; }
-    const noise = flagOf(at(row, 'EMP_N'));
-    geos[id] = { [req.naics]: { estab: cbpCell(at(row, 'ESTAB'), at(row, 'ESTAB_F')), emp: cbpCell(at(row, 'EMP'), at(row, 'EMP_F')), pay: cbpCell(at(row, 'PAYANN'), at(row, 'PAYANN_F')), empNoise: noise && /^[A-Za-z]$/.test(noise) ? noise : null } };
+    const noiseRaw = at(row, 'EMP_N');
+    geos[id] = { [req.naics]: { estab: cbpCell(at(row, 'ESTAB'), at(row, 'ESTAB_F')), emp: cbpCell(at(row, 'EMP'), at(row, 'EMP_F')), pay: cbpCell(at(row, 'PAYANN'), at(row, 'PAYANN_F')), empNoise: typeof noiseRaw === 'string' && /^[A-Z]$/.test(noiseRaw.trim()) ? noiseRaw.trim() : null } };
   }
   return { geos, problems: [...new Set(problems)] };
 }
@@ -236,6 +257,7 @@ function mergeParts(parts) {
 // Everything one table (acs5 or cbp) is stored as, from the parsed parts of all its requests; or { problems } and nothing to store. `previous` is that
 // table's block of the stored state.json. Only ZIP areas of the stored states, and only the six metros' counties, are kept.
 export function buildDocuments({ table: tbl, parts, rules, metros, previous = null, now }) {
+  metroArray(metros);
   const { merged, problems } = mergeParts(parts);
   const counties = metroCounties(metros);
   const cfg = rules[tbl];
@@ -268,7 +290,15 @@ export function buildDocuments({ table: tbl, parts, rules, metros, previous = nu
 // a proportion of a subset P = X/Y has sqrt(mX^2 - P^2 mY^2)/Y, or with a plus under the root when that would be negative; a ratio R = X/Y has
 // sqrt(mX^2 + R^2 mY^2)/Y.
 export const sumMargin = (ms) => Math.sqrt(ms.reduce((s, m) => s + m * m, 0));
+// A sum of estimates, some of them zero: the Census's rule (as read in a search result only, not in a document: docs/area.md) is that when more than one of the
+// summed estimates is zero, only the largest of their margins is included, once. `cells` are [estimate, margin] pairs.
+export function sumOfCells(cells) {
+  const zeros = cells.filter((c) => c[0] === 0).map((c) => c[1]);
+  const rest = cells.filter((c) => c[0] !== 0).map((c) => c[1]);
+  return sumMargin([...rest, ...(zeros.length ? [Math.max(...zeros)] : [])]);
+}
 export function proportionMargin(x, mx, y, my) {
+  if (x === y) return mx / y;   // P = 1: SE(P) = SE(A) / B (Instructions for Applying Statistical Testing to ACS Data, 2025, p. 4)
   const p = x / y, inner = mx * mx - p * p * my * my;
   return Math.sqrt(inner >= 0 ? inner : mx * mx + p * p * my * my) / y;
 }
@@ -287,13 +317,23 @@ export const REASONS = Object.freeze({
 });
 // A figure with its margin under the margin rule: `rel` is margin over |value|. Up to wideFrom it is normal; above it counts but is wide; from unusableFrom
 // (or a zero figure with a margin) it is not used.
-export function judge(value, margin, m) {
+export function judge(value, margin, m, span = null) {
   if (!Number.isFinite(value) || !Number.isFinite(margin) || margin < 0) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin' };
-  // A figure that fails the rule still carries its value and margin, so the grade (which keeps its own copy of the two thresholds) can judge it itself.
-  if (value === 0) return margin === 0 ? { ok: true, value, margin, rel: 0, wide: false } : { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin };
-  const rel = margin / Math.abs(value);
-  if (rel >= m.unusableFrom) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin, rel };
-  return { ok: true, value, margin, rel, wide: rel > m.wideFrom };
+  const relFig = value === 0 ? (margin === 0 ? 0 : Infinity) : margin / Math.abs(value);
+  const pc = (x) => `${Math.round(x * 100)} percent`;
+  if (span === null || span === undefined) {
+    // A figure that fails the rule still carries its value and margin, so the grade (which keeps its own copy of the two thresholds) can judge it itself.
+    if (value === 0 && margin > 0) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin };
+    if (relFig >= m.unusableFrom) return { ok: false, reason: REASONS.marginAsLarge, why: 'margin', value, margin, rel: relFig };
+    return { ok: true, value, margin, rel: relFig, wide: relFig > m.wideFrom };
+  }
+  // A graded measure: the margin is judged by the SMALLER of two shares, the margin over the figure and the margin over the width of the component's scale |best - worst|
+  // (a zero figure, the tightest market, has an infinite first share and is judged by the second). A zero figure with a zero margin is usable.
+  const relScale = span > 0 ? margin / span : Infinity;
+  const share = Math.min(relFig, relScale);
+  const out = { value, margin, rel: Number.isFinite(relFig) ? relFig : null, relScale: Number.isFinite(relScale) ? relScale : null, share };
+  if (share >= m.unusableFrom) return { ok: false, why: 'margin', ...out, reason: `the margin of error is ${Number.isFinite(relFig) ? pc(relFig) : 'unbounded'} of the figure and ${Number.isFinite(relScale) ? pc(relScale) : 'unbounded'} of the component's scale, and the smaller of the two, ${pc(share)}, is at or above the ${pc(m.unusableFrom)} limit` };
+  return { ok: true, ...out, wide: share > m.wideFrom };
 }
 const cellOk = (c) => Array.isArray(c) && c[0] !== null && c[0] !== undefined && c[2] !== 'open';
 const cellWhy = (c) => (!Array.isArray(c) ? 'null' : c[2] ?? 'null');
@@ -302,7 +342,8 @@ const missing = (reason) => ({ ok: false, reason });
 export function figure(cell, m) {
   if (!cellOk(cell)) return missing(whyWords(cellWhy(cell)));
   if (cell[1] === null || cell[1] === undefined) return { ok: true, value: cell[0], margin: null, rel: null, wide: false };
-  const rel = cell[0] !== 0 ? cell[1] / Math.abs(cell[0]) : cell[1] === 0 ? 0 : Infinity;
+  if (cell[0] === 0) return { ok: true, value: 0, margin: cell[1], rel: null, wide: false };   // a zero figure with a margin shows as 0 ± m, with no verdict word
+  const rel = cell[1] / Math.abs(cell[0]);
   return { ok: true, value: cell[0], margin: cell[1], rel, wide: rel > m.wideFrom };
 }
 const known = (c) => cellOk(c) && c[1] !== null && c[1] !== undefined;
@@ -317,21 +358,21 @@ function share(x, y, m) {
   return judge(p, proportionMargin(x[0], x[1], y[0], y[1]), m);
 }
 // The share of homes for rent among the rental homes (for rent, rented but not occupied, renter occupied): the grade's tightness measure.
-export function rentalVacancy(zipCells, m) {
+export function rentalVacancy(zipCells, m, span = null) {
   const F = zipCells?.B25004_002, R = zipCells?.B25004_003, O = zipCells?.B25003_003;
   for (const c of [F, R, O]) if (!known(c)) return missing(reasonOfCell(c));
   const D = F[0] + R[0] + O[0];
   if (D < m.minRentalHomes) return missing(REASONS.fewRentals);
-  const dm = sumMargin([F[1], R[1], O[1]]);
-  return judge(F[0] / D, proportionMargin(F[0], F[1], D, dm), m);
+  const dm = sumOfCells([F, R, O]);
+  return judge(F[0] / D, proportionMargin(F[0], F[1], D, dm), m, span);
 }
-export function incomeRatio(zipCells, countyCells, m) {
+export function incomeRatio(zipCells, countyCells, m, span = null) {
   const X = zipCells?.B19013_001, Y = countyCells?.B19013_001;
   if (!known(X) || !known(Y)) return missing(reasonOfCell(!known(X) ? X : Y));
   if (!(Y[0] > 0)) return missing(REASONS.marginAsLarge);
-  return judge(X[0] / Y[0], ratioMargin(X[0], X[1], Y[0], Y[1]), m);
+  return judge(X[0] / Y[0], ratioMargin(X[0], X[1], Y[0], Y[1]), m, span);
 }
-export function jobsPerResident(countyCells, countyCbp, m) {
+export function jobsPerResident(countyCells, countyCbp, m, span = null) {
   const e = countyCbp?.['00'];
   if (!e) return missing(REASONS.noJobsFigure);
   if (!cellOk(e.emp)) return missing(`County Business Patterns withholds the job count for this county (${e.emp?.[2] ?? 'no figure'})`);
@@ -342,14 +383,14 @@ export function jobsPerResident(countyCells, countyCbp, m) {
   const value = e.emp[0] / pop[0];
   const noise = m.cbpNoise[e.empNoise];
   const rel = Math.sqrt(noise * noise + (pop[1] / pop[0]) ** 2);
-  return judge(value, rel * value, m);
+  return judge(value, rel * value, m, span);
 }
 
 // ---- The lookup ----------------------------------------------------------------------------------------------------------------------------------------
 // areaFor({ zip, county }, read, rules, metros, { now }) -> null when no area tables are stored at all (the page then says they are not loaded), else what
 // is known about this ZIP and county and the three measures the grade reads. `read(path)` returns a stored document or null. It takes only a ZIP and a
 // county: never a tract, an address or a name, and it never substitutes a nearby ZIP.
-export function areaFor({ zip = null, county = null } = {}, read, rules, metros, { now = null } = {}) {
+export function areaFor({ zip = null, county = null } = {}, read, rules, metros, { now = null, scales = {} } = {}) {
   const state = read(STATE_PATH);
   if (!state || typeof state !== 'object') return null;
   const m = rules.margins;
@@ -379,10 +420,17 @@ export function areaFor({ zip = null, county = null } = {}, read, rules, metros,
     out.county.cbp = doc(shardPath('cbp', 'county', c))?.geos?.[c] ?? null;
   }
   const need = (loc, f) => (loc.cells ? f() : missing(loc.reason));
+  // The ZIP's state (from the prefix ranges, which are Unconfirmed) and the county's state (from metros.json) can contradict each other. When they do, the ZIP's income
+  // is NOT divided by that county's: the two would describe different places. Rental tightness (ZIP only) and the job base (county only) are unaffected.
+  const stateOfCounty = new Map(metroArray(metros).flatMap((x) => Object.keys(x.counties ?? {}).map((f) => [f, x.state])));
+  const zipSt = out.zip.state, cSt = c ? stateOfCounty.get(c) ?? null : null;
+  out.warnings = [];
+  const mismatch = !!(z && c && zipSt && cSt && zipSt !== cSt);
+  if (mismatch) out.warnings.push(`The ZIP code ${z} is in ${zipSt} but the county is in ${cSt}, so the ZIP area's income is not compared with that county's. Check the ZIP code and the county on the deal.`);
   out.measures = {
-    rentalVacancy: need(out.zip, () => rentalVacancy(out.zip.cells, m)),
-    incomeRatio: !out.zip.cells ? missing(out.zip.reason) : !out.county.cells ? missing(out.county.reason) : incomeRatio(out.zip.cells, out.county.cells, m),
-    jobsPerResident: !out.county.cells ? missing(out.county.reason) : jobsPerResident(out.county.cells, out.county.cbp, m),
+    rentalVacancy: need(out.zip, () => rentalVacancy(out.zip.cells, m, scales.rentalVacancy ?? null)),
+    incomeRatio: !out.zip.cells ? missing(out.zip.reason) : !out.county.cells ? missing(out.county.reason) : mismatch ? missing(`the ZIP code and the county are in different states (${zipSt} and ${cSt})`) : incomeRatio(out.zip.cells, out.county.cells, m, scales.incomeRatio ?? null),
+    jobsPerResident: !out.county.cells ? missing(out.county.reason) : jobsPerResident(out.county.cells, out.county.cbp, m, scales.jobsPerResident ?? null),
   };
   // The older tables get a warning of their own, never silently.
   const yr = now ? Number(String(now).slice(0, 4)) : null;

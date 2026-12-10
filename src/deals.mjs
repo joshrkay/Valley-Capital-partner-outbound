@@ -119,6 +119,8 @@ export function applyPatch(deal, patch, { by, now }) {
   }
   const cty = next.property.county?.value;
   if (cty && next.property.metro && metroOfCounty(cty)?.cbsa !== next.property.metro) throw new Error('County: the county is not in the metro chosen. Change or clear the county first.');
+  const ctySt = cty ? countyList().find((c) => c.fips === cty)?.state : null;
+  if (ctySt && next.property.state && next.property.state !== ctySt) throw new Error(`County: the county is in ${ctySt}, but the deal's state is ${next.property.state}. Change one of them.`);
   next.updatedAt = nextStamp(deal.updatedAt, now); next.updatedBy = who;
   return validateDeal(next, { catalogue: ASSUMPTIONS });
 }

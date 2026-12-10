@@ -88,7 +88,7 @@ test('a response with a changed header, a ragged row, a duplicate geography or t
   const c = parseCbpResponse([head, ['41200', '600000', '50000000', 'G', null, null, null, '00', '48', '453'], ['3', '0', '0', null, 'a', null, 'D', '00', '48', '021']], cbpReq);
   assert.deepEqual(c.problems, []);
   assert.deepEqual(c.geos['48453']['00'], { estab: [41200, null], emp: [600000, null], pay: [50000000, null], empNoise: 'G' });
-  assert.deepEqual(c.geos['48021']['00'], { estab: [3, null], emp: [null, null, 'a'], pay: [null, null, 'D'], empNoise: null }, 'a flag makes the figure missing, never a number');
+  assert.deepEqual(c.geos['48021']['00'], { estab: [3, null], emp: [null, null, 'unreadable'], pay: [null, null, 'D'], empNoise: null }, 'a flag that is not one or two capitals is the word unreadable, never its text; a flag makes the figure missing, never a number');
   assert.ok(parseCbpResponse([head.slice(1), ['1']], cbpReq).problems.length > 0);
 });
 
@@ -149,7 +149,7 @@ test('shard paths pass the documents path rule and keep a leading zero; only the
   assert.throws(() => validateAreaRules({ ...rules, endpoint: 'https://example.test/data' }, metros), /endpoint/);
 });
 
-// A stored world: one ZIP shard, one county shard, one CBP county shard, and a state document.
+// A stored world (round test figures, not Census figures): one ZIP shard, one county shard, one CBP county shard, and a state document.
 const world = () => {
   const docs = new Map();
   docs.set(STATE_PATH, { schema: 1, acs5: { vintage: 2024, period: '2020-2024', pulledOn: '2026-12-12', complete: true }, cbp: { vintage: 2023, pulledOn: '2026-12-12', complete: true } });

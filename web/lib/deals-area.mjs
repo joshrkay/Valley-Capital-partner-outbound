@@ -8,6 +8,7 @@ export const NOT_ZCTA = 'The Census tables for 2024 hold no ZIP code tabulation 
 export const OUTSIDE_STATES = 'ZIP areas are stored only for AZ, CA, CO, NV and TX, so no figures are shown for this ZIP. Nothing is guessed.';
 export const OUTSIDE_COUNTIES = 'County figures are stored only for the counties of the six metros, so none are shown for this county.';
 export const NOT_LOADED = 'Area facts are not loaded: the Census tables have not been pulled into this tool yet, so nothing about the area is shown and the three area components of the grade do not apply.';
+export const RULES_UNREADABLE = 'The area rules (area.json) could not be read, so nothing about the area is shown and the three area components of the grade read as not loaded. The rest of the page is unaffected.';
 export const UNREADABLE = 'The area facts could not be read just now, so nothing about the area is shown and the three area components of the grade read as not loaded. The rest of the page is unaffected.';
 export const MIXED_PERIODS = 'The job count is County Business Patterns 2023 and the population is the American Community Survey 2020-2024, so jobs per resident mixes two periods.';
 export const SAVED_RUN_LINE = 'A saved run\'s place grade does not include area facts, so it can differ from the live grade.';
@@ -33,10 +34,14 @@ export function shown(f) {
 }
 // The three measures the grade reads, as text.
 export function measureShown(key, m) {
-  if (!m || m.ok === false) return { value: null, margin: null, why: m?.reason ? m.reason.replace(/^./, (x) => x.toUpperCase()) + '.' : 'Not stored.', wide: false };
+  if (!m || m.ok === false && !Number.isFinite(m.value)) return { value: null, margin: null, why: m?.reason ? m.reason.replace(/^./, (x) => x.toUpperCase()) + '.' : 'Not stored.', wide: false };
   const v = key === 'rentalVacancy' ? pct(m.value) : key === 'incomeRatio' ? `${num(m.value, 2)} times the county` : `${num(m.value, 2)} jobs per resident`;
   const mg = key === 'rentalVacancy' ? `± ${num(m.margin * 100, 1)} points` : `± ${num(m.margin, 2)}`;
-  return { value: v, margin: mg, rel: `${Math.round(m.rel * 100)} percent of the figure`, why: null, wide: !!m.wide };
+  if (m.ok === false) return { value: v, margin: mg, why: `${m.reason.replace(/^./, (x) => x.toUpperCase())}.`, wide: false };
+  // The verdict is the component's own: the smaller of the margin over the figure and the margin over the width of the component's scale.
+  const pc = (x) => `${Math.round(x * 100)} percent`;
+  const rel = m.share !== undefined ? `${m.rel === null || m.rel === undefined ? 'no share of the figure' : `${pc(m.rel)} of the figure`} and ${pc(m.relScale)} of the component's scale; the smaller, ${pc(m.share)}, decides` : `${pc(m.rel)} of the figure`;
+  return { value: v, margin: mg, rel, why: null, wide: !!m.wide };
 }
 // One County Business Patterns cell: a number, or why there is none (a flag letter), never zero for a missing one.
 export function cbpCell(c) {

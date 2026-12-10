@@ -26,7 +26,6 @@ export const QUEUE_HELP = Object.freeze({
   fdic: 'Pulls the latest Call Reports, branches and deposits for every bank in our metros. The longest job: it reads every bank.',
   edgar: 'Reads the CMBS trusts\' loan filings on SEC EDGAR since the last pull, for special servicers and loans in our metros.',
   sba504: 'Reads the SBA\'s quarterly list of 504 loans and keeps the first mortgages banks hold on hotels in our metros. Does nothing when the SBA\'s date has not changed. For principals only; never scored.',
-  area: 'Reads the Census Bureau\'s area tables (rental vacancy, household income and jobs for ZIP areas and the six metros\' counties) once for everyone. Does nothing when the stored vintage is the current one. Public figures about places, never about a person or one property.',
   score: 'Scores every bank again from the stored data and rewrites the bank list and the paper estimates. Quick: it reads nothing new.',
 });
 

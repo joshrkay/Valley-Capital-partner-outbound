@@ -261,6 +261,8 @@ export function validateDeal(d, { catalogue = null } = {}) {
       if (f.kind === 'money' && Math.abs(typed * 100 - Math.round(typed * 100)) > 1e-6) bad(`${f.path} is not to the cent.`);
     }
   }
+  // The county and the deal's state must agree (the county's state is the state of its metro).
+  { const cty = p.county?.value; const cst = cty ? countyList().find((c) => c.fips === cty)?.state : null; if (cst && p.state && p.state !== cst) bad(`the county is in ${cst} but the deal's state is ${p.state}.`); }
   if (p.type && p.size && !Number.isInteger(p.size.value)) bad('the size is not a whole number.');
   if (d.stage !== undefined && !STAGES.includes(d.stage)) bad('the stage is not one of found, screened, researching, underwritten, bid, won, lost or passed.');
   if (d.moves !== undefined) {

@@ -24,7 +24,7 @@
     "predicates": { "LFO": "001", "EMPSZES": "001" }
   },
   "zipRanges": {
-    "_note": "[UNCONFIRMED] Three-digit ZIP prefix ranges of the five buy-box states, from the USPS allocation as remembered; no source was readable. A ZIP outside them is never looked up. Stored areas are only for these states.",
+    "_note": "[UNCONFIRMED] Three-digit ZIP prefix ranges of the five buy-box states, from the USPS allocation as remembered; no source was readable. A ZIP outside them is never looked up. Stored areas are only for these states. Texas prefix 733 is left out on purpose (its ZIPs are unique ZIPs with no Census area); that is also Unconfirmed.",
     "AZ": [[850, 865]],
     "CA": [[900, 961]],
     "CO": [[800, 816]],

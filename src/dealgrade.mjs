@@ -144,11 +144,18 @@ function areaReader(c, def, key, paths, what) {
   if (!m) return { missing: 'Area tables not stored yet.' };
   const inputs = paths.map((p) => inp(c.deal, p)).filter(Boolean);
   if (!Number.isFinite(m.value) || !Number.isFinite(m.margin)) return { missing: `${(m.reason ?? 'area tables not stored yet').replace(/^./, (x) => x.toUpperCase())}.`, inputs };
+  if (m.margin < 0) return { missing: 'The stored margin of error could not be read.', inputs };
+  // The margin is judged by the SMALLER of two shares: the margin over the figure, and the margin over the width of this component's scale |best - worst|. A zero
+  // figure (the tightest market) has no first share and is judged by the second; a zero figure with a zero margin is usable. The two thresholds are this rule file's own.
   const am = c.rules.areaMargins;
-  const rel = m.value === 0 ? (m.margin === 0 ? 0 : Infinity) : m.margin / Math.abs(m.value);
-  if (rel >= am.unusableFrom) return { missing: 'The margin of error is as large as the figure.', inputs };
-  const wide = rel > am.wideFrom;
-  return { value: m.value, fraction: lin(m.value, def.worst, def.best), inputs: [...inputs, { note: `${what}: ${r4(m.value)}, margin of error ${r4(m.margin)} (${Math.round(rel * 100)} percent of the figure)${wide ? ', a wide margin' : ''}. Census survey estimate for the whole area, not this building.` }], kind: 'area', paths, wide };
+  const span = Math.abs(def.best - def.worst);
+  const relFig = m.value === 0 ? (m.margin === 0 ? 0 : Infinity) : m.margin / Math.abs(m.value);
+  const relScale = span > 0 ? m.margin / span : Infinity;
+  const share = Math.min(relFig, relScale);
+  const pc = (x) => (Number.isFinite(x) ? `${Math.round(x * 100)} percent` : 'unbounded');
+  if (share >= am.unusableFrom) return { missing: `The margin of error is ${pc(relFig)} of the figure and ${pc(relScale)} of this component's scale; the smaller of the two, ${pc(share)}, is at or above the ${pc(am.unusableFrom)} limit.`, inputs };
+  const wide = share > am.wideFrom;
+  return { value: m.value, fraction: lin(m.value, def.worst, def.best), inputs: [...inputs, { note: `${what}: ${r4(m.value)}, margin of error ${r4(m.margin)}: ${pc(relFig)} of the figure and ${pc(relScale)} of this component's scale${wide ? ', so a wide margin' : ''}. Census survey estimate for the whole area, not this building.` }], kind: 'area', paths, wide };
 }
 const AREA_COMPONENTS = new Set(['areaRentalTightness', 'areaIncome', 'areaJobBase']);
 const READERS = {
@@ -294,7 +301,8 @@ function buildPart(part, c) {
   for (const [id, def] of Object.entries(defs)) {
     const base = { id, label: LABELS[id] ?? id, weight: def.weight, appliesTo: def.appliesTo };
     if (c.type && !def.appliesTo.includes(c.type)) { components.push({ ...base, status: 'not_applicable', reason: `Does not apply to ${TYPES[c.type].label.toLowerCase()} properties.` }); continue; }
-    if (AREA_COMPONENTS.has(id) && !c.area) { components.push({ ...base, status: 'not_applicable', reason: 'Area facts are not loaded.' }); continue; }
+    if (AREA_COMPONENTS.has(id) && !c.area) { components.push({ ...base, status: 'not_applicable', reason: c.areaOmitted ? 'Area facts are not part of a saved run.' : 'Area facts are not loaded.' }); continue; }
+    if (AREA_COMPONENTS.has(id) && !c.type) { components.push({ ...base, status: 'missing', missing: 'The kind of property is not on the deal.', inputs: [] }); continue; }
     let r = READERS[part][id](c, def);
     // A value or a fraction that is not a finite number (a bank figure that is null, absent, a string or NaN) is missing, never 0 and never NaN.
     if (!r.missing && ((typeof r.value === 'number' && !Number.isFinite(r.value)) || !Number.isFinite(r.fraction))) r = { missing: 'The figure is missing or is not a number.', inputs: [] };
@@ -371,9 +379,9 @@ export function combineParts(parts, rules) {
 // deal: the stored record. result: underwrite() for today (or null). comps: the comparables group for the deal's metro and type (or null), with
 // compsConfirmed (are the three comparables values confirmed) and minCount. bank: one stored bank-score row, or null; bankError: the read failed.
 // only: which parts to compute (the saved run freezes place and position). Returns the grade; nothing is stored.
-export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = false, minCount = 5, bank = null, bankError = false, area = null, rules, buybox, scoring, now, only = PARTS }) {
+export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = false, minCount = 5, bank = null, bankError = false, area = null, areaOmitted = false, rules, buybox, scoring, now, only = PARTS }) {
   if (!validYmd(now)) throw new Error('A grade needs today\'s date as year-month-day.');
-  const c = { deal, result, comps, compsConfirmed, minCount, bank, bankError, area, rules, buybox, scoring, now, type: deal.property?.type ?? null };
+  const c = { deal, result, comps, compsConfirmed, minCount, bank, bankError, area, areaOmitted, rules, buybox, scoring, now, type: deal.property?.type ?? null };
   const parts = {};
   for (const p of only) parts[p] = p === 'holder' ? holderPart(c) : buildPart(p, c);
   const scored = (p) => (parts[p]?.status === 'ok' ? (parts[p].kinds ?? parts[p].components.filter((x) => x.status === 'scored').map((x) => ({ id: x.id, kind: p === 'holder' ? 'bank' : null }))) : []);
@@ -404,7 +412,7 @@ export function gradeDeal({ deal, result = null, comps = null, compsConfirmed = 
 // components list inputs by path, value, source, date and row id, and notes in the grade's own words. The holder part is not frozen: it reads a live
 // bank score outside the deal.
 export function freezeGrade(args) {
-  const g = gradeDeal({ ...args, only: ['place', 'position'], bank: null, area: null });   // area facts are not frozen into a saved run (docs/area.md)
+  const g = gradeDeal({ ...args, only: ['place', 'position'], bank: null, area: null, areaOmitted: true });   // area facts are not frozen into a saved run (docs/area.md)
   return { schema: g.schema, asOf: g.asOf, rulesHash: args.rulesHash ?? null, area: 'not_included', provisional: g.provisional, provisionalBecause: g.provisionalBecause, place: g.parts.place, position: g.parts.position, holder: 'live' };
 }
 

@@ -18,7 +18,7 @@
     "mustHave": ["place", "position"]
   },
   "areaMargins": {
-    "_note": "[CONFIRM] How much imprecision an area figure may carry (its margin of error as a share of the figure): up to wideFrom it is normal; above it the figure counts but is imprecise; from unusableFrom it is not used. area.json holds the Census-side copy for the page.",
+    "_note": "[CONFIRM] How much imprecision an area figure may carry. A margin is judged by the SMALLER of two shares: its margin of error over the figure itself, and over the width of the component's own scale |best - worst| (so a tight market whose figure is 0 can still score). Up to wideFrom of that share the figure is normal; above it the figure counts but is imprecise; from unusableFrom it is not used. A zero figure with a zero margin is usable. area.json holds the Census-side copy for the page.",
     "wideFrom": 0.3,
     "unusableFrom": 1.0
   },

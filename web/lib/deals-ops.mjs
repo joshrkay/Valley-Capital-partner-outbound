@@ -35,8 +35,10 @@ export async function areaLoad(client, places) {
 }
 export const placeOf = (deal) => ({ zip: deal?.property?.zip?.value ?? null, county: deal?.property?.county?.value ?? null });
 // The area for one deal from what was loaded: null when no tables are stored, the rules cannot be read, or the load failed.
-function areaOfDeal(m, loaded, deal, t) {
-  try { return m.area.areaFor(placeOf(deal), loaded.read, m.area.loadAreaRules(), m.fields.metroList(), { now: t }); } catch { return null; }
+// `scales`: the width of each graded component's scale, so the page judges a margin the way the grade does (docs/area.md). A rule file that cannot be read is
+// told apart from tables that have not been pulled: `loaded.rulesFailed`.
+function areaOfDeal(m, loaded, deal, t, scales = {}) {
+  try { return m.area.areaFor(placeOf(deal), loaded.read, m.area.loadAreaRules(), m.fields.metroList(), { now: t, scales }); } catch { loaded.rulesFailed = true; return null; }
 }
 
 // ---- The bank rows the holder part reads ------------------------------------------------------------------------------------------------------------------
@@ -92,10 +94,10 @@ export async function dealsList(client, { now = new Date(), rest = null, loadGra
   const banks = await bankRows(rest, rows.map(certOf));
   const areaDocs = await areaLoad(client, rows.map(placeOf));
   const gradeOf = (d, result) => gradeOfDeal({ uow, deals, fields, uw, comps, grade }, { deal: d, result, rules, c, banks, gi, t, area: areaOfDeal(M, areaDocs, d, t) });
+  // The calculator runs once per deal and its result is shared by the summary and the grade.
+  const rowsOut = rows.map((d) => { try { if (d.unreadable || st.historyProblem(d)) throw new Error('unreadable'); const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: titleSafe(fields, d), summary: null, grade: null }; } });
   return {
-    today: todayOf(now), areaFailed: areaDocs.failed,
-    // The calculator runs once per deal and its result is shared by the summary and the grade.
-    rows: rows.map((d) => { try { if (d.unreadable || st.historyProblem(d)) throw new Error('unreadable'); const result = (calculate ?? uw.underwrite)({ deal: d, rules, now: t }); return { ok: true, deal: d, title: fields.titleOf(d), summary: deals.summaryOf(d, { rules, now: t, result }), grade: gradeOf(d, result) }; } catch { return { ok: false, deal: d, title: titleSafe(fields, d), summary: null, grade: null }; } }),
+    today: todayOf(now), areaFailed: areaDocs.failed || !!areaDocs.rulesFailed, rows: rowsOut,
     metros: fields.metroList().map((m) => ({ cbsa: m.cbsa, label: m.label, state: m.state })),
     types: Object.entries(fields.TYPES).map(([k, v]) => ({ key: k, label: v.label })),
   };
@@ -123,7 +125,9 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   // frozen place and position parts with the holder part read live now. Recomputed on every read; stored nowhere on the deal.
   const gi = gradeInputs(grade, loadGrade);
   const areaDocs = await areaLoad(client, [placeOf(deal)]);   // a separate read-only load, never in a unit of work with deals/
-  const area = areaOfDeal(M, areaDocs, deal, t);
+  const spanOf = (id) => { const c = gi?.rules?.place?.components?.[id]; return c ? Math.abs(c.best - c.worst) : null; };
+  const scales = gi ? { rentalVacancy: spanOf('areaRentalTightness'), incomeRatio: spanOf('areaIncome'), jobsPerResident: spanOf('areaJobBase') } : {};
+  const area = areaOfDeal(M, areaDocs, deal, t, scales);
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
   const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
@@ -140,7 +144,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, areaFailed: areaDocs.failed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },

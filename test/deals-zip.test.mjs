@@ -40,7 +40,7 @@ test('the key lists stay closed: ZIP and county are the only new property keys, 
   assert.throws(() => validateDeal({ ...deal, property: { ...deal.property, owner: 'x' } }, { catalogue: ASSUMPTIONS }), /a field "owner"/);
   assert.throws(() => validateDeal({ ...deal, property: { ...deal.property, zip: sourced('7870') } }, { catalogue: ASSUMPTIONS }), /five-digit ZIP/);
   assert.throws(() => validateDeal({ ...deal, property: { ...deal.property, county: sourced('48999') } }, { catalogue: ASSUMPTIONS }), /six metros' counties/);
-  assert.throws(() => validateDeal({ ...deal, property: { ...deal.property, county: sourced('08031') } }, { catalogue: ASSUMPTIONS }), /not in the metro chosen/);
+  assert.throws(() => validateDeal({ ...deal, property: { ...deal.property, county: sourced('08031') } }, { catalogue: ASSUMPTIONS }), /not in the metro chosen|deal's state is TX/);
   void base;
 });
 

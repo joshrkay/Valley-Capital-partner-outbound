@@ -19,7 +19,7 @@ const near = (a, b, tol = 0.0005, msg = '') => assert.ok(Math.abs(a - b) <= tol,
 const comp = (g, id) => g.parts.place.components.find((c) => c.id === id);
 const grade = (deal, { comps = null, bank = null, area = null, rules = G.rules } = {}) => gradeDeal({ deal, result: underwrite({ deal, rules: uw, now: NOW }), comps, compsConfirmed: false, minCount: 5, bank, area, rules, buybox: G.buybox, scoring: G.scoring, now: NOW });
 
-// The stored world of the worked examples.
+// The stored world of the worked examples. The populations, incomes and job counts are round test figures, not Census figures.
 const docs = new Map();
 docs.set(STATE_PATH, { schema: 1, acs5: { vintage: 2024, period: '2020-2024', complete: true, pulledOn: '2026-12-12' }, cbp: { vintage: 2023, complete: true, pulledOn: '2026-12-12' } });
 docs.set('area/acs/county/48.json', { vintage: 2024, geos: { '48453': { B01003_001: [1330000, 0], B19013_001: [85000, 1200] } } });
@@ -97,10 +97,10 @@ test('a missing ZIP or county is missing with its reason and weight, a ZIP outsi
   // A margin as large as the figure: missing; a wide one: counts as imprecise. Judged by this rule file's own copy.
   const wide = clone(G.rules); wide.areaMargins.wideFrom = 0.5;
   assert.equal(comp(grade(apartments(), { comps: gradeApartmentsComps(), area: areaOf({ zip: '80202', county: '08031' }), rules: wide }), 'areaRentalTightness').basis, 'sourced', 'under the other threshold it is no longer wide');
-  const strict = clone(G.rules); strict.areaMargins.unusableFrom = 0.4; strict.areaMargins.wideFrom = 0.2;
+  const strict = clone(G.rules); strict.areaMargins.unusableFrom = 0.3; strict.areaMargins.wideFrom = 0.2;
   const sg = grade(apartments(), { comps: gradeApartmentsComps(), area: areaOf({ zip: '80202', county: '08031' }), rules: strict });
   assert.equal(comp(sg, 'areaRentalTightness').status, 'missing');
-  assert.match(comp(sg, 'areaRentalTightness').missing, /margin of error is as large as the figure/);
+  assert.match(comp(sg, 'areaRentalTightness').missing, /the smaller of the two, 33 percent, is at or above the 30 percent limit/);
   void noZip;
 });
 

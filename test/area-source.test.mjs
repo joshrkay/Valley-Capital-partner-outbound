@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDir, put } from './kit.mjs';
-import { fakeCensus, KEY } from './area-fake.mjs';
+import { fakeCensus, KEY, respond } from './area-fake.mjs';
 import { loadAreaRules, requestList, STATE_PATH } from '../src/area.mjs';
-import { censusKey, planArea, fetchArea, storeArea, runArea, spikeArea } from '../src/sources/area.mjs';
+import { censusKey, planArea, fetchArea, storeArea, applyArea, runArea, spikeArea } from '../src/sources/area.mjs';
 import { readJsonl } from '../src/store.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir } from '../src/uow.mjs';
 
@@ -177,7 +177,7 @@ test('nothing about a deal can leave: the pull loads only the area lists, a deal
   put(dir, 'deals/deal-0a1b2c3d4e.json', { id: 'deal-0a1b2c3d4e', property: { name: 'Zephyr Test Hotel', zip: { value: '78731' }, county: { value: '48453' }, street: '100 Example Street' } });
   const fake = fakeCensus();
   const uow = (prefixes, fn) => withUnitOfWork({ load: async (p) => snapshotFromDir(dir, p), flush: async (plan) => applyPlanToDir(plan, dir) }, prefixes, fn);
-  const plan = (await uow(LOADS.areaState, (root) => planArea({ dir: root, rules, key: KEY, fetchImpl: fake.fetchImpl, now: NOW, sleep }))).result;
+  const plan = (await uow(LOADS.areaState, (root) => planArea({ dir: root, rules, metros, key: KEY, fetchImpl: fake.fetchImpl, now: NOW, sleep }))).result;
   const f = await fetchArea({ plan, rules, metros, key: KEY, fetchImpl: fake.fetchImpl, sleep });
   assert.deepEqual(f.failures, {});
   const stored = (await uow(LOADS.area, (root) => storeArea({ dir: root, results: f.results, rules, metros, now: NOW.toISOString() }))).result;
@@ -199,7 +199,68 @@ test('the spike prints shapes only: header names, row counts, flag letters and j
   assert.deepEqual(r.shapes.map((s) => s.request), ['acs5:county:08', 'acs5:zcta', 'cbp:county:00:08', 'cbp:zip:721']);
   const text = JSON.stringify(r);
   assert.ok(!text.includes(KEY));
-  assert.ok(r.shapes[0].header.includes('B25064_001E') && r.shapes[0].rows === 11 && r.shapes[3].flagLetters.EMP_F.includes('D'), JSON.stringify(r.shapes[3].flagLetters));
-  for (const s of r.shapes) assert.deepEqual(Object.keys(s).sort(), ['capped', 'flagLetters', 'header', 'jamCounts', 'request', 'rows'].sort());
+  assert.ok(r.shapes[0].header.names.includes('B25064_001E') && r.shapes[0].header.otherNames === 0 && r.shapes[0].rows === 11 && r.shapes[3].flagLetters.EMP_F.includes('D'), JSON.stringify(r.shapes[3].flagLetters));
+  for (const s of r.shapes) assert.deepEqual(Object.keys(s).sort(), ['capped', 'flagLetters', 'header', 'jamCounts', 'otherFlagValues', 'request', 'rows'].sort());
   assert.deepEqual(readdirSync(dir), [], 'nothing is written');
+});
+
+// A response that echoes the key in every place a response has text. Nothing textual from a body may be stored, returned, printed or logged unless it matches a
+// strict pattern for what it is, so the key is found nowhere, for a normal run and for the spike.
+const tamper = (base, where, mutate) => async (input, init) => {
+  const r = await base(input, init);
+  const url = String(input);
+  if (!where(url)) return r;
+  const json = JSON.parse(await r.text());
+  mutate(json);
+  return respond(200, json);
+};
+const addColumn = (name, value) => (json) => { json[0].push(name); for (const row of json.slice(1)) row.push(value); };
+const setCell = (col, value) => (json) => { const i = json[0].indexOf(col); for (const row of json.slice(1)) row[i] = value; };
+const ECHOES = {
+  'a CBP flag cell': [(u) => u.includes('/cbp?') && u.includes('county'), setCell('EMP_F', KEY)],
+  'a CBP estimate flag with key= text': [(u) => u.includes('/cbp?'), setCell('ESTAB_F', `key=${KEY}`)],
+  'a CBP noise cell': [(u) => u.includes('/cbp?') && u.includes('county'), setCell('EMP_N', KEY)],
+  'a header name that is the key': [(u) => u.includes('/acs/acs5?'), addColumn(KEY, 'x')],
+  'a header name `key=<key>`': [(u) => u.includes('/acs/acs5?'), addColumn(`key=${KEY}`, 'x')],
+  'a NAME column': [(u) => u.includes('/acs/acs5?'), addColumn('NAME', `Place ${KEY}`)],
+  'an ACS data cell': [(u) => u.includes('/acs/acs5?'), setCell('B01003_001E', KEY)],
+  'an ACS annotation cell': [(u) => u.includes('/acs/acs5?'), setCell('B25064_001EA', KEY)],
+  'a geography cell': [(u) => u.includes('/acs/acs5?') && u.includes('county'), setCell('county', KEY)],
+};
+test('the key echoed by a response in a flag, a noise letter, a header name, a NAME cell, a data cell or a geography cell is in no stored document, state, result, log line or printed output, for a run and for the spike', async () => {
+  for (const [name, [where, mutate]] of Object.entries(ECHOES)) {
+    const dir = makeDir();
+    const base = fakeCensus();
+    const fetchImpl = tamper(base.fetchImpl, where, mutate);
+    const { result, seen } = await captureConsole(() => runArea({ dir, rules, metros, key: KEY, fetchImpl, now: NOW, sleep: async () => {} }));
+    const all = [JSON.stringify(result), everything(dir), ...seen].join('\n');
+    assert.ok(!all.includes(KEY) && !all.includes(encodeURIComponent(KEY)) && !/key=[A-Za-z0-9]{6}/.test(all), `run: ${name}`);
+    const spike = await spikeArea({ rules, metros, key: KEY, fetchImpl: tamper(fakeCensus().fetchImpl, where, mutate), sleep });
+    const printed = JSON.stringify(spike);
+    assert.ok(!printed.includes(KEY) && !printed.includes(encodeURIComponent(KEY)) && !/key=[A-Za-z0-9]{6}/.test(printed), `spike: ${name}`);
+  }
+  // A flag cell that is not one or two capitals is stored only as the word unreadable; a header name that does not match is only counted.
+  const dir = makeDir();
+  const r = await runArea({ dir, rules, metros, key: KEY, fetchImpl: tamper(fakeCensus().fetchImpl, (u) => u.includes('/cbp?') && u.includes('county'), setCell('EMP_F', 'a<script>')), now: NOW, sleep });
+  assert.equal(r.outcome, 'ok');
+  const cbp = JSON.parse(readFileSync(join(dir, 'area/cbp/county/48.json'), 'utf8'));
+  assert.deepEqual(cbp.geos['48453']['00'].emp, [null, null, 'unreadable']);
+  assert.ok(!JSON.stringify(cbp).includes('script'));
+  const spike = await spikeArea({ rules, metros, key: KEY, fetchImpl: tamper(fakeCensus().fetchImpl, (u) => u.includes('/acs/acs5?'), addColumn('NAME with spaces!', 'x')), sleep });
+  assert.equal(spike.shapes[0].header.otherNames, 1);
+  assert.ok(!JSON.stringify(spike).includes('spaces'));
+});
+
+test('a key passed as an argument is held to the same test as the environment one: an empty or malformed key makes no request anywhere', async () => {
+  for (const bad of ['', '   ', 'short', 'has spaces and !! 0123456789abcdef', 'x'.repeat(65), null === 1]) {
+    const f = fakeCensus();
+    const r = await runArea({ dir: makeDir(), rules, metros, key: bad, env: {}, fetchImpl: f.fetchImpl, now: NOW, sleep });
+    assert.deepEqual([r.outcome, ['missing_census_key', 'bad_census_key'].includes(r.reason), r.requests], ['failed', true, 0], JSON.stringify(bad));
+    assert.equal(f.calls.length, 0, `runArea with ${JSON.stringify(bad)}`);
+    await assert.rejects(planArea({ dir: makeDir(), rules, metros, key: bad, fetchImpl: f.fetchImpl, now: NOW, sleep }), /Census key/);
+    await assert.rejects(fetchArea({ plan: { tables: ['acs5'] }, rules, metros, key: bad, fetchImpl: f.fetchImpl, sleep }), /Census key/);
+    await assert.rejects(spikeArea({ rules, metros, key: bad, fetchImpl: f.fetchImpl, sleep }), /Census key/);
+    assert.throws(() => storeArea && applyArea({ dir: makeDir(), rules, metros, plan: { action: 'quiet', notes: [], probes: {}, state: null }, fetched: null, now: NOW, key: bad }), /Census key/);
+    assert.equal(f.calls.length, 0);
+  }
 });

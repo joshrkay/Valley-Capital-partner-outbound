@@ -11,7 +11,7 @@ import { runFdicSales } from '../sources/fdicsales.mjs';
 import { runSba504, runSba504Search } from '../sources/sba504.mjs';
 import { sba504Rules, jobParams } from '../sba504.mjs';
 import { censusKey, planArea, fetchArea, applyArea, readAreaState } from '../sources/area.mjs';
-import { loadAreaRules } from '../area.mjs';
+import { loadAreaRules, metroArray } from '../area.mjs';
 import { runEnforcement } from '../sources/enforcement.mjs';
 import { runOccOrders } from '../sources/occorders.mjs';
 import { runMergerApps } from '../sources/mergerapps.mjs';
@@ -183,16 +183,18 @@ export async function runJob({ client, job, rules, deps = {} }) {
       // Parameters: force (pull again although the stored vintage is the current one). The key is CENSUS_API_KEY in this step's environment only; without a valid one the
       // job fails before any request. Three short steps so no unit of work holds the network: read the stored state, plan and fetch (network only), then write.
       const keys = Object.keys(p ?? {}).filter((k) => p[k] !== undefined);
-      if (keys.some((k) => k !== 'force')) return { ok: false, summary: { reason: 'bad_parameters' } };
+      // `force` is true or absent: any other value (a string, a number, null) is a parameter this job does not take, and nothing is requested.
+      if (Array.isArray(p) || keys.some((k) => k !== 'force') || (p?.force !== undefined && p.force !== true)) return { ok: false, summary: { outcome: 'failed', reason: 'bad_parameters', requests: 0, error: 'Unknown parameters.' } };
       let key;
-      try { key = censusKey(deps.env ?? process.env); } catch (e) { return { ok: false, summary: { outcome: 'failed', reason: e.reason ?? 'bad_census_key', requests: 0 } }; }
+      try { key = censusKey(deps.env ?? process.env); } catch (e) { return { ok: false, summary: { outcome: 'failed', reason: e.reason ?? 'bad_census_key', requests: 0, error: e.reason === 'missing_census_key' ? 'No Census key is set.' : 'The Census key is not in the expected form.' } }; }
+      try { metroArray(rules.metros?.metros); } catch { return { ok: false, summary: { outcome: 'failed', reason: 'no_metro_counties', requests: 0, error: 'There are no metro counties to pull.' } }; }
       const areaRules = loadAreaRules();
       const opts = { rules: areaRules, key, fetchImpl: deps.fetchImpl ?? globalThis.fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}) };
       const now = deps.now?.() ?? new Date();
       const state = (await client.unitOfWork(LOADS.areaState, (dir) => readAreaState(dir), { retries: 0 })).result;
-      const plan = await planArea({ ...opts, state, now, force: !!p.force });
-      const fetched = plan.action === 'quiet' ? null : await fetchArea({ ...opts, plan, metros: rules.metros });
-      const { result } = await client.unitOfWork(fetched ? LOADS.area : LOADS.areaState, (dir) => applyArea({ dir, rules: areaRules, metros: rules.metros, plan, fetched, now, key }), { retries: 1 });
+      const plan = await planArea({ ...opts, state, now, force: p.force === true, metros: rules.metros?.metros });
+      const fetched = plan.action === 'quiet' ? null : await fetchArea({ ...opts, plan, metros: rules.metros?.metros });
+      const { result } = await client.unitOfWork(fetched ? LOADS.area : LOADS.areaState, (dir) => applyArea({ dir, rules: areaRules, metros: rules.metros?.metros, plan, fetched, now, key }), { retries: 1 });
       return { ok: result.outcome !== 'failed', summary: { outcome: result.outcome, action: result.action, forced: !!p.force, vintages: result.vintages ?? null, requests: result.requests, written: result.written, rows: result.rows ?? null, probes: result.probes ?? null, ...(result.errors?.length ? { errors: result.errors.length, error: String(result.errors[0]).slice(0, 300) } : {}) } };
     }
     case 'sources.filings': {   // the SEC filings listener (PRD E13-S1); refused while config.sec.userAgent is a placeholder

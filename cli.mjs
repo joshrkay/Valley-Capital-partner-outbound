@@ -486,6 +486,7 @@ async function main() {
     }
     if (cmd === 'enqueue') {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
+      if (sub === 'sources.area' && flags.force !== undefined && flags.force !== true) throw new Error('--force takes no value.');
       const params = { ...(flags.account ? { account: flags.account } : {}), ...(flags.channel ? { channel: flags.channel } : {}), ...(flags.step ? { step: Number(flags.step) } : {}), ...(flags.date && flags.date !== true ? { date: needDate(flags.date) } : {}), ...(flags.by && flags.by !== true ? { by: flags.by } : {}), ...(flags['draft-buybox'] ? { draftBuybox: true } : {}), ...(flags['include-hq'] ? { includeHq: true } : {}), ...(flags.since && flags.since !== true ? { since: flags.since } : {}), ...(flags.retrieval && flags.retrieval !== true ? { retrieval: String(flags.retrieval) } : {}),
         ...(flags.candidate && flags.candidate !== true ? { candidate: String(flags.candidate) } : {}), ...(flags.tier && flags.tier !== true ? { tier: String(flags.tier) } : {}), ...(flags.limit && flags.limit !== true ? { limit: Number(flags.limit) } : {}),
         ...(flags.effort && flags.effort !== true ? { effort: String(flags.effort) } : {}), ...(flags.escalate ? { escalate: true } : {}), ...(flags.lane && flags.lane !== true ? { lane: String(flags.lane) } : {}), ...(flags.force ? { force: true } : {}),
@@ -683,13 +684,14 @@ async function main() {
       return out(r);
     }
     if (sub === 'run' && pos[2] === 'area') {   // The Census area tables (docs/area.md): pulled once for everyone, never for a deal. The key is CENSUS_API_KEY in the environment only.
+      if (flags.force !== undefined && flags.force !== true) { process.exitCode = 1; return out('Failed: --force takes no value.'); }
       const areaRules = loadAreaRules();
       if (flags.spike) {   // shapes only (header names, row counts, flag letters, jam counts); nothing is written
         let key;
         try { key = censusKey(); } catch (e) { process.exitCode = 1; return out(`Failed: ${e.reason}. ${e.message}`); }
-        return out(JSON.stringify(await spikeArea({ rules: areaRules, metros: rules.metros, key }), null, 2));
+        return out(JSON.stringify(await spikeArea({ rules: areaRules, metros: rules.metros?.metros, key }), null, 2));
       }
-      const r = await runArea({ dir, rules: areaRules, metros: rules.metros, force: !!flags.force });
+      const r = await runArea({ dir, rules: areaRules, metros: rules.metros?.metros, force: flags.force === true });
       if (r.outcome === 'failed') process.exitCode = 1;
       return out(JSON.stringify(r, null, 2));
     }

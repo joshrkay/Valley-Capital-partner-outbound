@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { getText, pacer, realSleep } from './http.mjs';
 import { startRun, finishRun } from './runlog.mjs';
 import { readJson, writeJson } from '../store.mjs';
-import { requestList, requestParams, probeList, parseAcsResponse, parseCbpResponse, buildDocuments, scrubKey, STATE_PATH } from '../area.mjs';
+import { metroArray, NO_METROS, requestList, requestParams, probeList, parseAcsResponse, parseCbpResponse, buildDocuments, scrubKey, scrubDeep, STATE_PATH } from '../area.mjs';
 
 const TABLES = ['acs5', 'cbp'];
 const KEY_RE = /^[A-Za-z0-9]{16,64}$/;
@@ -23,8 +23,11 @@ export function censusKey(env = process.env) {
   return k.trim();
 }
 
+// A key handed in as an argument is held to the same test as the one from the environment: nothing is requested with an empty or malformed one.
+const assertKey = (key) => censusKey({ CENSUS_API_KEY: key });
 const httpOpts = (rules, { fetchImpl, sleep, pace, maxBytes }) => ({ fetchImpl, sleep, userAgent: rules.userAgent, timeoutMs: rules.timeoutMs, retries: rules.retries, allowedHosts: rules.hosts, pace, maxBytes });
-const failure = (e, key) => scrubKey(e?.status ? `HTTP ${e.status} from ${String(e.url ?? '').split('?')[0]}` : `${e?.name === 'RedirectRefused' ? 'A redirect was refused' : 'The request failed'}: ${scrubKey(e?.message ?? '', key)}`, key);
+// A failure as one plain sentence. Nothing a response or an error carries as text is repeated: not a body, not a message, not a host named in a redirect.
+const failure = (e, key) => scrubKey(e?.status ? `HTTP ${Number(e.status) || 0} from ${String(e.url ?? '').split('?')[0]}` : e?.name === 'RedirectRefused' ? 'A redirect was refused, so nothing was read from it' : 'The request failed (a network error)', key);
 
 // ---- 1. Plan --------------------------------------------------------------------------------------------------------------------------------------
 // What to do: the stored state against the catalogue's vintages, and the next-vintage probes (a 404 means nothing new; a probe that cannot be read is a
@@ -32,7 +35,9 @@ const failure = (e, key) => scrubKey(e?.status ? `HTTP ${e.status} from ${String
 // The stored state is read by the caller (`readAreaState(dir)` inside a unit of work over LOADS.areaState) and handed in, so the probes' network requests never run
 // inside a unit of work; `dir` alone also works, for the command line's plain folder.
 export const readAreaState = (dir) => readJson(join(dir, STATE_PATH), null);
-export async function planArea({ dir = null, state: given, rules, key, fetchImpl = globalThis.fetch, now = new Date(), force = false, sleep = realSleep }) {
+export async function planArea({ dir = null, state: given, rules, metros, key, fetchImpl = globalThis.fetch, now = new Date(), force = false, sleep = realSleep }) {
+  assertKey(key);
+  metroArray(metros);   // refused before the probes' first request
   const state = given !== undefined ? given : readAreaState(dir);
   const pace = pacer(rules.minIntervalMs, { sleep });
   const probes = {}, notes = [];
@@ -50,7 +55,9 @@ export async function planArea({ dir = null, state: given, rules, key, fetchImpl
 // ---- 2. Fetch -------------------------------------------------------------------------------------------------------------------------------------
 // Network only: no unit of work, nothing stored. All requests of a table run first; one failing stops that table (the other still runs). Returns
 // { results: { acs5: parts | null, cbp: parts | null }, requests, failures: { table: sentence } } with every sentence scrubbed of the key.
-export async function fetchArea({ plan, rules, metros, key, fetchImpl = globalThis.fetch, sleep = realSleep, spike = false }) {
+export async function fetchArea({ plan, rules, metros, key, fetchImpl = globalThis.fetch, sleep = realSleep }) {
+  assertKey(key);
+  metroArray(metros);
   const pace = pacer(rules.minIntervalMs, { sleep });
   const results = {}, failures = {};
   let requests = 0;
@@ -66,7 +73,7 @@ export async function fetchArea({ plan, rules, metros, key, fetchImpl = globalTh
           const r = await getText(`${rules.endpoint}/${req.path}`, { ...requestParams(req), key }, httpOpts(rules, { fetchImpl, sleep, pace, maxBytes: rules.maxBytes }));
           if (r.truncated) throw refusal('too_large', `The response to ${req.id} was larger than the allowed ${rules.maxBytes} bytes, so it was refused.`);
           text = r.text;
-        } catch (e) { throw refusal(e?.reason ?? 'request_failed', e?.reason ? scrubKey(e.message, key) : `${req.id}: ${failure(e, key)}`); }
+        } catch (e) { throw refusal(e?.reason ?? 'request_failed', e?.reason ? scrubKey(e.message, key) : `${req.id}: ${failure(e, key)}`); }   // a refusal of ours has a fixed sentence; anything else is reduced to one
         let json;
         try { json = JSON.parse(text); } catch { throw refusal('not_json', `${req.id}: the response was not JSON (a cut or wrong download), so it was refused.`); }
         const parsed = table === 'acs5' ? parseAcsResponse(json, req, rules) : parseCbpResponse(json, req);
@@ -94,7 +101,7 @@ export function storeArea({ dir, results, rules, metros, now, failures = {} }) {
     if (r.problems.length) { problems[table] = r.problems.map((p) => scrubKey(p)).join('; '); continue; }
     for (const [path, doc] of Object.entries(r.docs)) { writeJson(join(dir, path), doc); written.push(path); }
     next[table] = { vintage: rules[table].vintage, ...(table === 'acs5' ? { period: rules.acs5.period } : { naics: rules.cbp.naics }), pulledOn: ymd(now), complete: true,
-      requests: Object.fromEntries(Object.entries(r.rows).map(([k, v]) => [k, v])), rows: r.rows, stored: r.stored, next: prev[table]?.next ?? null };
+      requests: parts.length, rows: r.rows, stored: r.stored, next: prev[table]?.next ?? null };
   }
   const failed = [...new Set([...Object.keys(failures), ...Object.keys(problems)])];
   next.lastFailure = failed.length ? { table: failed[0], on: ymd(now) } : null;
@@ -114,13 +121,18 @@ export function noteProbes({ state, probes, now }) {
 // Everything that writes, in one place: the shards and the state, the run-log lines, and the note of what the next-vintage probes found. `dir` is a plain folder
 // (the command line) or a unit of work's folder (over LOADS.area for a pull, LOADS.areaState for a quiet run). `fetched` is null for a quiet run.
 export function applyArea({ dir, rules, metros, plan, fetched, now, key = null }) {
+  metroArray(metros);
+  if (key !== null && key !== undefined) assertKey(key);
   const iso = (now instanceof Date ? now : new Date(now)).toISOString();
   const log = (table, o) => finishRun(dir, startRun({ source: `area.${table}`, query: { table, vintage: rules[table].vintage }, now: new Date(iso) }), { now: new Date(iso), ...o });
   if (plan.action === 'quiet' || !fetched) {
-    const st = noteProbes({ state: plan.state, probes: plan.probes, now: iso });
-    if (st && JSON.stringify(st) !== JSON.stringify(plan.state)) writeJson(join(dir, STATE_PATH), st);
+    // The state is read AGAIN here, in the unit of work that writes: the copy the plan read earlier may be older than what is stored now (a second worker, a push), and
+    // writing the probe note onto the old copy would lose the newer write without a conflict.
+    const cur = readAreaState(dir);
+    const st = noteProbes({ state: cur, probes: plan.probes, now: iso });
+    if (st && JSON.stringify(st) !== JSON.stringify(cur)) writeJson(join(dir, STATE_PATH), st);
     for (const t of TABLES) log(t, { quiet: true, notes: ['Nothing new: the stored vintage is the catalogue\'s.', ...plan.notes.map((n) => scrubKey(n, key))] });
-    return { outcome: 'quiet', action: 'quiet', requests: 0, written: 0, errors: [], notes: plan.notes.map((n) => scrubKey(n, key)), probes: plan.probes };
+    return scrubDeep({ outcome: 'quiet', action: 'quiet', requests: 0, written: 0, errors: [], notes: plan.notes, probes: plan.probes }, key);
   }
   const s = storeArea({ dir, results: fetched.results, rules, metros, now: iso, failures: fetched.failures });
   const errors = [];
@@ -131,14 +143,15 @@ export function applyArea({ dir, rules, metros, plan, fetched, now, key = null }
   }
   const st = readJson(join(dir, STATE_PATH), null);
   if (st && Object.keys(plan.probes).length) { const n = noteProbes({ state: st, probes: plan.probes, now: iso }); if (JSON.stringify(n) !== JSON.stringify(st)) writeJson(join(dir, STATE_PATH), n); }
-  return { outcome: errors.length ? 'failed' : 'ok', action: 'pulled', forced: plan.forced, vintages: { acs5: rules.acs5.vintage, cbp: rules.cbp.vintage }, requests: fetched.requests, rows: s.rows, written: s.written.length, errors: errors.map((e) => scrubKey(e, key)), notes: plan.notes.map((n) => scrubKey(n, key)), probes: plan.probes };
+  return scrubDeep({ outcome: errors.length ? 'failed' : 'ok', action: 'pulled', forced: plan.forced, vintages: { acs5: rules.acs5.vintage, cbp: rules.cbp.vintage }, requests: fetched.requests, rows: s.rows, written: s.written.length, errors, notes: plan.notes, probes: plan.probes }, key);
 }
 
 // ---- The whole run, for the command line (a plain data folder) --------------------------------------------------------------------------------------------------
 export async function runArea({ dir, rules, metros, env = process.env, key = null, force = false, fetchImpl = globalThis.fetch, now = new Date(), sleep = realSleep }) {
   let k;
-  try { k = key ?? censusKey(env); } catch (e) { return { outcome: 'failed', action: 'refused', reason: e.reason, requests: 0, written: 0, errors: [e.message], notes: [] }; }
-  const plan = await planArea({ dir, rules, key: k, fetchImpl, now, force, sleep });
+  try { k = key !== null && key !== undefined ? assertKey(key) : censusKey(env); } catch (e) { return { outcome: 'failed', action: 'refused', reason: e.reason, requests: 0, written: 0, errors: [e.message], notes: [] }; }
+  try { metroArray(metros); } catch (e) { return { outcome: 'failed', action: 'refused', reason: 'no_metro_counties', requests: 0, written: 0, errors: [e.message], notes: [] }; }
+  const plan = await planArea({ dir, rules, metros, key: k, fetchImpl, now, force, sleep });
   const fetched = plan.action === 'quiet' ? null : await fetchArea({ plan, rules, metros, key: k, fetchImpl, sleep });
   return applyArea({ dir, rules, metros, plan, fetched, now, key: k });
 }
@@ -147,22 +160,35 @@ export async function runArea({ dir, rules, metros, env = process.env, key = nul
 // Four requests (Colorado counties, all ZIP areas capped, the CBP total for Colorado's counties, the CBP hotel row for ZIPs). Prints header names, row counts,
 // the flag letters seen and how many of each jam code, and nothing else: no value of any row, no URL, no key.
 const JAMS = ['-666666666', '-999999999', '-888888888', '-222222222', '-333333333', '-555555555'];
+const HEADER_NAME = /^[A-Za-z0-9_]{1,40}$/;
+const FLAG_LETTERS = /^[A-Z]{1,2}$/;
 export async function spikeArea({ rules, metros, key, fetchImpl = globalThis.fetch, sleep = realSleep, capBytes = 3_000_000 }) {
+  assertKey(key);
+  metroArray(metros);
   const pace = pacer(rules.minIntervalMs, { sleep });
   const all = requestList(rules, metros);
   const pick = [all.find((r) => r.id.startsWith('acs5:county:08')), all.find((r) => r.id === 'acs5:zcta'), all.find((r) => r.id === 'cbp:county:00:08'), all.find((r) => r.id === 'cbp:zip:721')].filter(Boolean);
   const shapes = [];
+  // Only what matches a strict pattern is shown: a header name that is 1 to 40 letters, digits or underscores, a flag letter that is one or two capitals, a jam code
+  // that is one of the six; every other header name or flag is only counted. Nothing else of a response is ever printed.
+  const names = (list) => ({ names: list.filter((h) => typeof h === 'string' && HEADER_NAME.test(h)), otherNames: list.filter((h) => !(typeof h === 'string' && HEADER_NAME.test(h))).length });
   for (const req of pick) {
     await pace();
     try {
       const r = await getText(`${rules.endpoint}/${req.path}`, { ...requestParams(req), key }, httpOpts(rules, { fetchImpl, sleep, pace, maxBytes: capBytes }));
       const text = r.text;
-      let header = null, rowCount = null, flags = {}, jams = {};
+      let header = null, rowCount = null, flags = {}, other = 0, jams = {};
       if (!r.truncated) {
         try {
           const json = JSON.parse(text);
-          header = json[0]; rowCount = json.length - 1;
-          header.forEach((h, i) => { if (/(_F|_N|A)$/.test(h) || h === 'EMP_N') flags[h] = [...new Set(json.slice(1).map((row) => row[i]).filter((v) => v !== null && v !== '' && /^[A-Za-z*+-]{1,12}$/.test(String(v))))].sort(); });
+          header = Array.isArray(json[0]) ? json[0] : null; rowCount = json.length - 1;
+          (header ?? []).forEach((h, i) => {
+            if (typeof h === 'string' && /^(?:[A-Za-z0-9]+_(?:F|N)|[A-Za-z0-9_]+(?:EA|MA)|EMP_N)$/.test(h) && HEADER_NAME.test(h)) {
+              const seen = new Set(json.slice(1).map((row) => row[i]).filter((v) => v !== null && v !== ''));
+              flags[h] = [...seen].filter((v) => typeof v === 'string' && FLAG_LETTERS.test(v)).sort();
+              other += [...seen].filter((v) => !(typeof v === 'string' && FLAG_LETTERS.test(v))).length;
+            }
+          });
           for (const row of json.slice(1)) for (const v of row) if (JAMS.includes(String(v))) jams[String(v)] = (jams[String(v)] ?? 0) + 1;
         } catch { header = null; }
       } else {
@@ -170,8 +196,8 @@ export async function spikeArea({ rules, metros, key, fetchImpl = globalThis.fet
         header = m ? m[1].split(',').map((x) => x.trim().replace(/^"|"$/g, '')) : null;
         rowCount = (text.match(/\],\s*\[/g) ?? []).length;
       }
-      shapes.push({ request: req.id, header, rows: rowCount, capped: !!r.truncated, flagLetters: flags, jamCounts: jams });
+      shapes.push({ request: req.id, header: header ? names(header) : null, rows: rowCount, capped: !!r.truncated, flagLetters: flags, otherFlagValues: other, jamCounts: jams });
     } catch (e) { shapes.push({ request: req.id, error: failure(e, key) }); }
   }
-  return { outcome: 'spike', requests: pick.length, shapes, written: 0 };
+  return scrubDeep({ outcome: 'spike', requests: pick.length, shapes, written: 0 }, key);
 }

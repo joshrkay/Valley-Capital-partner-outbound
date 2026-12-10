@@ -74,3 +74,4 @@ export function fakeCensus(o = {}) {
   return { fetchImpl, calls, dataCalls: () => calls.filter((c) => !c.probe), probes: () => calls.filter((c) => c.probe) };
 }
 export const ZCTA_COUNT = ZCTAS.length;
+export const respond = res;   // a response with a readable body, for a test that rewrites what the fake sent
