@@ -42,11 +42,21 @@ departure word in it ("retired", "deceased", "former") refuses the source as **d
 sides capitalised name words, a short left side) or the right side is a generational suffix; a credential after a comma is dropped ("Jordan Sample,
 MBA" is "Jordan Sample"). What is left must be **two to five name-shaped words** (letters, hyphen, apostrophe, an initial with or without a dot),
 none of them a word of the job-title vocabulary or a departure word; otherwise the source is refused with the reason "name". The card, `people
-show` and the LinkedIn search link use the cleaned name only, and an older document's name is cleaned on read. A name that the contact book's personal-life check (`personalCheck`) flags, raw or cleaned, or that holds a word of `nameRefuseWords` in people.json ("Jordan Sample
-Catholic", "Jordan Sample HIV"), refuses the source with the reason "name": nothing of it is stored, and the build prints the page address once on the terminal
-(as for titles). A "Jordan Sample, Ph.D." is kept as "Jordan Sample" and "Sample, Jordan A." as "Jordan A. Sample"; "fired", "terminated", "dismissed", "on leave" and
-"no longer with" are departure words. The word lists are not complete: a personal word that is also a surname (Christian, Bishop) cannot be told apart from a
-personal remark, and is not listed.
+show` and the LinkedIn search link use the cleaned name only (it is also put in NFKC form, so full-width letters become plain ones), and an older document's name is cleaned on read.
+
+**Personal words after a name.** Two lists in people.json decide, and neither can be complete:
+
+- `nameRefuseWords`: words that are never part of a name (religion, politics, health, family, status, "retired", "obit", "profile", "http", ...). A name with one of them anywhere
+  is refused with the reason "name": in any case, joined by a hyphen or not ("Sample-Catholic"), full-width or plain, and with a trailing "s" ("Catholics").
+- `nameAmbiguousWords`: words that are also ordinary first names or surnames (Christian, Bishop, Gay, Single, Sober, Grace, Faith, Black, King, Mann, ...). Such a word refuses the source
+  **only when the name has three or more words and the word is the last one** ("Jordan Sample Gay" is refused; "Robert Gay", "Carol Christian", "Christian Bishop" and "Mary Grace Sample" are kept).
+  A name that `personalCheck` flags only because of such a word in an allowed position is kept. The cost: a real three-word name that ends in one of these words (a "Mary Ann Mann") is refused.
+- Whatever else `personalCheck` (the contact book's personal-life check) flags in the raw or the cleaned name also refuses the source with the reason "name".
+
+Nothing of a refused name is stored. The build prints the page address once on the terminal (as for titles), **unless the person is on the suppression list**: the suppression check
+comes first for every source, on the raw name, the cleaned name, the title and the page address, and a suppressed source is only counted. No name, address or host of it is printed or returned,
+whatever else is wrong with it (the same order is used on read). A "Jordan Sample, Ph.D." is kept as "Jordan Sample" and "Sample, Jordan A." as "Jordan A. Sample"; "fired", "terminated", "dismissed",
+"on leave" and "no longer with" are departure words.
 
 ## How a person is identified
 
@@ -91,15 +101,16 @@ Whatever the kind, an address is **refused** when it: has a user name, is an IP 
 blocked site anywhere (models.json research list plus a floor in the code: LinkedIn, social sites, redirectors, archives, people-search sites,
 data brokers); is still changing after five rounds of percent-decoding; **holds another address** in its path or in any query value ("://", `www.`,
 a host-like token ending in a common suffix, encoded or in base64); or is a **sign-in, members-only or attendee area**: a host label or a whole path segment (a file extension allowed) that is `login`, `signin`,
-`auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `extranet`, `portal`, `client-portal`, `myaccount`, `employees`, `staff`,
+`auth`, `sso`, `oauth`, `owa`, `webmail`, `mail` with digits, `intranet`, `extranet`, `portal`, `client-portal`, `myaccount`, `employees`,
 `secure`, `account(s)`, `online-banking`, `olb`, `ebanking`, `member(s)`, `members-only`, `citrix`, `vpn`, `remote`, `sharepoint`, `hr`,
 `employee-directory`, `attendees`, `attendee-list`, `roster`, `participant-list`, `delegate-list`, `wp-admin`, `wp-login` and the rest of
 `signInWords`, or a file name starting with `login`, `attendee`, `registrant` or `authenticat` (`signInPrefixes`). `/about/leadership` and
 `private`, `internal`, `restricted`, `password-protected`, `participants`, `delegates`, `paywall` and `registration`; a segment that **pairs** a people word (member, members,
 membership, staff, employee, attendee, participant, delegate, registrant, subscriber) with an area word (directory, list, roster, area, only, portal, zone) as hyphen or underscore parts
 (`members-area`, `staff_directory`, `attendee-list`) is refused too. `/about/leadership`, `/about/our-staff`, `/about/members-of-the-board-of-directors` and
-`/community/membership-benefits` pass; `/staff/` and `/attendees` do not. A page address that carries personal wording (`personalCheck` on the path words, query and fragment; a
-phone number or email address in a query value) is refused with the reason "address". The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
+`/community/membership-benefits`, `/about/staff` and `/staff/` pass (a bare "staff" is an ordinary page; `staff-directory`, `staff-list` and `staff-portal` are not); `/attendees`, `/premium/` and `/subscribers/` do not. A page address that carries personal wording is refused with the reason "address" and listed on the terminal like a refused name. Only wording that needs no cue is looked for (a job title in
+a path is not a cue): the contact book's words that are personal wherever they stand, `nameRefuseWords` (except ordinary page names such as profile or bio) and "sober", "N years old", "aged N", "mother of ...", and an
+email address in a query value or the fragment. A run of digits (an id, a date, a CIK) is never read as a phone number. The floor of blocked sites covers LinkedIn under **any suffix** (linkedin.cn, linkedin.co.uk),
 xing, theorg, the archive.today family and the people-search and sales-lead sites we know (the floor names known sites and is **not complete**; LinkedIn look-alikes with a host label `linkedin`, `linked-in` or `linkedln` are
 included). A trusted host is a principal's recorded decision, and the floor still wins: such a host can never be listed in `pressHosts`, `eventHosts` or the regulator hosts (a validation
 error names it, and the build refuses it again), and the build never calls it "a host nobody listed". A stored directory is checked again on every read (address, kind,

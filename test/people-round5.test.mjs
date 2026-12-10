@@ -46,7 +46,7 @@ test('a stored directory with such a name is cleaned on read', () => {
 
 // ---- 2: personal data in a page address --------------------------------------------------------------------------------------------------
 test('personal wording in a page address refuses the source (reason address); ordinary addresses, with dates and ids in them, are not refused', () => {
-  const bad = ['https://acmebank.test/team/robin-example-cancer-survivor-mother-of-three', 'https://acmebank.test/team/jordan-sample?email=jordan%40gmail.com', 'https://acmebank.test/team/x?phone=5551234567', 'https://acmebank.test/team/casey-demo-divorced',
+  const bad = ['https://acmebank.test/team/robin-example-cancer-survivor-mother-of-three', 'https://acmebank.test/team/jordan-sample?email=jordan%40gmail.com', 'https://acmebank.test/team/x?mail=jordan.sample%40acmebank.test', 'https://acmebank.test/team/casey-demo-divorced',
     'https://acmebank.test/bios/pat-example/pregnant-on-maternity', 'https://acmebank.test/team/lee-demo?note=lives+at+42+Elm+Street+with+her+husband'];
   for (const u of bad) assert.equal(addressPersonal(u, R), true, u);
   const good = ['https://acmebank.test/about/leadership', 'https://acmebank.test/news/2026/05/01/acme-names-new-chief-credit-officer', 'https://www.sec.gov/Archives/edgar/data/1234567/000123456726000001/def14a.htm', 'https://acmebank.test/team/robin-example',

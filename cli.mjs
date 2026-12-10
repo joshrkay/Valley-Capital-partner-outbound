@@ -1252,7 +1252,8 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
       const hosts = r.refusedHosts.length ? `\n  Hosts refused (shown once, not stored): ${r.refusedHosts.map((h) => `${h.host} ${h.count} (${reasonWords(h.reason)})`).join('; ')}` : '';
       const titles = r.refusedTitles.length ? `\n  Pages whose title is not a bank job title (shown once, not stored): ${r.refusedTitles.map((t) => `${t.url} ${t.count}`).join('; ')}` : '';
       const names = r.refusedNames.length ? `\n  Pages whose name was refused as not just a name (shown once, not stored): ${r.refusedNames.map((t) => `${t.url} ${t.count}`).join('; ')}` : '';
-      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}${titles}${names}`;
+      const addrs = (r.refusedAddresses ?? []).length ? `\n  Pages whose address holds personal wording (shown once, not stored): ${r.refusedAddresses.map((t) => `${t.url} ${t.count}`).join('; ')}` : '';
+      return `${r.bankName} (${r.institutionKey}): ${r.people} ${r.people === 1 ? 'person' : 'people'} in the directory, ${r.added} new, ${r.onAccount} on an account.${extra.length ? ` ${extra.join(' ')}` : ''}${hosts}${titles}${names}${addrs}`;
     };
     if (sub === 'build' && flags.all) {
       const keys = bankKeysWithAccounts(dir);

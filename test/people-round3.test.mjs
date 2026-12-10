@@ -64,10 +64,10 @@ test('a person suppressed after a build is hidden on read and counted, never nam
   const d2 = structuredClone(d);
   const pat = d2.people.find((p) => p.name === 'Pat Example');
   pat.sources[0].title = 'Chief Credit Officer until June 2024';
-  jordan.sources.push({ ...jordan.sources[0], url: 'https://acmebank.test/staff/leadership' });
+  jordan.sources.push({ ...jordan.sources[0], url: 'https://acmebank.test/employees/leadership' });
   const c = cleanDoc(d2, R);
   assert.ok(!c.people.some((p) => p.name === 'Pat Example'), 'a departed title is hidden on read');
-  assert.ok(!JSON.stringify(c).includes('/staff/'), 'so is a sign-in page');
+  assert.ok(!JSON.stringify(c).includes('/employees/'), 'so is a sign-in page');
 });
 
 // ---- Addresses --------------------------------------------------------------------------------------------------------------------------
@@ -88,16 +88,16 @@ test('an address that holds another address in its path or query is refused: ":/
 const SIGNIN = loadPeopleRules().signInWords;
 test('sign-in and private areas are refused on host labels and whole path segments (a file extension allowed); ordinary pages pass', () => {
   const refuse = ['https://acmebank.test/LOGIN.aspx', 'https://acmebank.test/wp-login.php', 'https://acmebank.test/user/sign_in', 'https://acmebank.test/online-banking/signon', 'https://acmebank.test/auth/', 'https://acmebank.test/team;login',
-    'https://employees.acmebank.test/x', 'https://mail2.acmebank.test/x', 'https://mail.acmebank.test/x', 'https://webmail.acmebank.test/', 'https://owa.acmebank.test/', 'https://portal.acmebank.test/p', 'https://acmebank.test/staff/', 'https://acmebank.test/Staff/',
+    'https://employees.acmebank.test/x', 'https://mail2.acmebank.test/x', 'https://mail.acmebank.test/x', 'https://webmail.acmebank.test/', 'https://owa.acmebank.test/', 'https://portal.acmebank.test/p', 'https://acmebank.test/Employees/',
     'https://acmebank.test/secure/team', 'https://acmebank.test/my-account/x', 'https://acmebank.test/x?next=/login', 'https://acmebank.test/%6Cogin/x', 'https://acmebank.test/oauth/authorize', 'https://acmebank.test/logon.html',
     'https://acmebank.test/login-help.aspx', 'https://acmebank.test/sso/start', 'https://acmebank.test/wp-admin/x', 'https://acmebank.test/accounts/list', 'https://acmebank.test/a/intranet'];
   for (const u of refuse) assert.equal(signInProblem(u, SIGNIN), true, u);
-  const pass = ['https://acmebank.test/about/leadership', 'https://acmebank.test/news/staffing-update', 'https://acmebank.test/about/our-staff', 'https://acmebank.test/team/jordan-sample', 'https://acmebank.test/authors/jordan', 'https://acmebank.test/securely-banking',
+  const pass = ['https://acmebank.test/about/leadership', 'https://acmebank.test/staff/', 'https://acmebank.test/about/staff', 'https://acmebank.test/news/staffing-update', 'https://acmebank.test/about/our-staff', 'https://acmebank.test/team/jordan-sample', 'https://acmebank.test/authors/jordan', 'https://acmebank.test/securely-banking',
     'https://acmebank.test/mailing-address', 'https://acmebank.test/accountability/report', 'https://acmebank.test/portal-news', 'https://staffing.acmebank.test/x'];
   for (const u of pass) assert.equal(signInProblem(u, SIGNIN), false, u);
 });
 test('a sign-in page is refused as a source of any kind and counted as signin', () => {
-  const dir = worldWith([F('A1', 'https://acmebank.test/staff/leadership', 'Avery Demo, Chief Credit Officer', 'Avery Demo', 'Chief Credit Officer'), F('A2', 'https://acmebank.test/about/our-staff', 'Blake Demo, Chief Lending Officer', 'Blake Demo', 'Chief Lending Officer')]);
+  const dir = worldWith([F('A1', 'https://acmebank.test/employees/leadership', 'Avery Demo, Chief Credit Officer', 'Avery Demo', 'Chief Credit Officer'), F('A2', 'https://acmebank.test/about/our-staff', 'Blake Demo, Chief Lending Officer', 'Blake Demo', 'Chief Lending Officer')]);
   const r = build(dir);
   assert.deepEqual(r.doc.people.map((p) => p.name), ['Blake Demo']);
   assert.equal(r.doc.refused.signin, 1);
