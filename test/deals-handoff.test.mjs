@@ -250,7 +250,7 @@ test('the grade module is a pure module: it imports only the deal field rules an
 // The deal modules and the deals pages import only each other, node: modules, and the few non-model, non-sending modules they use today. A new import of a
 // model-facing or sending module (src/gmailsend.mjs, src/model.mjs, src/draft.mjs ...) must fail here. The web's `engine('src/...')` loader is checked the same
 // way: every src path it names must be on the list.
-const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/streets.mjs'];   // src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
+const DEAL_SRC = ['src/deals.mjs', 'src/dealgrade.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/comps.mjs', 'src/underwrite.mjs', 'src/area.mjs', 'src/denver.mjs', 'src/place.mjs', 'src/streets.mjs'];   // src/place.mjs: the pure helpers Denver and Austin share (never src/sources/place.mjs). src/area.mjs: the pure area module (never src/sources/area.mjs, which fetches)
 const IMPORT_OK = new Set([
   ...DEAL_SRC, 'src/store.mjs', 'src/paths.mjs', 'src/loans.mjs', 'src/uow.mjs',                                   // what the engine side imports today
   'web/lib/engine.mjs', 'web/lib/session.mjs', 'web/app/ui.jsx', 'web/lib/deals-ops.mjs', 'web/lib/deals-pages.mjs', 'web/lib/deals-actions.mjs', 'web/lib/deals-view.mjs', 'web/lib/deals-board.mjs', 'web/lib/deals-area.mjs', 'web/lib/deals-denver.mjs',   // the web side
@@ -280,7 +280,7 @@ export function stripComments(text, blank = false) {
   }
   return out;
 }
-const ENGINE_OK = new Set(['src/area.mjs', 'src/denver.mjs', 'src/streets.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
+const ENGINE_OK = new Set(['src/area.mjs', 'src/denver.mjs', 'src/place.mjs', 'src/streets.mjs', 'src/uow.mjs', 'src/store.mjs', 'src/deals.mjs', 'src/dealfields.mjs', 'src/dealstages.mjs', 'src/underwrite.mjs', 'src/comps.mjs', 'src/dealgrade.mjs']);
 
 // The problems in one file's source text: an import (static, or dynamic with a plain string) that is not on the list, a dynamic import or require with
 // an argument that is not a plain string, createRequire or node:module, eval or new Function, an `engine('src/...')` path that is not on the engine list,

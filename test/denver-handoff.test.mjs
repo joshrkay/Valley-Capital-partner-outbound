@@ -85,7 +85,7 @@ test('no source file outside the Denver modules, the unit of work, the command l
   // The Denver modules import no deal module and nothing that sends or calls a model; the pure one does not import the fetching one.
   for (const f of ['src/denver.mjs', 'src/streets.mjs', 'src/sources/denver.mjs']) {
     const imports = [...readFileSync(join(ROOT, f), 'utf8').matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]);
-    assert.ok(imports.every((i) => /^(node:(fs|path|crypto)|\.\/paths\.mjs|\.\.\/store\.mjs|\.\/http\.mjs|\.\/runlog\.mjs|\.\.\/denver\.mjs|\.\/streets\.mjs|\.\.\/streets\.mjs|\.\/denver\.mjs)$/.test(i)), `${f}: ${imports.join(', ')}`);
+    assert.ok(imports.every((i) => /^(node:(fs|path|crypto)|\.\/paths\.mjs|\.\.\/store\.mjs|\.\/http\.mjs|\.\/runlog\.mjs|\.\.\/denver\.mjs|\.\/streets\.mjs|\.\.\/streets\.mjs|\.\/denver\.mjs|\.\/place\.mjs|\.\.\/place\.mjs|\.\/sources\/place\.mjs)$/.test(i)), `${f}: ${imports.join(', ')}`);
     assert.ok(imports.every((i) => !/deal|uow/i.test(i)), `${f} imports a deal module`);
   }
   assert.ok(![...readFileSync(join(ROOT, 'src/denver.mjs'), 'utf8').matchAll(/from\s+'([^']+)'/g)].some((m) => /sources/.test(m[1])), 'the pure module never imports the source module');
