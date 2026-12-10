@@ -464,8 +464,8 @@ export function addressPersonal(url, rules) {
   if (AGE_IN_PATH.test(dpath.replace(/[/_.]+/g, ' ')) || FAMILY_IN_PATH.test(dpath.replace(/[/_.]+/g, ' '))) return true;
   const CONTACT_KEY = /(?:^|[^a-z])(?:phone|tel|telephone|mobile|cell|fax|email|mail|contact)(?:$|[^a-z])/i;
   const PHONE_SHAPE = /^\s*(?:\+\d[\d\s().-]{6,}\d|\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\s*$/;
-  // A contact key refuses only when its value looks like an email address or a phone number (seven or more digits); a phone-shaped value is refused under any key.
-  const looksContact = (d) => contactDetail(d) === 'email' || /^[\s+().\d-]*$/.test(d) && (d.match(/\d/g) ?? []).length >= 7;
+  // A contact key refuses only when its value holds an email address or seven or more digits, whatever stands around them ("tel:+15551234567", "5551234567x12"); a phone-shaped value is refused under any key.
+  const looksContact = (d) => contactDetail(d) === 'email' || (d.match(/\d/g) ?? []).length >= 7;
   for (const [k, v] of u.searchParams.entries()) { const d = decodeFully(v).value; if ((str(d) && CONTACT_KEY.test(k) && looksContact(d)) || PHONE_SHAPE.test(d)) return true; }
   if (values.some((v) => contactDetail(v) === 'email') || /[^\s@/]+@[^\s@/]+/.test(dpath)) return true;
   const noDigits = (t) => spaced(t).split(' ').filter((w) => w && !/\d/.test(w));

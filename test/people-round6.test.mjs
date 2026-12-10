@@ -172,4 +172,6 @@ test('words such as they, recovering, disabled and cancer in a path refuse the p
   assert.equal(addressPersonal(`${B}/news/single-family-lending-head-named`, R), false);
   assert.equal(addressPersonal(`${B}/team/x?contact=board`, R), false);
   assert.equal(addressPersonal(`${B}/team/x?contact=5551234567`, R), true);
+  for (const q of ['?tel=tel:+15551234567', '?phone=5551234567x12', '?mobile=ph-555-123-4567', '?contact=call%20555%20123%204567%20ext%205', '?email=mailto:jordan%40acmebank.test']) assert.equal(addressPersonal(`${B}/team/x${q}`, R), true, q);
+  for (const q of ['?contact=jordan-sample', '?contact=board-2026', '?email=signup']) assert.equal(addressPersonal(`${B}/team/x${q}`, R), false, q);
 });
