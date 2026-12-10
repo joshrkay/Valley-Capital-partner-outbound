@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Command line for the three outbound agents. Prospect data lives in $OUTBOUND_DATA_DIR (outside the repo); nothing here can send a message.
 import { join } from 'node:path';
-import { dataDir } from './src/paths.mjs';
+import { dataDir, insideRepo } from './src/paths.mjs';
 import { loadRules } from './src/rules.mjs';
 import { readJson, readJsonl, writeJson, readText, listFiles, exists, safeId, audit } from './src/store.mjs';
 import { runFdic } from './src/sources/fdic.mjs';
@@ -31,6 +31,7 @@ import { readOpportunities } from './src/opportunities.mjs';
 import { importMaricopa } from './src/origination-assessor.mjs';
 import { importRecordedDebt } from './src/origination-recorded-debt.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
+import { importMarketEvidence } from './src/opportunities-market.mjs';
 import { runScoring } from './src/score.mjs';
 import { listCandidates, getCandidate, promote, dismiss, snooze } from './src/candidates.mjs';
 import { readPaper, renderPaper, paperPath } from './src/paper.mjs';
@@ -67,7 +68,7 @@ import { buildCmbsLinks, readCmbsLinks } from './src/cmbslinks.mjs';
 import { buildLoanIndex, rebuildLoanIndex, readBankLoans, readLoanState, loanEvents, loansPaths, scopeShown, eventShown, allDocuments, DOC_TYPES, STAGES, AMOUNT_BASES, PROPERTY_TYPES, OUT_OF_SCOPE } from './src/loans.mjs';
 import { lookupParcels, parcelReport, parcelReportText, parcelSourceFor, PARCEL_SOURCES } from './src/parcels.mjs';
 import { countySource, countyCoverage } from './src/counties.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, lstatSync } from 'node:fs';
 
 const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE this repository first.
 
@@ -77,6 +78,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -528,13 +530,24 @@ async function main() {
 
   if (cmd === 'opportunities') {
     if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
+    if (sub === 'market-import') {
+      const file=need(flags,'from-file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('The benchmark input file must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let payload;
+      try {
+        const st=lstatSync(file);
+        if(!st.isFile()||st.size>2*1024*1024)throw new Error('file size/type');
+        payload=JSON.parse(readFileSync(file,'utf8'));
+      }catch{throw new Error('The benchmark input must be a regular JSON file no larger than 2 MiB.');}
+      return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
+    }
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'collateral') {
       const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | import-maricopa --file FILE --manifest FILE | import-maricopa-debt --file FILE --manifest FILE');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral --id ID | market-import --from-file PATH --by NAME | import-maricopa --file FILE --manifest FILE | import-maricopa-debt --file FILE --manifest FILE');
     return out(readOpportunities(dir, { rules }));
   }
 
