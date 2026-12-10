@@ -60,7 +60,9 @@ export function applyPatch(deal, patch, { by, now }) {
     let entry = { value: v.value, source: v.source, asOf: v.asOf, rowId: null };
     if (prev) {
       const same = prev.value === v.value, sameLabel = prev.source === v.source && prev.asOf === v.asOf;
-      if (same) entry = { ...prev, source: v.source, asOf: v.asOf };
+      if (same) entry = prev.rowId && prev.source !== v.source
+        ? { ...prev, source: v.source, asOf: v.asOf, rowId: null, copiedFrom: prev.rowId }   // a copied number given another source by hand is no longer the row's
+        : { ...prev, source: v.source, asOf: v.asOf };
       else if (sameLabel && (prev.rowId || prev.copiedFrom)) entry = { value: v.value, source: 'principal_estimate', asOf: today(now), rowId: null, copiedFrom: prev.rowId ?? prev.copiedFrom };   // a copied number the principal changed is now their estimate
     }
     setPath(next, path, entry);
@@ -165,7 +167,7 @@ export function saveRun({ dir, id, by, now = new Date().toISOString(), rules = l
   const run = { schema: SCHEMA, dealId: id, n, ranOn: today(now), at: now, by: who, result };
   writeJson(file, run);
   const bids = Object.values(result.exits ?? {}).filter((e) => e?.ok && e.highestBid > 0).map((e) => e.highestBid);   // a bid at or below zero is not a bid: the list shows "no bid meets the target"
-  const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
+  const latest = { n, ranOn: today(now), at: now, provisional: result.provisional, exitsWorked: result.exitsWorked ?? 0, bidLow: bids.length ? Math.min(...bids) : null, bidHigh: bids.length ? Math.max(...bids) : null };
   writeJson(dealPath(dir, id), { ...deal, runCount: n, latest, updatedAt: nextStamp(deal.updatedAt, now), updatedBy: who });
   return { id, n, provisional: result.provisional };
 }

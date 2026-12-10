@@ -459,3 +459,17 @@ test('an input that is not a number is missing, not a value: nothing in the resu
   assert.ok(!r.inputs.some((i) => !Number.isFinite(i.value)));
   assert.ok(!JSON.stringify(r).includes('NaN'));
 });
+
+test('a modified rate under 1 percent is accepted, and the run and the page warn that 0.05 may have meant 5 percent', () => {
+  const [label, unit, , opts] = ASSUMPTIONS.modRate;
+  assert.deepEqual(parseOverride(unit, '0.05', label, opts), { ok: true, value: 0.0005 }, 'kept: a forbearance rate can be near zero');
+  const d = hotel(); d.overrides.modRate = OV(0.0005);
+  const r = run(d);
+  assert.ok(r.warnings.includes('The modified rate is 0.05 percent. If you meant 5 percent, type 5.'));
+  assert.equal(r.exits.modify.ok, true);
+  assert.deepEqual(run(hotel()).warnings.filter((w) => /modified rate/.test(w)), []);
+  const zero = hotel(); zero.overrides.modRate = OV(0);
+  assert.deepEqual(run(zero).warnings.filter((w) => /modified rate/.test(w)), [], 'zero is a real choice and is not second-guessed');
+  const one = hotel(); one.overrides.modRate = OV(0.01);
+  assert.deepEqual(run(one).warnings.filter((w) => /modified rate/.test(w)), []);
+});

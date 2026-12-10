@@ -7,7 +7,7 @@ import { makeDir, put } from './kit.mjs';
 import { readJson } from '../src/store.mjs';
 import { LOADS, withUnitOfWork, snapshotFromDir, applyPlanToDir, dealStartLoads, dealLoads, dealShowLoads } from '../src/uow.mjs';
 import { createDeal, saveInputs, saveRun, readDeal, readRuns, listDeals, startFromRow, parseForm, applyPatch, summaryOf, dealPath, runPath, newDealId, rowKind } from '../src/deals.mjs';
-import { validateDeal, titleOf } from '../src/dealfields.mjs';
+import { validateDeal, titleOf, FIELD_BY_PATH, parseField, parseOverride } from '../src/dealfields.mjs';
 import { ASSUMPTIONS, loadUnderwriting } from '../src/underwrite.mjs';
 import { S, TODAY } from './deal-kit.mjs';
 
@@ -391,7 +391,7 @@ test('the latest run in the list holds only real bids: a bid at or below zero is
   saveRun({ dir, id: two, by: BY, now: NOW, rules });
   const l2 = readDeal(dir, two).latest;
   assert.deepEqual([l2.bidLow, l2.bidHigh], [null, null]);
-  assert.deepEqual(Object.keys(l2).sort(), ['at', 'bidHigh', 'bidLow', 'n', 'provisional', 'ranOn']);
+  assert.deepEqual(Object.keys(l2).sort(), ['at', 'bidHigh', 'bidLow', 'exitsWorked', 'n', 'provisional', 'ranOn']);
   assert.doesNotThrow(() => validateDeal(readDeal(dir, two)));
 });
 
@@ -403,7 +403,7 @@ test('the record closes startedFrom and latest like every other level', () => {
   assert.throws(() => validateDeal({ ...d, startedFrom: { ...d.startedFrom, party: 'x' } }), /startedFrom has a field "party"/);
   assert.throws(() => validateDeal({ ...d, startedFrom: { kind: 'rumour', rowId: 'x:1' } }), /unknown kind of row/);
   assert.throws(() => validateDeal({ ...d, startedFrom: { kind: 'cmbs', rowId: 'has spaces' } }), /row id that is not valid/);
-  const latest = { n: 1, ranOn: '2026-12-10', at: NOW, provisional: true, bidLow: 5, bidHigh: 6 };
+  const latest = { n: 1, ranOn: '2026-12-10', at: NOW, provisional: true, exitsWorked: 3, bidLow: 5, bidHigh: 6 };
   assert.doesNotThrow(() => validateDeal({ ...d, latest }));
   assert.throws(() => validateDeal({ ...d, latest: { ...latest, owner: 'x' } }), /latest has a field "owner"/);
   assert.throws(() => validateDeal({ ...d, latest: { ...latest, bidLow: -5 } }), /bid above zero or empty/);
@@ -421,4 +421,49 @@ test('the deal\'s updatedAt changes on every write, even two in one millisecond,
   const stamps = new Set([readDeal(dir, id).updatedAt]);
   for (const city of ['Aton', 'Beton', 'Ceton']) { saveInputs({ dir, id, by: BY, now: NOW, patch: { property: { city } } }); stamps.add(readDeal(dir, id).updatedAt); }
   assert.equal(stamps.size, 4);
+});
+
+test('a run where no way out could be worked out is saved as a true record, and says how many exits were worked out: none', () => {
+  const dir = makeDir();
+  const { id } = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420' } } });
+  const r = saveRun({ dir, id, by: BY, now: NOW, rules });
+  assert.equal(r.n, 1);
+  const run = readRuns(dir, id)[0].result;
+  assert.equal(run.exitsWorked, 0);
+  assert.ok(Object.values(run.exits).every((e) => e.ok === false));
+  const l = readDeal(dir, id).latest;
+  assert.deepEqual([l.exitsWorked, l.bidLow, l.bidHigh], [0, null, null]);
+  // A deal that can be worked out says three; one with a negative exit still counts it as worked out.
+  const full = createDeal({ dir, by: BY, now: NOW, patch: { property: { type: 'hospitality', metro: '12420' }, overrides: { fcStateLegal: 8500000 },
+    sourced: { 'property.size': { value: 100, source: 'broker', asOf: '2026-11-01' }, 'loan.balance': { value: 9000000, source: 'bank_tape', asOf: '2026-11-01' }, 'loan.rate': { value: 0.065, source: 'bank_tape', asOf: '2026-11-01' }, 'income.noi': { value: 1200000, source: 'broker', asOf: '2026-11-01' } } } }).id;
+  saveRun({ dir, id: full, by: BY, now: NOW, rules });
+  assert.equal(readDeal(dir, full).latest.exitsWorked, 3);
+  assert.throws(() => validateDeal({ ...readDeal(dir, full), latest: { ...readDeal(dir, full).latest, exitsWorked: 4 } }), /how many ways out/);
+});
+
+test('a rate below 1 percent that the field could not take at 100 times as much gets no hint, only the plain refusal', () => {
+  const rate = FIELD_BY_PATH['loan.rate'];
+  assert.equal(parseField(rate, '0.5').reason, 'Interest rate: a rate below 1 percent is not accepted in this field.');
+  assert.equal(parseField(rate, '0.065').reason, 'Interest rate: 0.065 percent is below 1 percent, which is almost always a decimal typed by mistake. Type 6.5 for 6.5 percent.');
+  assert.equal(parseField(rate, '0.25').reason, 'Interest rate: 0.25 percent is below 1 percent, which is almost always a decimal typed by mistake. Type 25 for 25 percent.', '25 percent is the field\'s own highest');
+  assert.match(parseField(rate, '0.2501').reason, /^Interest rate: a rate below 1 percent is not accepted in this field\.$/);
+  assert.equal(parseField(rate, '0').reason, 'Interest rate: a rate below 1 percent is not accepted in this field.');
+  // An assumption's own maximum is 100 percent, so its hint stays up to 1.
+  assert.match(parseOverride('percent', '0.9', 'Target', { minPct: 0.01 }).reason, /Type 90 for 90 percent\.$/);
+});
+
+test('a copied number whose source is changed by hand is no longer the row\'s: the row id is cleared and kept as copiedFrom', () => {
+  const dir = cmbsDir();
+  const { id } = startFromRow({ dir, rowId: CMBS_KEY, by: BY, now: NOW });
+  const before = readDeal(dir, id);
+  assert.equal(before.loan.balance.rowId, CMBS_KEY);
+  const c = unchangedSave(dir, id, { 's:loan.balance': 'broker' });
+  assert.equal(c.out.changed, true);
+  assert.deepEqual(c.after.loan.balance, { value: 5400000, source: 'broker', asOf: '2026-10-31', rowId: null, copiedFrom: CMBS_KEY });
+  assert.deepEqual(c.after.loan.rate, before.loan.rate, 'the other numbers are untouched');
+  // Changing only the date keeps the row (same source, same value); a second hand change keeps the first row's id as copiedFrom.
+  const d = unchangedSave(dir, id, { 'd:loan.rate': '2026-11-15' });
+  assert.deepEqual(d.after.loan.rate, { ...before.loan.rate, asOf: '2026-11-15' });
+  const e = unchangedSave(dir, id, { 's:loan.balance': 'bank_tape' });
+  assert.deepEqual(e.after.loan.balance, { value: 5400000, source: 'bank_tape', asOf: '2026-10-31', rowId: null, copiedFrom: CMBS_KEY });
 });

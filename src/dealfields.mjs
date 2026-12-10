@@ -116,7 +116,7 @@ export function parseField(field, raw, { now = '2100-01-01' } = {}) {
     default: return no(`${label}: unknown kind of field.`);
   }
   if (!r.ok) return r;
-  if (field.minBelievable !== undefined && r.value < field.minBelievable) return tooLowPercent(label, raw, field.minBelievable);
+  if (field.minBelievable !== undefined && r.value < field.minBelievable) return tooLowPercent(label, raw, field.minBelievable, field.max ?? 1);
   if (field.min !== undefined && r.value < field.min) return no(`${label}: ${field.kind === 'percent' ? `${(field.min * 100).toFixed(2).replace(/\.?0+$/, '')} percent` : field.min} is the lowest accepted.`);
   if (field.max !== undefined && r.value > field.max) return no(`${label}: ${field.kind === 'percent' ? `${field.max * 100} percent` : field.max} is the most accepted.`);
   return r;
@@ -160,10 +160,13 @@ export function typedAssumption(unit, v) {
   return String(v);
 }
 // The sentence for a percentage below its believable lowest: it says how to type it.
-function tooLowPercent(label, raw, minPct) {
+// `maxFrac`: the field's own highest value as a decimal. The hint (type 100 times as much) is given only when it is a value the field accepts; otherwise the
+// sentence says plainly that a value this low is not accepted here.
+function tooLowPercent(label, raw, minPct, maxFrac = 1) {
   const n = Number(String(raw).replace(/%$/, '').trim());
-  const hint = n > 0 && n * 100 <= 100 ? ` Type ${Number((n * 100).toFixed(4))} for ${Number((n * 100).toFixed(4))} percent.` : ` Type it as people write it, such as ${Number((minPct * 100 * 6.5).toFixed(2))} for ${Number((minPct * 100 * 6.5).toFixed(2))} percent.`;
-  return no(`${label}: ${n} percent is below ${Number((minPct * 100).toFixed(4))} percent, which is almost always a decimal typed by mistake.${hint}`);
+  const hinted = Number((n * 100).toFixed(4));
+  if (!(n > 0 && hinted / 100 <= maxFrac)) return no(`${label}: a rate below ${Number((minPct * 100).toFixed(4))} percent is not accepted in this field.`);
+  return no(`${label}: ${n} percent is below ${Number((minPct * 100).toFixed(4))} percent, which is almost always a decimal typed by mistake. Type ${hinted} for ${hinted} percent.`);
 }
 
 // ---- Assumption overrides ---------------------------------------------------------------------------------------------------------
@@ -241,7 +244,8 @@ export function validateDeal(d, { catalogue = null } = {}) {
   }
   if (d.latest !== null && d.latest !== undefined) {
     const l = d.latest;
-    closed(l, ['n', 'ranOn', 'at', 'provisional', 'bidLow', 'bidHigh'], 'latest');
+    closed(l, ['n', 'ranOn', 'at', 'provisional', 'exitsWorked', 'bidLow', 'bidHigh'], 'latest');
+    if (!Number.isInteger(l.exitsWorked) || l.exitsWorked < 0 || l.exitsWorked > 3) bad('latest does not say how many ways out were worked out.');
     if (!Number.isInteger(l.n) || l.n < 1) bad('latest has no run number.');
     if (!validYmd(l.ranOn)) bad('latest has no valid run date.');
     if (l.at !== undefined && (typeof l.at !== 'string' || Number.isNaN(Date.parse(l.at)))) bad('latest has no valid save time.');

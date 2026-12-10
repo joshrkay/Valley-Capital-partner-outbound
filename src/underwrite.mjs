@@ -290,6 +290,8 @@ export function underwrite({ deal, rules, now }) {
     const { balance, claim, claimIsOwed } = owedInfo();
     const H = A('modHoldMonths'), rate = A('modRate'), fixed = A('modFixedCost'), serv = A('modServicingPct');
     if (H < 1) cannot('the months held must be at least 1');
+    // The modified rate has no floor (a forbearance can be near zero), but 0.05 meaning 5 percent is the same slip as elsewhere: say so, and keep the value.
+    if (rate > 0 && rate < 0.01) warnings.push(`The modified rate is ${Number((rate * 100).toFixed(4))} percent. If you meant ${Number((rate * 100 * 100).toFixed(4))} percent, type ${Number((rate * 100 * 100).toFixed(4))}.`);
     R_();
     const c = ncf();
     const coupon = Math.min(balance * rate, Math.max(c.ncf, 0)) / 12;
@@ -344,6 +346,7 @@ export function underwrite({ deal, rules, now }) {
     const base = {
       ranOn: now, deal: { id: deal.id, type, state, metro: deal.property?.metro ?? null },
       notes: ['Unlevered: returns are before any borrowing.', 'Highest bid that still meets the target return under these assumptions. This is arithmetic on stated assumptions, not a recommendation.'],
+      exitsWorked: early ? 0 : [dpo, modify, foreclose].filter((e) => e.ok).length,
       inputs: [...inputs.values()], assumptions, fixedRules, provisional: provisionalBecause.length > 0, provisionalBecause, warnings,
     };
     if (early) return { ...base, ...early, values: null, position: null, exits: null, grid: null };
