@@ -6,7 +6,7 @@ How the firm gets property-record data, county by county, starting with **Marico
 - **Seen**: the official page's text, read through search results.
 - **Unconfirmed**.
 
-No prospect data is in this file: no borrower, owner or lender names.
+No prospect data is in this file: no borrower, owner or lender names. The [2026-12-10 property-first source audit](origination-source-audit.md) extends this work to every county in the current metro list and records separate permissions and evidence gates for assessor and recorder imports.
 
 ## 1. Why the county is the unit
 
@@ -117,8 +117,8 @@ Counsel reviews it before signing (D8).
 The adapter is built against the bulk feed's real file layout once the Recorder sends it. Until then, the legacy search is used only with the Recorder's written permission.
 
 ### Pinal County (Phoenix metro)
-- **Recorder:** Acclaim, searchable by document type. Images are watermarked unofficial copies; $1 a page for copies. Seen.
-- **Assessor:** no official free bulk file. A public parcel map service exists. Seen.
+- **Recorder:** Acclaim search was Seen in November; use of that search is not approved. **Update 2026-12-10 (Seen):** the [Recorder's official commercial copy schedule](https://explore.pinal.gov/812/Copy-Image-Service-Fee-Schedule) lists a CD/FTP product at $150/month for recorded instruments and $25/month for property-value affidavits; individual copies remain $1/page. Scope, history, delivery, agreement and field layout are not confirmed.
+- **Assessor:** no official free bulk file found. The [CAMA office explicitly handles commercial-use requests](https://www.pinal.gov/565/CAMA-Data-Requests) by quote (Seen 2026-12-10). A public parcel map service exists; it is not a commercial-use clearance. Both routes remain blocked pending the required Arizona commercial-purpose statement, counsel and a principal's decision; nothing bought or activated.
 - Small next to Maricopa; it follows once Maricopa works.
 
 ## 4. The city layer: Phoenix first
