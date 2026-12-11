@@ -32,9 +32,9 @@ export function stabilizationCase({asIsValue,assumptions:a,hurdle}) {
  return {ok:true,stabilizedValue:cents(stabilized),nominalNetValue:cents(proceeds-a.capitalCost-a.monthlyCarry*a.months),presentValue:cents(pv),presentValueVsAsIs:cents(pv-asIsValue),assumptions:{targetAnnualNcf:a.targetAnnualNcf,exitCapRate:a.exitCapRate,months:a.months,capitalCost:a.capitalCost,monthlyCarry:a.monthlyCarry,sellingCostRate:a.sellingCostRate},caveat:'Hypothetical property ownership case only. Does not establish title, entitlement to upside, note recovery or feasibility.'};
 }
 const SCENARIOS=['dpo','modify','foreclose'];
-export function recoveryComparison({exits,probabilities,hurdle,price}) {
+export function recoveryComparison({exits,probabilities,hurdle,price,acquisitionCost=0}) {
  if(!finite(hurdle,0,1)||!probabilities||Object.keys(probabilities).length!==SCENARIOS.length||!SCENARIOS.every(k=>finite(probabilities[k],0,1))||Math.abs(SCENARIOS.reduce((s,k)=>s+probabilities[k],0)-1)>1e-8)return fail('Explicit mutually exclusive recovery probabilities totaling one and a common hurdle are required.');
- if(price!==null&&price!==undefined&&!finite(price,1))return fail('An assumed acquisition price must be positive.');
+ if(!finite(acquisitionCost)||price!==null&&price!==undefined&&!finite(price,1))return fail('An assumed acquisition price must be positive.');
  const scenarios=[];
  for(const key of SCENARIOS){
   const probability=probabilities[key],exit=exits?.[key];
@@ -44,7 +44,7 @@ export function recoveryComparison({exits,probabilities,hurdle,price}) {
   let peak=null,net=null;
   if(price!=null){
    // Conservative peak funding: costs in a month occur before receipts.
-   let cash=-price;peak=price;
+   let cash=-price-acquisitionCost;peak=price+acquisitionCost;
    for(let m=0;m<=exit.months;m++){
     const flows=exit.flows.filter(f=>f.month===m);
     cash+=flows.filter(f=>f.amount<0).reduce((s,f)=>s+f.amount,0);peak=Math.max(peak,-cash);
@@ -55,14 +55,15 @@ export function recoveryComparison({exits,probabilities,hurdle,price}) {
   scenarios.push({key,probability,months:exit.months,pv,peak,net});
  }
  const expected=scenarios.reduce((s,x)=>s+x.probability*x.pv,0),worst=Math.min(...scenarios.map(x=>x.pv));
- return {ok:true,probabilityBasis:'hypothetical',indicativeCeiling:cents(expected),noPositiveCeiling:expected<=0,expectedMonths:r6(scenarios.reduce((s,x)=>s+x.probability*x.months,0)),price:price??null,
-  expectedNpv:price==null?null:cents(expected-price),worstNpv:price==null?null:cents(worst-price),probabilityNegativeNpv:price==null?null:r6(scenarios.filter(x=>x.pv<price).reduce((s,x)=>s+x.probability,0)),
+ return {ok:true,probabilityBasis:'hypothetical',indicativeCeiling:cents(expected-acquisitionCost),noPositiveCeiling:expected-acquisitionCost<=0,expectedMonths:r6(scenarios.reduce((s,x)=>s+x.probability*x.months,0)),price:price??null,acquisitionCost,
+  expectedNpv:price==null?null:cents(expected-price-acquisitionCost),worstNpv:price==null?null:cents(worst-price-acquisitionCost),probabilityNegativeNpv:price==null?null:r6(scenarios.filter(x=>x.pv<price+acquisitionCost).reduce((s,x)=>s+x.probability,0)),
   worstCapitalAtRisk:price==null?null:cents(Math.max(...scenarios.map(x=>x.peak))),
   worstNominalNet:price==null?null:cents(Math.min(...scenarios.map(x=>x.net))),
-  scenarios:scenarios.map(x=>({key:x.key,probability:x.probability,months:x.months,presentValue:cents(x.pv),npv:price==null?null:cents(x.pv-price),peakFunding:cents(x.peak??NaN),nominalNet:cents(x.net??NaN)})),
+  scenarios:scenarios.map(x=>({key:x.key,probability:x.probability,months:x.months,presentValue:cents(x.pv),npv:price==null?null:cents(x.pv-price-acquisitionCost),peakFunding:cents(x.peak??NaN),nominalNet:cents(x.net??NaN)})),
   caveat:'Scenario-weighted PV using stated assumptions, not calibrated probability, quoted price, expected IRR or purchase recommendation.'};
 }
-export function rankInstitutionalOpportunities(rows,hurdle){
+export function rankInstitutionalOpportunities(rows,hurdle,riskLimits=null){
+ if(riskLimits!==null&&(!finite(riskLimits.maxNegativeNpvProbability,0,1)||!finite(riskLimits.maxWorstNpvLossPerCapital,0,10)||!finite(riskLimits.maxExpectedMonths,1,360)))throw new Error('Invalid explicit comparison risk limits.');
  const counts=new Map(),ids=new Map();
  for(const r of rows){counts.set(r.loanId,(counts.get(r.loanId)??0)+1);ids.set(r.id,(ids.get(r.id)??0)+1);}
  const ranked=[],excluded=[];
@@ -73,6 +74,7 @@ export function rankInstitutionalOpportunities(rows,hurdle){
   else if(r.route?.status!=='qualified'||!r.route.accountId)reason='no current verified institutional route';
   else if(!finite(hurdle,0,1)||r.hurdle!==hurdle||!e?.ok||!finite(e.expectedNpv,-1e12)||!finite(e.worstNpv,-1e12)||!finite(e.worstCapitalAtRisk,1))reason='not comparable at the common hurdle and assumed price';
   else if(e.expectedNpv<=0)reason='nonpositive modeled NPV at assumed price';
+  else if(riskLimits&&(!finite(e.probabilityNegativeNpv,0,1)||!finite(e.expectedMonths,1,360)||e.probabilityNegativeNpv>riskLimits.maxNegativeNpvProbability||Math.max(0,-e.worstNpv)/e.worstCapitalAtRisk>riskLimits.maxWorstNpvLossPerCapital||e.expectedMonths>riskLimits.maxExpectedMonths))reason='outside explicitly stated modeled downside or duration limits';
   if(reason){excluded.push({id:r.id,reason});continue;}
   ranked.push({id:r.id,loanId:r.loanId,accountId:r.route.accountId,expectedNpv:e.expectedNpv,worstNpv:e.worstNpv,worstCapitalAtRisk:e.worstCapitalAtRisk,expectedNpvPerCapital:r6(e.expectedNpv/e.worstCapitalAtRisk),expectedMonths:e.expectedMonths??null,probabilityNegativeNpv:e.probabilityNegativeNpv??null});
  }
@@ -80,5 +82,5 @@ export function rankInstitutionalOpportunities(rows,hurdle){
  const groups=new Map();
  for(const r of ranked){const g=groups.get(r.accountId)??{accountId:r.accountId,opportunities:0,expectedNpv:0,worstCapitalAtRisk:0,worstNpv:0};g.opportunities++;g.expectedNpv+=r.expectedNpv;g.worstCapitalAtRisk+=r.worstCapitalAtRisk;g.worstNpv+=r.worstNpv;groups.set(r.accountId,g);}
  const institutions=[...groups.values()].map(g=>({...g,expectedNpv:cents(g.expectedNpv),worstNpv:cents(g.worstNpv),worstCapitalAtRisk:cents(g.worstCapitalAtRisk),expectedNpvPerCapital:r6(g.expectedNpv/g.worstCapitalAtRisk)})).sort((a,b)=>b.expectedNpvPerCapital-a.expectedNpvPerCapital||b.expectedNpv-a.expectedNpv||a.accountId.localeCompare(b.accountId));
- return {ranked,excluded,institutions,caveat:'Principal-only hypothetical comparison; summed peak funding is conservative, not portfolio optimization. No seller willingness, send permission, or actual deal availability implied.'};
+ return {ranked,excluded,institutions,riskLimits,caveat:'Principal-only hypothetical comparison; summed peak funding is conservative, not portfolio optimization. No seller willingness, send permission, or actual deal availability implied.'};
 }

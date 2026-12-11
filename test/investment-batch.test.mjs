@@ -25,3 +25,28 @@ test('batch refuses duplicate IDs and stale assumption package',()=>{
  assert.throws(()=>analyzeInvestmentBatch({dir,request:{schema:1,hurdle:.2,assumptionsAsOf:'2026-12-11',cases:[c,c]},now}),/duplicate/);
  assert.throws(()=>analyzeInvestmentBatch({dir,request:{schema:1,hurdle:.2,assumptionsAsOf:'2026-10-01',cases:[c]},now}),/dated/);
 });
+
+import {startFromRow} from '../src/deals.mjs';
+import {ruleValuePaths} from '../src/underwrite.mjs';
+import {loadCollateralRubric} from '../src/opportunities-collateral.mjs';
+import {reviewOpportunity} from '../src/opportunities-qualification.mjs';
+test('current reviewed CMBS loan can rank; partial-period NOI, stale qualification, and absent acquisition costs cannot',()=>{
+ const dir=makeDir(),key='cmbs:1111111:3',accountId='example-servicer';
+ const property={name:'Invented Hotel',metro:{cbsa:'38060'},sector:'hospitality',state:'AZ',units:100,noi:1000000,reportedFinancials:{noiUsd:1000000,statementFrom:'2025-12-01',statementTo:'2026-11-30',noiMethod:'CREFC'}};
+ const loan={key,cik:'1111111',assetNumber:'3',assetLevel:true,period:'2026-11-30',balance:7150000,rate:.06,paymentStatus:{code:'3'},specialServicingSince:'2026-09-30',specialServicer:'Example Servicer LLC',specialServicerMatched:true,properties:[property],_source:{source:'edgar',endpoint:'ABS-EE 0001111111-26-000001 exh_102.xml',fetchedAt:'2026-12-01T00:00:00Z'}};
+ writeJson(join(dir,'sources','edgar','loans.json'),{[key]:loan});
+ writeJson(join(dir,'accounts',accountId+'.json'),{id:accountId,name:'Example Servicer LLC',type:'servicer',sectors:['hospitality'],person:{name:'Named Example'}});
+ const {id}=startFromRow({dir,rowId:key,by:'Example Principal',now:now.toISOString()});
+ const rubric=loadCollateralRubric();rubric.approval={version:rubric.version,by:'Example Principal',on:'2026-12-05'};
+ const e=(documentRef,sourceKind='public_record')=>({documentRef,sourceKind,asOf:'2026-12-06'});
+ const review={criteria:{location:{decision:'fit',...e('LOC')},property:{decision:'fit',...e('PROP')},liquidity:{decision:'fit',...e('LIQ','market_report')},economics:{decision:'fit',...e('ECON','bank_tape')}},loanReviewed:true,lien:{position:'first',...e('LIEN','title_report')},route:{accountId,role:'special-servicer',...e('SERV','servicing_document')},validThrough:'2026-12-20'};
+ assert.equal(reviewOpportunity({dir,id,input:review,by:'Reviewing Principal',rubric,now}).status,'qualified');
+ const underwriting=loadUnderwriting();underwriting.confirmed=[...ruleValuePaths(underwriting)];
+ const c={id,price:100000,acquisitionCost:10000,probabilities:{dpo:1,modify:0,foreclose:0}};
+ const request={schema:1,hurdle:.2,assumptionsAsOf:'2026-12-11',cases:[c]};
+ const report=()=>analyzeInvestmentBatch({dir,request,rubric,underwriting,now});
+ assert.equal(report().cases[0].annualIncomeBasis,'reported-annual');assert.equal(report().comparison.institutions[0].accountId,accountId);
+ delete c.acquisitionCost;assert.equal(report().comparison.ranked.length,0);c.acquisitionCost=10000;
+ writeJson(join(dir,'sources','edgar','loans.json'),{[key]:{...loan,properties:[{...property,reportedFinancials:{...property.reportedFinancials,statementFrom:'2026-07-01'}}]}});
+ assert.equal(report().cases[0].annualIncomeBasis,'unresolved');assert.equal(report().comparison.ranked.length,0);
+});

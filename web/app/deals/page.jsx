@@ -21,6 +21,7 @@ export default async function Deals({ searchParams }) {
       <div className="page">
         <Note tone="info" role="note"><span>Returns here are before any borrowing (unlevered). Every assumption comes from <code>underwriting.json</code>, where each number is a placeholder until a principal confirms it, and can be changed for one deal. A deal never holds a borrower&apos;s or owner&apos;s name.</span></Note>
 
+        <p><a href="/deals/investment">Investment analysis and institutional comparison →</a></p>
         <Board d={d} />
 
         <section className="sec" aria-labelledby="h-new">

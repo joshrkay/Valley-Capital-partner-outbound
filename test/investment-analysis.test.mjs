@@ -33,3 +33,10 @@ test('comparison never ranks duplicate loan identities or unverified/incomplete/
  const r=rankInstitutionalOpportunities([{...base,id:'a',loanId:'loan-1'},{...base,id:'b',loanId:'loan-2',recovery:{...base.recovery,expectedNpv:20}},{...base,id:'c',loanId:'loan-3',route:{status:'research-lead'}},{...base,id:'d',loanId:'loan-4',provisional:true},{...base,id:'e',loanId:'loan-5'},{...base,id:'f',loanId:'loan-5'}],.2);
  assert.deepEqual(r.ranked.map(x=>x.id),['b','a']);assert.equal(r.institutions[0].opportunities,2);assert.equal(r.institutions[0].expectedNpv,29);assert.equal(r.excluded.length,4);
 });
+test('explicit downside and duration constraints exclude a high modeled expected NPV',()=>{
+ const r=recoveryComparison({exits,probabilities:{dpo:.4,modify:.3,foreclose:.3},hurdle:.2,price:70,acquisitionCost:5});
+ assert.equal(r.indicativeCeiling,74);assert.equal(r.expectedNpv,4);assert.equal(r.worstNpv,-45);assert.equal(r.worstCapitalAtRisk,95);
+ const row={id:'a',loanId:'loan-1',hurdle:.2,recovery:r,route:{status:'qualified',accountId:'bank-a'},provisional:false};
+ const ranked=rankInstitutionalOpportunities([row],.2,{maxNegativeNpvProbability:.2,maxWorstNpvLossPerCapital:.6,maxExpectedMonths:30});
+ assert.equal(ranked.ranked.length,0);assert.match(ranked.excluded[0].reason,/downside/);
+});

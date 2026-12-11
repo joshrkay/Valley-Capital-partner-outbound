@@ -140,3 +140,21 @@ test('pilot accepts a same-day actual bank review, not a suppressed or stale ban
  writeJson(join(dir,'suppression.json'),{entries:[{type:'institution',value:account.name}]});
  assert.equal(metric().valid,0);
 }));
+
+import {startRecordedInvestmentDeal,analyzeInvestmentBatch} from '../src/investment-batch.mjs';
+import {saveInputs} from '../src/deals.mjs';
+import {loadUnderwriting,ruleValuePaths} from '../src/underwrite.mjs';
+test('verified recorded bank note starts an exact deal and can enter private investment comparison; suppression removes route',()=>run(dir=>{
+ assert.equal(save(dir).status,'qualified');
+ assert.deepEqual(startRecordedInvestmentDeal({dir,id,by:'Synthetic Principal',...opts}),{id,created:true});
+ assert.deepEqual(startRecordedInvestmentDeal({dir,id,by:'Synthetic Principal',...opts}),{id,created:false});
+ const d=readJson(join(dir,'deals',id+'.json'));assert.equal(d.startedFrom.rowId,loanRef);
+ saveInputs({dir,id,by:'Synthetic Principal',now:now.toISOString(),patch:{sourced:{'property.size':{value:100,source:'bank_tape',asOf:identityToday},'income.noi':{value:1200000,source:'bank_tape',asOf:identityToday}}}});
+ const underwriting=loadUnderwriting();underwriting.confirmed=[...ruleValuePaths(underwriting)];
+ const begin=new Date(Date.parse(identityToday)-364*86400000).toISOString().slice(0,10);
+ const request={schema:1,hurdle:.2,assumptionsAsOf:identityToday,cases:[{id,kind:'recorded',price:100000,acquisitionCost:1000,probabilities:{dpo:1,modify:0,foreclose:0},annualIncome:{value:1200000,start:begin,end:identityToday,sourceRef:'SYNTH-NOI'}}]};
+ const report=()=>analyzeInvestmentBatch({dir,request,underwriting,...opts});
+ assert.equal(report().comparison.institutions[0].accountId,account.id);
+ writeJson(join(dir,'suppression.json'),{entries:[{type:'institution',value:account.name}]});
+ assert.equal(report().comparison.ranked.length,0);
+}));
