@@ -28,10 +28,14 @@ import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
 import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
+import { importMaricopaSales,readMaricopaSales } from './src/maricopa-sales-layout.mjs';
+import { normalizeMaricopaRaw } from './src/maricopa-raw-layout.mjs';
 import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
 import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
-import { countyRolloutReport } from './src/opportunities-rollout.mjs';
+import { reviewLoanIdentity,readLoanIdentity } from './src/origination-identity.mjs';
+import { countyRolloutReport,recordRolloutProof,approveCountyRollout } from './src/opportunities-rollout.mjs';
 import { collateralReview } from './src/opportunities-collateral.mjs';
+import { readRecordedQualification, reviewRecordedOpportunity } from './src/opportunities-recorded-qualification.mjs';
 import { readQualification, reviewOpportunity } from './src/opportunities-qualification.mjs';
 import { importMarketEvidence } from './src/opportunities-market.mjs';
 import { freezeCoveragePilot, recordCoverageWeek, coveragePilotReport } from './src/opportunities-pilot.mjs';
@@ -78,18 +82,28 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
   outbound opportunities list                    private, read-only property-first research leads from stored data
+  outbound opportunities preflight-maricopa-sales --file FILE --manifest FILE   counts-only R102 preflight, no write
+  outbound opportunities import-maricopa-sales --file FILE --manifest FILE      rights-gated R102 offline evidence
+  outbound opportunities sales-evidence                                         private exact parcel sale context
+  outbound opportunities normalize-maricopa-raw --file FILE --manifest FILE --out FILE   authorized raw layout preflight; no import
   outbound opportunities import-maricopa --file FILE --manifest FILE   approved offline assessor pilot only; counts-only receipt
   outbound opportunities import-maricopa-debt --file FILE --manifest FILE   approved offline recorder pilot only; counts-only receipt
   outbound opportunities import-pinal --file FILE --manifest FILE      separately approved offline Pinal assessor pilot
   outbound opportunities import-pinal-debt --file FILE --manifest FILE separately approved offline Pinal recorder pilot
+  outbound opportunities rollout-proof --file PATH --by NAME
+  outbound opportunities rollout-approve --county FIPS --proof SHA --assessment SHA --by NAME
   outbound opportunities rollout-report       counts-only county readiness, no source activation
   outbound opportunities collateral --id ID      privately review one lead with stored deal and area evidence
+  outbound opportunities recorded-qualification [--id REVIEW_ID]   private bank and REO review
+  outbound opportunities recorded-qualify --id REVIEW_ID --file FILE --by NAME  principal evidence review
   outbound opportunities qualification --id REVIEW_ID       private evidence and existing institutional route
   outbound opportunities qualify --id REVIEW_ID --file FILE --by NAME   save a documented principal review
   outbound opportunities market-import --from-file PATH --by NAME   import manually approved published aggregate benchmarks
   outbound opportunities pilot-freeze --file PATH --by NAME        freeze the private measurement cohort before the four-week window
   outbound opportunities pilot-week --file PATH --by NAME          record one immutable reviewed source/week observation snapshot
   outbound opportunities pilot-report                              counts-only public-data and vendor-sample comparison
+  outbound opportunities identity-review --file PATH --by NAME    review authorized exact private parcel/loan crosswalk
+  outbound opportunities identity-show --loan REF                 private verified identity and current basis; no outreach
 
   outbound research run --account ID [--dry-run] [--retrieval anthropic|perplexity]  Agent 2: deep web research and a verified brief (costs money; --dry-run shows the request)
   outbound research show --account ID             print the brief
@@ -540,11 +554,21 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if(sub==='identity-show')return out(readLoanIdentity({dir,loanRef:need(flags,'loan'),config:rules.config}));
+    if(sub==='identity-review'){
+      const file=need(flags,'file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Identity evidence input must be outside both the repository and OUTBOUND_DATA_DIR.');
+      let input;
+      try{const st=lstatSync(file);if(!st.isFile()||st.size>2*1024*1024)throw new Error();input=JSON.parse(readFileSync(file,'utf8'));}
+      catch{throw new Error('Identity input must be a regular JSON file no larger than 2 MiB.');}
+      return out(reviewLoanIdentity({dir,input,by:need(flags,'by'),config:rules.config}));
+    }
+    if(sub==='rollout-approve')return out(approveCountyRollout({dir,rules,county:need(flags,'county'),by:need(flags,'by'),proof:need(flags,'proof'),assessment:need(flags,'assessment')}));
     if (sub === 'rollout-report') return out(countyRolloutReport({dir,rules}));
     if (sub === 'import-pinal') return out(importPinal({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
     if (sub === 'import-pinal-debt') return out(importPinalRecordedDebt({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config}));
     if (sub === 'pilot-report') return out(coveragePilotReport({dir}));
-    if (sub === 'pilot-freeze'||sub==='pilot-week') {
+    if (sub === 'pilot-freeze'||sub==='pilot-week'||sub==='rollout-proof') {
       const file=need(flags,'file'),by=need(flags,'by');
       if(insideRepo(file)||insideRepo(file,dir))throw new Error('Pilot input must be outside both the repository and OUTBOUND_DATA_DIR.');
       let input;
@@ -553,7 +577,7 @@ async function main() {
         if(!st.isFile()||st.size>16*1024*1024)throw new Error('file size/type');
         input=JSON.parse(readFileSync(file,'utf8'));
       } catch {throw new Error('Pilot input must be a regular JSON file no larger than 16 MiB.');}
-      return out(sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
+      return out(sub==='rollout-proof'?recordRolloutProof({dir,input,by}):sub==='pilot-freeze'?freezeCoveragePilot({dir,manifest:input,by,rules}):recordCoverageWeek({dir,input,by}));
     }
     if (sub === 'import-maricopa-debt') return out(importRecordedDebt({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'market-import') {
@@ -567,14 +591,18 @@ async function main() {
       }catch{throw new Error('The benchmark input must be a regular JSON file no larger than 2 MiB.');}
       return out(importMarketEvidence({dir,records:payload,by:need(flags,'by'),rules}));
     }
+    if(sub==='preflight-maricopa-sales'||sub==='import-maricopa-sales')return out(importMaricopaSales({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),config:rules.config,commit:sub==='import-maricopa-sales'}));
+    if(sub==='sales-evidence')return out(readMaricopaSales(dir,{config:rules.config}));
+    if (sub === 'normalize-maricopa-raw')return out(normalizeMaricopaRaw({dir,file:need(flags,'file'),manifest:need(flags,'manifest'),out:need(flags,'out'),config:rules.config}));
     if (sub === 'import-maricopa') return out(importMaricopa({ dir, file: need(flags, 'file'), manifest: need(flags, 'manifest'), config: rules.config }));
     if (sub === 'collateral') {
       const row=readOpportunities(dir,{rules}).rows.find((r)=>r.id===need(flags,'id'));
       if (!row) throw new Error('No matching research lead.');
       return out(await collateralReview({row,load:async(paths)=>snapshotFromDir(dir,paths),rules}));
     }
+    if (sub === 'recorded-qualification') return out(readRecordedQualification({dir,id:flags.id??null,rules}));
     if (sub === 'qualification') return out(readQualification({dir,id:need(flags,'id'),rules}));
-    if (sub === 'qualify') {
+    if (sub === 'qualify' || sub === 'recorded-qualify') {
       const file=need(flags,'file');
       if(insideRepo(file)||insideRepo(file,dir))throw new Error('Review input must be outside both the repository and OUTBOUND_DATA_DIR.');
       let input;
@@ -583,10 +611,10 @@ async function main() {
         if(!st.isFile()||st.size>1024*1024)throw new Error('file size/type');
         input=JSON.parse(readFileSync(file,'utf8'));
       } catch { throw new Error('An approved private regular JSON review file no larger than 1 MiB is required.'); }
-      const result=reviewOpportunity({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
+      const result=(sub==='recorded-qualify'?reviewRecordedOpportunity:reviewOpportunity)({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | market-import | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | preflight-maricopa-sales | import-maricopa-sales | sales-evidence | normalize-maricopa-raw | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
     return out(readOpportunities(dir, { rules }));
   }
 

@@ -48,7 +48,8 @@ test('dealDenverLoads names exact .json paths under place/denver/, only for coun
   assert.ok(fns.length >= 3);
   for (const [name, fn] of fns) for (const arg of [undefined, 'deal-0a1b2c3d4e', { county: '08031', street, parcel: '9000000000001' }, [{ county: '08031', street }], 'denver:9000000000001']) {
     let list; try { list = fn(arg); } catch { continue; }
-    assert.ok(Array.isArray(list) && !list.some((p) => /^place\b/.test(p)), `${name}(${JSON.stringify(arg)})`);
+    const permitted=name==='recordedQualificationLoads'?LOADS.opportunities.filter(p=>p.startsWith('place/')):[];
+    assert.ok(Array.isArray(list) && !list.some((p) => /^place\b/.test(p)&&!permitted.includes(p)), `${name}(${JSON.stringify(arg)})`);
   }
 });
 
