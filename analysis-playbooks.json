@@ -1,0 +1,193 @@
+{
+  "_note": "Track 2: Underwriting analysis playbooks and two-track agent contracts (docs/sourcing-and-analysis.md). Rule data only: NO prospect, borrower or asset data. Every numeric assumption below is a [CONFIRM] placeholder until principals confirm it. Strictly separate from Track 1 sourcing and from outreach.",
+  "version": "1.0.0",
+  "updatedOn": "2026-12-10",
+  "stalenessDays": 365,
+  "assumptions": {
+    "_note": "[CONFIRM] Placeholder underwriting baseline parameters used when evaluating a Sourcing Handoff Packet.",
+    "confirmed": [],
+    "targetUnleveredReturn": 0.15,
+    "refiRate": 0.07,
+    "refiAmortYears": 30,
+    "refiMaxLtv": 0.65,
+    "currentLoanAmortYears": 30,
+    "sectors": {
+      "hospitality": {
+        "capRateBase": 0.095,
+        "capRateSpread": 0.01,
+        "perUnitLow": 80000,
+        "perUnitBase": 100000,
+        "perUnitHigh": 120000,
+        "annualReservePerUnit": 2000,
+        "refiMinDscr": 1.45,
+        "unitLabel": "keys"
+      },
+      "multifamily": {
+        "capRateBase": 0.06,
+        "capRateSpread": 0.005,
+        "perUnitLow": 120000,
+        "perUnitBase": 150000,
+        "perUnitHigh": 180000,
+        "annualReservePerUnit": 250,
+        "refiMinDscr": 1.25,
+        "unitLabel": "units"
+      },
+      "retail": {
+        "capRateBase": 0.075,
+        "capRateSpread": 0.0075,
+        "perUnitLow": 120,
+        "perUnitBase": 150,
+        "perUnitHigh": 180,
+        "annualReservePerUnit": 0.25,
+        "refiMinDscr": 1.35,
+        "unitLabel": "sqft"
+      }
+    },
+    "exits": {
+      "dpo": { "payoffPctOfBase": 0.85, "months": 6, "fixedCost": 25000, "costPct": 0.005 },
+      "modify": { "holdMonths": 36, "rate": 0.05, "fixedCost": 30000, "servicingPctPerYear": 0.005 },
+      "foreclose": { "salePctOfBase": 0.9, "marketingMonths": 8, "carryPctPerYear": 0.025, "sellPct": 0.04 }
+    },
+    "states": {
+      "TX": { "foreclosureMonths": 4, "legalCost": 40000 },
+      "CO": { "foreclosureMonths": 6, "legalCost": 60000 },
+      "CA": { "foreclosureMonths": 6, "legalCost": 60000 },
+      "AZ": { "foreclosureMonths": 5, "legalCost": 50000 },
+      "NV": { "foreclosureMonths": 6, "legalCost": 50000 }
+    },
+    "stressScenarios": [
+      { "id": "cap_plus_100bps", "label": "Exit cap rate +100 bps", "capRateDelta": 0.01, "noiMultiplier": 1.0, "extraForeclosureMonths": 0 },
+      { "id": "noi_minus_15pct", "label": "NOI haircut -15%", "capRateDelta": 0, "noiMultiplier": 0.85, "extraForeclosureMonths": 0 },
+      { "id": "foreclosure_plus_6m", "label": "Foreclosure & REO delay +6 months", "capRateDelta": 0, "noiMultiplier": 1.0, "extraForeclosureMonths": 6 },
+      { "id": "combined_downside", "label": "Combined downside (+100 bps cap, -15% NOI, +6 mo delay)", "capRateDelta": 0.01, "noiMultiplier": 0.85, "extraForeclosureMonths": 6 }
+    ]
+  },
+  "sectorPlaybooks": {
+    "hospitality": {
+      "title": "Hospitality Distressed Debt Underwriting",
+      "requiredFacts": ["loan_balance", "loan_rate", "lien_position", "property_size", "noi_t12", "occupancy"],
+      "criticalSectorFacts": ["hotel_str_occupancy_adr_revpar", "pip_estimate", "total_owed_payoff", "year_built"],
+      "valueDrivers": [
+        "RevPAR penetration index (RGI) vs. local comp set over trailing 12–24 months",
+        "Franchise flag strength, remaining term, and transfer PIP (Property Improvement Plan) liability",
+        "Operating leverage: fixed brand/labor/insurance/tax costs squeeze NOI rapidly when occupancy drops",
+        "Seasonality and demand mix (corporate, group, leisure, airport/drive-to)"
+      ],
+      "killSwitches": [
+        { "id": "non_first_lien", "severity": "hard", "check": "lien_not_first", "description": "Loan is not confirmed first lien (outside buy box)." },
+        { "id": "negative_ncf", "severity": "hard", "check": "ncf_non_positive", "description": "Net cash flow after FF&E reserves is zero or negative; income value cannot support debt." },
+        { "id": "missing_pip", "severity": "warn", "check": "missing_field", "field": "pip_estimate", "description": "No PIP estimate sourced; brand transfer capex can easily erase 10–25% of hotel value." },
+        { "id": "missing_str", "severity": "warn", "check": "missing_field", "field": "hotel_str_occupancy_adr_revpar", "description": "No STR comp-set benchmark sourced; cannot verify whether underperformance is asset-specific or market-wide." }
+      ],
+      "diligenceQuestions": [
+        "Is the franchise agreement in default, and does a foreclosure/transfer trigger a mandatory PIP?",
+        "Is the hotel management agreement terminable on foreclosure without termination fees?",
+        "Are hotel occupancy taxes, sales taxes, and property taxes current (super-priority liens)?",
+        "What portion of trailing NOI was deferred maintenance or unpaid brand fees?"
+      ]
+    },
+    "multifamily": {
+      "title": "Multifamily Distressed Debt Underwriting",
+      "requiredFacts": ["loan_balance", "loan_rate", "lien_position", "property_size", "noi_t12", "occupancy"],
+      "criticalSectorFacts": ["in_place_rents", "deferred_capex", "total_owed_payoff", "year_built"],
+      "valueDrivers": [
+        "Economic occupancy vs. physical occupancy (bad debt, concessions, and down/unrentable units)",
+        "In-place rent vs. submarket effective rent and upcoming lease-up supply wave",
+        "Insurance, property tax reassessment on foreclosure/sale, and deferred capex/turn costs",
+        "Affordability covenants (LURA/LIHTC/Section 8) or local rent-control restrictions"
+      ],
+      "killSwitches": [
+        { "id": "non_first_lien", "severity": "hard", "check": "lien_not_first", "description": "Loan is not confirmed first lien (outside buy box)." },
+        { "id": "negative_ncf", "severity": "hard", "check": "ncf_non_positive", "description": "Net cash flow after replacement reserves is zero or negative." },
+        { "id": "missing_capex", "severity": "warn", "check": "missing_field", "field": "deferred_capex", "description": "No deferred capex / down-unit estimate sourced; distressed apartments often carry heavy turn costs." },
+        { "id": "missing_rentroll", "severity": "warn", "check": "missing_field", "field": "in_place_rents", "description": "No rent-roll in-place rent figure sourced; T-12 revenue alone hides concessions and delinquency." }
+      ],
+      "diligenceQuestions": [
+        "How many units are physically vacant vs. down/unrentable vs. delinquent in eviction?",
+        "How much new Class A/B supply is delivering within 3 miles over the next 18 months?",
+        "Will a foreclosure or transfer trigger property-tax reassessment or insurance repricing?",
+        "Are there any LURA, LIHTC, HAP, or municipal code-enforcement liens on the property?"
+      ]
+    },
+    "retail": {
+      "title": "Retail Distressed Debt Underwriting",
+      "requiredFacts": ["loan_balance", "loan_rate", "lien_position", "property_size", "noi_t12", "occupancy"],
+      "criticalSectorFacts": ["lease_rollover_schedule", "tenant_sales_co_tenancy", "total_owed_payoff", "year_built"],
+      "valueDrivers": [
+        "Anchor tenant health, remaining lease term (WALT), and co-tenancy/kick-out triggers",
+        "Lease rollover concentration over the next 36 months and re-leasing TI/LC + downtime costs",
+        "NNN/CAM expense recovery leakage when occupancy falls below break-even",
+        "Trade-area household income, traffic, visibility, and parking/access constraints"
+      ],
+      "killSwitches": [
+        { "id": "non_first_lien", "severity": "hard", "check": "lien_not_first", "description": "Loan is not confirmed first lien (outside buy box)." },
+        { "id": "negative_ncf", "severity": "hard", "check": "ncf_non_positive", "description": "Net cash flow after reserves is zero or negative." },
+        { "id": "missing_rollover", "severity": "warn", "check": "missing_field", "field": "lease_rollover_schedule", "description": "No lease rollover schedule sourced; near-term expirations and TI/LC can dominate cash flow." },
+        { "id": "missing_cotenancy", "severity": "warn", "check": "missing_field", "field": "tenant_sales_co_tenancy", "description": "No anchor co-tenancy / tenant-sales check sourced; one anchor exit can cascade across inline rents." }
+      ],
+      "diligenceQuestions": [
+        "Do inline leases contain co-tenancy or go-dark clauses tied to an anchor or shadow anchor?",
+        "What share of base rent expires in the next 24–36 months, and what TI/LC is required to backfill?",
+        "Are CAM, taxes, and insurance truly NNN-reimbursed, or are there gross/capped leases creating leakage?",
+        "Are there exclusive-use restrictions or REA/parking easements limiting re-tenanting?"
+      ]
+    }
+  },
+  "agentArchitecture": {
+    "separationPrinciple": "Sourcing and Analysis are two separate tracks joined ONLY by an explicit, principal-confirmed Sourcing Handoff Packet (schemaVersion 1.0). Sourcing finds and verifies raw evidence; Analysis evaluates economics and risks without inventing inputs or touching outreach.",
+    "tracks": [
+      {
+        "track": "sourcing",
+        "priority": 1,
+        "agents": [
+          {
+            "id": "sourcing-signal-harvester",
+            "name": "Signal & Public-Record Harvester",
+            "type": "deterministic_code",
+            "owns": "Running verified public adapters (FDIC, EDGAR CMBS, SEC filings, enforcement orders, H.2 mergers, SBA 504, Census area, enabled county/city feeds) and auditing coverage gaps.",
+            "neverDoes": ["Never bypasses robots.txt/CAPTCHAs/paywalls", "Never computes bid prices", "Never sends outreach"],
+            "outputs": "Dated source snapshots + coverage/gap reports."
+          },
+          {
+            "id": "sourcing-dataroom-extractor",
+            "name": "Seller Data-Room & PDF Extractor",
+            "type": "llm_with_code_verification",
+            "owns": "Parsing loan tapes, payoff statements, T-12s, rent rolls, appraisals, STR reports, and approved broker/tourism PDFs into cited candidate facts ({ value, source, asOf, evidenceRef, quote }).",
+            "neverDoes": ["Never outputs a number without document + page/cell citation", "Never guesses missing fields", "Never commits directly to Analysis without principal sign-off"],
+            "outputs": "Proposed Sourcing Handoff Packet + P0/P1 Missing-Document Request List."
+          },
+          {
+            "id": "sourcing-collateral-researcher",
+            "name": "Collateral & Local-Market Researcher",
+            "type": "llm_with_retrieval_ledger",
+            "owns": "Citation-verified public research on property physical/flag/brand status, local supply permits, tax/litigation/environmental clues, and submarket context.",
+            "neverDoes": ["Never cites a URL not retrieved in the ledger", "Never mixes incompatible broker vacancy definitions", "Never contacts any borrower, broker, or lender"],
+            "outputs": "Verified collateral evidence brief appended to the Sourcing Packet."
+          }
+        ]
+      },
+      {
+        "track": "analysis",
+        "priority": 2,
+        "agents": [
+          {
+            "id": "analysis-deterministic-engine",
+            "name": "Deterministic Valuation, Exit & Stress Engine",
+            "type": "deterministic_code",
+            "owns": "Validating the Sourcing Handoff Packet, running income/per-unit valuation, LTV/DSCR/debt yield/refi shortfall, 3-exit max bids (DPO, Modify, Foreclose), stress matrix, and kill-switch checks.",
+            "neverDoes": ["Never calls an LLM", "Never fills missing inputs with guesses", "Never recommends a bid (states highest bid meeting target return under explicit assumptions)"],
+            "outputs": "Immutable Analysis Run JSON + allowed-number registry."
+          },
+          {
+            "id": "analysis-redteam-ic-memo",
+            "name": "Credit Committee & Red-Team Memo Agent",
+            "type": "llm_no_tools_plus_number_verifier",
+            "owns": "Synthesizing the confirmed Sourcing Packet + Deterministic Analysis Run into an Investment Committee memo: thesis, downside sensitivities, contradictions between seller figures and market benchmarks, and prioritized diligence questions.",
+            "neverDoes": ["Never performs its own financial math", "Never introduces a number absent from the Analysis Run or Sourcing Packet", "Never reads outreach accounts or drafts"],
+            "outputs": "Code-verified IC Memo (fails loud as NOT USABLE if any cited number or reference is unverified)."
+          }
+        ]
+      }
+    ]
+  }
+}

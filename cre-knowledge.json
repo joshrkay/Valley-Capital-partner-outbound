@@ -1,0 +1,581 @@
+{
+  "_note": "Deep CRE veteran domain knowledge base (docs/cre-veteran-playbook.md). Rule and domain knowledge ONLY: zero prospect, borrower, lender, or property data. Encodes (1) 'Who Owns What' ownership/debt-holder/decision-seat resolution for Track 1 Sourcing, (2) 10-year veteran seat-by-seat mental models and vocabularies for brokers, loan officers, special assets, special servicers, loan-sale advisors, and counsel, (3) LinkedIn positioning and human-sent outreach frameworks, and (4) real-world objection handling.",
+  "version": "1.0.0",
+  "updatedOn": "2026-12-10",
+  "buyBoxSummary": {
+    "sizeRange": "$1M–$25M",
+    "lien": "first-lien",
+    "statuses": [
+      "non-performing loans",
+      "sub-performing loans",
+      "foreclosed property (OREO/REO)"
+    ],
+    "sectors": [
+      "hospitality",
+      "multifamily",
+      "retail"
+    ],
+    "shortTermRentalPortfolios": "in (under hospitality)",
+    "metros": [
+      "Austin",
+      "Denver",
+      "Los Angeles",
+      "Phoenix",
+      "Las Vegas",
+      "San Diego"
+    ],
+    "states": [
+      "AZ",
+      "CA",
+      "CO",
+      "NV",
+      "TX"
+    ],
+    "approvedClaimsOnly": [
+      "no financing contingency",
+      "proof of funds provided with a bid",
+      "confidential, no borrower or property-staff contact without seller consent",
+      "no obligation"
+    ]
+  },
+  "ownershipLayers": {
+    "titleLayer": {
+      "label": "Layer 1: Collateral / Title Owner (Who owns the dirt & improvements)",
+      "reality": "Almost always a single-purpose LLC (SPE) controlled by a sponsor/guarantor — unless foreclosure already completed, in which case the lender owns fee-simple title as OREO/REO.",
+      "commonMistakes": [
+        "Confusing the county assessor's SPE LLC name with the actual beneficial sponsor or with the debt holder.",
+        "Contacting the borrower or property staff on a lender-sourced deal (breaks bank confidentiality promises and kills the deal).",
+        "Treating an OREO/REO property as if a loan balance still caps purchase economics."
+      ],
+      "verificationSources": [
+        "County assessor parcel roll & recorded vesting deed (confirms SPE / OREO title)",
+        "State Secretary of State LLC registry (identifies registered agent / manager, context only)",
+        "Current title commitment / O&E report (authoritative confirmation of fee owner and super-priority tax/municipal liens)"
+      ]
+    },
+    "debtLayer": {
+      "label": "Layer 2: Current Note Holder & Capital Stack (Who actually owns the paper)",
+      "reality": "The original lender on a recorded Deed of Trust is frequently NOT today's holder. Loans move via bank mergers, FDIC failures, CMBS securitization, CLO/debt-fund assignments, or participations.",
+      "capitalStructures": {
+        "bank_whole_loan": {
+          "label": "Bank-Held Whole First-Lien Loan",
+          "whoOwnsDebt": "A single community or regional bank (FDIC-insured institution, or its post-merger successor).",
+          "howToProveCurrentHolder": [
+            "Recorded Deed of Trust + full chain of Assignments of Mortgage/DOT (check for releases/reconveyances).",
+            "FDIC institution history check (did the original bank merge or fail into a successor bank or FDIC receivership?).",
+            "Seller loan tape / payoff letter + copy of endorsed promissory note / allonge."
+          ],
+          "analysisImplications": "Bank sells via direct loan sale (often <$10B assets) or via loan-sale advisor. Seller motivation is driven by non-accrual ratios, specific reserves (ACL), quarterly Call Report timing, and examiner/concentration pressure. Bid capped by total payoff owed."
+        },
+        "sba_504_first_lien": {
+          "label": "SBA 504 Structure (50% Bank 1st Lien + 40% CDC/SBA 2nd Lien)",
+          "whoOwnsDebt": "Third-party private lender (usually a bank) holds the senior ~50% LTV first mortgage; a Certified Development Company (CDC) / SBA holds the subordinate ~40% second lien.",
+          "howToProveCurrentHolder": [
+            "SBA 504 FOIA record names the original third-party first-mortgage lender (original approved amount only, NOT current UPB).",
+            "County recorded 1st Deed of Trust + CDC/SBA 2nd Deed of Trust + subordination/intercreditor terms.",
+            "Current payoff statement from the 1st-lien bank confirming balance, advances, and whether SBA has purchased or intervened."
+          ],
+          "analysisImplications": "Senior lender basis is typically much lower (~50% original LTV) than conventional 65–75% loans, meaning high collateral coverage — but intercreditor/SBA notice rules and default interest caps must be checked before underwriting a DPO or foreclosure."
+        },
+        "cmbs_trust": {
+          "label": "Securitized CMBS Trust (Master Servicer + Special Servicer + B-Piece)",
+          "whoOwnsDebt": "A REMIC securitization trust owns legal title to the loan; the Special Servicer controls workouts/liquidations once transferred; the Controlling Class (B-piece holder) often holds consent rights.",
+          "howToProveCurrentHolder": [
+            "SEC EDGAR Form 10-D & ABS-EE loan-level XML (confirms trust CIK, asset ID, current UPB, workout code, and Special Servicer).",
+            "Recorded assignment of Deed of Trust into the Trustee (e.g., U.S. Bank / Wilmington Trust as Trustee for Trust 20XX-CYY)."
+          ],
+          "analysisImplications": "Special servicers transact via formal note sales, DPOs, or REO auctions (often through Mission Capital, Eastdil, or Ten-X). Pricing and timeline reflect Appraisal Reduction Amounts (ARAs), servicer advancing/liquidation fees, and REMIC tax rules (which constrain certain modifications)."
+        },
+        "debt_fund_bridge_clo": {
+          "label": "Debt Fund / Bridge Lender / CRE CLO",
+          "whoOwnsDebt": "A private credit fund, mortgage REIT, or CRE CLO issuer (often financed via a bank warehouse/repo line).",
+          "howToProveCurrentHolder": [
+            "Recorded Deed of Trust + assignments (often to an LLC collateral agent or CLO trustee).",
+            "Warehouse/repo lender pressure signals or public REIT filings (10-Q/10-K asset schedules)."
+          ],
+          "analysisImplications": "Bridge/CLO loans are typically floating-rate with expiring rate caps and heavy renovation/lease-up business plans. Warehouse margin calls can create sudden note-sale or DPO urgency even on decent properties."
+        },
+        "fdic_receivership": {
+          "label": "FDIC as Receiver (Failed Bank)",
+          "whoOwnsDebt": "The FDIC as Receiver for a failed institution (unless transferred to an assuming bank under a Purchase & Assumption agreement).",
+          "howToProveCurrentHolder": [
+            "FDIC Failed Bank List + Purchase & Assumption (P&A) summary.",
+            "FDIC loan-sale announcement page naming the pool and retained loan-sale advisor."
+          ],
+          "analysisImplications": "Sold in structured pools or sealed-bid offerings through FDIC's retained advisor; requires formal bidder qualification, proof of funds, and strict compliance."
+        },
+        "oreo_fee_simple": {
+          "label": "Foreclosed Property (Bank OREO / CMBS REO — Fee-Simple Equity)",
+          "whoOwnsDebt": "No active first-lien loan remains; the bank or trust took title via trustee's deed / sheriff's deed / deed-in-lieu and now owns real estate.",
+          "howToProveCurrentHolder": [
+            "Recorded Trustee's Deed Upon Sale, Sheriff's Deed, or Deed-in-Lieu naming the bank or REO LLC.",
+            "Title commitment confirming prior subordinate liens were extinguished (and checking for surviving municipal/tax/HOA/IRS redemption rights)."
+          ],
+          "analysisImplications": "This is a REAL ESTATE purchase, NOT a loan purchase: there is no loan balance cap, no foreclosure timeline delay, and immediate ownership transfer — underwrite purely on property value, immediate capex/PIP, carry, and title/tax clearance."
+        },
+        "unknown_or_unverified": {
+          "label": "Unverified / Unresolved Holder Chain",
+          "whoOwnsDebt": "Recorded lender or lead exists, but current holder, assignment chain, lien priority, or balance is not yet independently confirmed.",
+          "howToProveCurrentHolder": [
+            "Pull full recorded assignment/release chain from county recorder or order an O&E / title report.",
+            "Cross-check original lender against FDIC merger/failure history and SEC EDGAR CMBS trusts.",
+            "Confirm current holder and balance via seller tape / payoff statement before any bid."
+          ],
+          "analysisImplications": "Hard gate for live bidding: Sourcing must verify current holder and first-lien status before Analysis outputs can be treated as actionable."
+        }
+      }
+    },
+    "decisionLayer": {
+      "label": "Layer 3: Decision-Maker & Route (Who can actually say yes or open the door)",
+      "reality": "Knowing the institution is only half of sourcing. The right human seat depends on the institution size, holder type, and whether the asset is pre-default, in workout, or marketed."
+    }
+  },
+  "seats": {
+    "broker": {
+      "label": "Commercial Real Estate Broker (Investment Sales & Debt/Capital Markets)",
+      "roleInSourcing": "Early-warning intelligence & off-market deal flow. Sees broken refis, retraded escrows, tired sponsors, and banks quietly looking for a clean exit 60–90 days before county foreclosure notices appear.",
+      "whatTheyCareAbout": [
+        "Execution certainty: will this buyer actually close without retrading after opening diligence?",
+        "Fee protection and relationship safety: will you go around them to the bank or borrower?",
+        "Speed of real feedback: can you look at a T-12/rent roll and give a straight 'in or out' in 48 hours?",
+        "Buy-box clarity: exact dollar size, asset types, geography, and how much 'hair' you will take."
+      ],
+      "vocabulary": {
+        "use": [
+          "basis ($/key, $/unit, $/SF)",
+          "going-in yield vs. stabilized yield-on-cost",
+          "refi proceeds gap",
+          "maturity default",
+          "sub-performing first lien",
+          "broken process / retrade",
+          "PIP / deferred capex",
+          "economic occupancy / down units",
+          "anchor rollover / co-tenancy",
+          "fee protection",
+          "no financing contingency"
+        ],
+        "avoid": [
+          "cents on the dollar",
+          "steal / bargain / fire sale",
+          "I have a group of investors",
+          "what distressed deals do you have",
+          "pick your brain",
+          "wholesaling / assignment fee"
+        ]
+      },
+      "veteranMentalModel": "Good CRE brokers do not want another capital tourist asking for 'off-market deals.' They want a sharp principal who understands why a deal couldn't get traditional agency or bank debt (e.g., 1.05x DSCR, heavy PIP, 35% near-term retail rollover, expiring bridge rate cap), gives honest basis feedback fast, and protects their fee.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We acquire $1M–$25M first-lien NPL/sub-performing CRE loans and OREO ({{sectorFocus}}) across {{metro}} and the West. Always glad to connect with active {{specialty}} brokers in the market.",
+        "postAcceptDm": "Appreciate the connection, {{firstName}}. Quick context so you know where we play: we buy $1M–$25M first-lien non-performing and sub-performing loans (plus OREO) on {{sectorFocus}} in {{metro}} and our other five Western/TX metros — no financing contingency, proof of funds with a bid, and full broker fee protection where applicable. When a deal hits a refi proceeds gap, a heavy capex/PIP hurdle, or a lender wants a quiet exit, we can give straight basis feedback quickly. Happy to send our one-page buy box if helpful — no need for a call unless something fits.",
+        "followUp": "Hi {{firstName}} — sharing a quick Q4 note: we're actively underwriting {{sectorFocus}} first-lien positions in {{metro}} ($1M–$25M) where maturing debt or deferred capex is blocking a conventional refi. If a broken process or bank-held credit crosses your desk, happy to look quietly."
+      },
+      "emailPlaybook": {
+        "subject": "First-lien buyer, {{metro}} {{sectorNoun}}",
+        "opener": "I am a principal at Valley Capital Partners. We buy first-lien {{sectorNoun}} loans of $1M to $25M, non-performing and sub-performing, and OREO, in {{metro}}.",
+        "ask": "When a sale or refinance stalls and the lender would rather sell the loan, I can give you a straight read on basis.",
+        "claimIds": [
+          "no-financing-contingency",
+          "hold-to-figure"
+        ]
+      }
+    },
+    "loan_officer": {
+      "label": "Commercial Loan Officer / Relationship Manager (Originator)",
+      "roleInSourcing": "Warm internal routing & early maturity-wall intelligence. Front-office LOs rarely have authority to sell a defaulted loan (Special Assets owns that), so you treat them as peers and referral bridges — never accuse their book of being distressed.",
+      "whatTheyCareAbout": [
+        "Protecting their client relationship and reputation inside the bank.",
+        "Not getting embarrassed in front of credit committee when a maturing loan cannot re-margin.",
+        "Knowing a discreet, institutional buyer exists if a credit migrates to special assets or needs a clean third-party exit."
+      ],
+      "vocabulary": {
+        "use": [
+          "maturity wall / refi gap",
+          "re-margin / paydown",
+          "DSCR covenant",
+          "special assets / credit administration",
+          "loan sale",
+          "principal balance",
+          "confidentiality / no borrower contact",
+          "problem loan"
+        ],
+        "avoid": [
+          "bad debt / toxic loans",
+          "consent order / regulator / enforcement",
+          "off your books before quarter-end",
+          "note sale (use loan sale with banks)",
+          "what loans are you dumping",
+          "struggling / desperate"
+        ]
+      },
+      "veteranMentalModel": "Never pitch a front-office loan officer like they're liquidating bad loans. Frame the relationship around reality: today's rate and DSCR tests are creating maturity gaps on otherwise solid hotel, multifamily, and retail properties. Ask cleanly who on the credit / special assets side handles loan dispositions so you route to the right desk respectfully.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We work directly with regional and community banks in {{metro}} acquiring $1M–$25M first-lien CRE loans ({{sectorFocus}}). Always glad to connect with commercial bankers in the market.",
+        "postAcceptDm": "Thanks for connecting, {{firstName}}. We buy $1M–$25M first-lien non-performing and sub-performing loans (and OREO) on {{sectorFocus}} directly from banks across {{metro}} — no financing contingency, proof of funds with a bid, and strictly no borrower or property-staff contact without the bank's consent. I know loan dispositions usually sit with credit administration or special assets rather than origination; if you ever have a credit facing a refi gap or can point me to the right person on your special assets desk, I'd appreciate it.",
+        "followUp": "Hi {{firstName}} — just keeping our buy box on your radar for {{metro}} ({{sectorFocus}}, $1M–$25M first-lien loans and OREO). If it makes sense to introduce us to whoever handles special assets or OREO at the bank, happy to send a brief one-pager."
+      },
+      "emailPlaybook": {
+        "subject": "When a {{metro}} {{sectorNoun}} loan will not refinance",
+        "opener": "I am a principal at Valley Capital Partners. We buy first-lien {{sectorNoun}} loans of $1M to $25M, and OREO, directly from banks in {{metro}}.",
+        "ask": "I am not asking about any credit of yours. If you can point me to whoever runs special assets, I would be grateful.",
+        "claimIds": [
+          "confidential-no-borrower-contact",
+          "no-obligation"
+        ]
+      }
+    },
+    "special_assets": {
+      "label": "Bank Special Assets Head / Chief Credit Officer / Workout Officer",
+      "roleInSourcing": "Primary direct decision-maker for bank-held loan sales and OREO dispositions (especially at <$10B community and regional banks).",
+      "whatTheyCareAbout": [
+        "Strict confidentiality: zero contact with borrowers, guarantors, brands, or hotel/property staff.",
+        "Clean accounting & examiner-defensible execution (no retrade after loan committee approval).",
+        "Simple as-is purchase without representations, financing contingencies, or prolonged diligence.",
+        "Preserving the bank's local community reputation."
+      ],
+      "vocabulary": {
+        "use": [
+          "loan sale",
+          "principal balance",
+          "past due",
+          "non-accrual",
+          "risk rating",
+          "special assets",
+          "workout",
+          "specific reserve",
+          "charge-off",
+          "OREO",
+          "loan committee",
+          "no financing contingency",
+          "proof of funds"
+        ],
+        "avoid": [
+          "note sale (banks say loan sale)",
+          "REO (banks say OREO)",
+          "consent order / enforcement / regulator / cease and desist",
+          "cents on the dollar",
+          "ahead of quarter-end",
+          "off your books",
+          "toxic / bad debt / distressed opportunity"
+        ]
+      },
+      "veteranMentalModel": "Special assets officers are conservative credit professionals, not traders. Short, plain, peer-to-peer language wins. Never mention their Call Report ratios, enforcement orders, or a specific troubled property in an outreach message. Prove you understand bank mechanics, respect confidentiality absolutely, and ask zero pressure.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We acquire $1M–$25M first-lien {{sectorFocus}} loans and OREO directly from banks across {{metro}} and the West. Glad to connect.",
+        "postAcceptDm": "Thank you for connecting, {{firstName}}. We purchase $1M–$25M first-lien non-performing and sub-performing loans — as well as OREO — across {{sectorFocus}} in {{metro}} and five Western/TX states. We buy directly with no financing contingency, provide proof of funds with any bid, and never contact borrowers, guarantors, or property staff without the bank's consent. No obligation at all — if it is useful to keep a direct principal on file for future loan sales, I am glad to send over a one-page overview.",
+        "followUp": "Hi {{firstName}} — following up briefly in case a one-page summary of our bank loan-sale buy box ({{sectorFocus}}, $1M–$25M first-lien, {{metro}}) is useful to keep on file for your special assets desk. Happy to send it by email whenever convenient."
+      },
+      "emailPlaybook": {
+        "subject": "Direct buyer for {{metro}} {{sectorNoun}} loans and OREO",
+        "opener": "I am a principal at Valley Capital Partners. We buy first-lien {{sectorNoun}} loans of $1M to $25M, past due or on non-accrual, and OREO, from banks in {{metro}}.",
+        "ask": "If it helps to keep a direct buyer on file, I can send a one-page summary.",
+        "claimIds": [
+          "confidential-no-borrower-contact",
+          "no-financing-contingency"
+        ]
+      }
+    },
+    "servicer": {
+      "label": "CMBS Special Servicer Asset Manager / Loan Sale Desk",
+      "roleInSourcing": "Controls workouts, DPOs, note sales, and REO liquidations for securitized CMBS trusts.",
+      "whatTheyCareAbout": [
+        "Clean PSA/REMIC-compliant execution and strict adherence to their bidding process.",
+        "Buyer credibility: institutional underwriting, real proof of funds, and zero post-award retrade.",
+        "Understanding servicer economics (advances, ARA, controlling-class approvals, liquidation timelines)."
+      ],
+      "vocabulary": {
+        "use": [
+          "note sale",
+          "REO",
+          "special servicer",
+          "workout",
+          "DPO",
+          "liquidation",
+          "unpaid principal balance (UPB)",
+          "no financing contingency",
+          "proof of funds"
+        ],
+        "avoid": [
+          "loan sale (servicers say note sale)",
+          "OREO (servicers say REO)",
+          "cents on the dollar",
+          "off your books",
+          "all-cash guarantee"
+        ]
+      },
+      "veteranMentalModel": "Special servicers run disciplined, auditable disposition processes. Do not ask for backdoor deals—ask how to stay on the active distribution list for upcoming note sales and REO dispositions matching your exact metros and asset classes.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We bid on $1M–$25M first-lien {{sectorFocus}} note sales and REO across {{metro}} and five Western/TX metros. Always glad to connect.",
+        "postAcceptDm": "Appreciate the connection, {{firstName}}. We acquire $1M–$25M first-lien {{sectorFocus}} notes and REO in {{metro}} and our other Western/TX target metros, with no financing contingency and proof of funds provided with every bid. Who on your disposition desk is best to contact so we are on the distribution list for upcoming note sales and REO offerings in those markets?",
+        "followUp": "Hi {{firstName}} — quick note to share our updated buy box ($1M–$25M first-lien {{sectorFocus}} note sales and REO across AZ, CA, CO, NV, TX). Glad to send our buyer profile to whoever runs your distribution list."
+      },
+      "emailPlaybook": {
+        "subject": "Bidder qualification, {{metro}} {{sectorNoun}} note sales",
+        "opener": "I am a principal at Valley Capital Partners. We bid on first-lien {{sectorNoun}} note sales of $1M to $25M, and REO, in {{metro}}.",
+        "ask": "What is the right way to get qualified for your offerings, and whose desk handles the confidentiality agreement?",
+        "claimIds": [
+          "no-financing-contingency",
+          "nda-first"
+        ]
+      }
+    },
+    "advisor": {
+      "label": "Loan-Sale Advisor (Mission Capital, DebtX, Eastdil, CBRE/JLL/Newmark Debt Sales)",
+      "roleInSourcing": "Runs formal single-asset and portfolio loan sales for regional banks, debt funds, CMBS trusts, and the FDIC.",
+      "whatTheyCareAbout": [
+        "Pre-vetted buyers who execute their Master Confidentiality Agreement (CA) cleanly.",
+        "Verified proof of funds and real closing capacity so they never embarrass a bank client.",
+        "Principals who bid thoughtfully on tape data and hit indicative/best-and-final deadlines."
+      ],
+      "vocabulary": {
+        "use": [
+          "buyer list",
+          "master CA",
+          "loan sale / note sale",
+          "indicative bid",
+          "best-and-final",
+          "loan tape",
+          "proof of funds",
+          "no financing contingency"
+        ],
+        "avoid": [
+          "off-market pocket listing",
+          "bypass the process",
+          "cents on the dollar",
+          "representing investors"
+        ]
+      },
+      "veteranMentalModel": "One strong advisor relationship produces repeat institutional flow for years. Make their life easy: complete registration cleanly, specify your exact box so they don't spam you with out-of-box office/industrial deals, and always give crisp pass reasons when you pass.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We buy $1M–$25M first-lien {{sectorFocus}} loans and OREO across AZ, CA, CO, NV, and TX. Glad to connect and get on your active buyer list.",
+        "postAcceptDm": "Thanks for connecting, {{firstName}}. We are a direct buyer of $1M–$25M first-lien non-performing and sub-performing loans (and OREO) secured by {{sectorFocus}} across Austin, Denver, Phoenix, Las Vegas, LA, and San Diego — no financing contingency and proof of funds provided with a bid. What is the cleanest way to complete your buyer-list registration and master CA for upcoming offerings in our box?",
+        "followUp": "Hi {{firstName}} — checking in on getting registered on your loan-sale buyer distribution list for $1M–$25M {{sectorFocus}} credits in TX/CO/AZ/NV/CA. Happy to sign your master CA anytime."
+      },
+      "emailPlaybook": {
+        "subject": "Buyer list for {{metro}} {{sectorNoun}} loan sales",
+        "opener": "I am a principal at Valley Capital Partners. We buy first-lien {{sectorNoun}} loans of $1M to $25M, non-performing and sub-performing, and OREO, in {{metro}}.",
+        "ask": "What do you need from us to be on the buyer list for your next offering in this size range?",
+        "claimIds": [
+          "no-financing-contingency",
+          "nda-first"
+        ]
+      }
+    },
+    "counsel": {
+      "label": "Creditors' Rights / Restructuring Attorney & Court-Appointed Receiver",
+      "roleInSourcing": "Sees troubled loans at the exact moment a bank shifts from 'hoping the borrower pays' to 'enforcing remedies.' Often asked by banks and special servicers: 'Who is a credible buyer who won't waste our time?'",
+      "whatTheyCareAbout": [
+        "Reputational safety: only referring buyers who are ethical, discreet, and actually close.",
+        "Deep respect for legal process, state foreclosure timelines, bankruptcy stays, and receiver duties.",
+        "Zero solicitation of their client's borrower."
+      ],
+      "vocabulary": {
+        "use": [
+          "creditors' rights",
+          "receiver's sale",
+          "note purchase / loan sale",
+          "non-judicial / judicial foreclosure",
+          "relief from stay",
+          "title / lien priority",
+          "confidentiality"
+        ],
+        "avoid": [
+          "fire sale",
+          "loan-to-own / predatory",
+          "fast close guarantee",
+          "cents on the dollar"
+        ]
+      },
+      "veteranMentalModel": "Attorneys and receivers are relationship multipliers. Never pitch them like salespeople; connect peer-to-peer around regional market dynamics, state enforcement timelines, and being a clean, zero-drama buyer when a lender prefers an exit over taking title.",
+      "linkedinPlaybook": {
+        "connectionNote": "Hi {{firstName}} — principal at Valley Capital Partners. We acquire $1M–$25M first-lien {{sectorFocus}} loans and OREO across {{metro}} and the West. Always glad to connect with experienced creditors' rights counsel.",
+        "postAcceptDm": "Appreciate the connection, {{firstName}}. We buy $1M–$25M first-lien non-performing and sub-performing loans (and OREO/receiver sales) on {{sectorFocus}} in {{metro}} and five Western/TX states, with no financing contingency and strict confidentiality. Always glad to know experienced creditors' rights counsel in the market if a lender client ever evaluates a clean loan sale instead of riding a workout all the way through OREO.",
+        "followUp": "Hi {{firstName}} — glad to stay connected as a resource if any lender client weighs a quiet first-lien loan sale in {{metro}} ({{sectorFocus}}, $1M–$25M)."
+      },
+      "emailPlaybook": {
+        "subject": "Loan buyer for lender clients, {{metro}} {{sectorNoun}}",
+        "opener": "I am a principal at Valley Capital Partners. We buy first-lien {{sectorNoun}} loans of $1M to $25M from lenders in {{metro}} that would rather sell than foreclose.",
+        "ask": "If a lender client asks who buys loans like these, I would welcome being one of the names.",
+        "claimIds": [
+          "no-financing-contingency",
+          "nda-first"
+        ]
+      }
+    }
+  },
+  "objections": [
+    {
+      "id": "pct-of-upb",
+      "question": "What percentage of UPB do you typically pay? / Where do you bid?",
+      "whatTheyAreTesting": "Whether you are a naive wholesaler throwing out a silly '50 cents on the dollar' number or a real underwriter who prices off collateral basis and resolution timeline.",
+      "veteranResponse": "We don't price off a flat percentage of UPB — a 55% LTV hotel loan with solid T-12 cash flow trades completely differently than an over-leveraged asset facing a $3M PIP and a 12-month foreclosure timeline. We underwrite bottom-up from net cash flow, replacement/per-key or per-unit basis, immediate capex, and state resolution timing to solve for our target return. If you share the basic loan summary and T-12/rent roll, we can give you straight indicative feedback quickly.",
+      "neverSay": [
+        "cents on the dollar",
+        "we typically pay 60% of UPB",
+        "steal it at a discount"
+      ]
+    },
+    {
+      "id": "direct-or-broker",
+      "question": "Are you a direct principal or are you brokering / raising deal-by-deal?",
+      "whatTheyAreTesting": "Whether you are a daisy-chain middleman who is going to shop their deal around town and kill confidentiality.",
+      "veteranResponse": "We buy directly as principal — we are not a broker and we do not shop loans. Our bids carry no financing contingency, and we provide proof of funds with any bid. Everything stays strictly confidential inside our team.",
+      "neverSay": [
+        "I represent a group of cash investors",
+        "my capital partners",
+        "all-cash guarantee"
+      ]
+    },
+    {
+      "id": "fee-protection",
+      "question": "If I bring you an off-market loan or broken refi, how do you handle my fee?",
+      "whatTheyAreTesting": "Whether you will cut them out the moment you learn the bank's or owner's name.",
+      "veteranResponse": "We respect broker relationships completely. When a broker brings us an asset we aren't already reviewing directly, we are glad to sign a straightforward fee/non-circumvention agreement upfront and never go around you to the seller or borrower.",
+      "neverSay": [
+        "we'll take care of you at closing (vague)",
+        "sellers always pay fees"
+      ]
+    },
+    {
+      "id": "borrower-contact",
+      "question": "How do we know you won't reach out to our borrower or show up at the hotel?",
+      "whatTheyAreTesting": "The #1 fear of every community bank CCO and special assets officer.",
+      "veteranResponse": "We have a strict written policy: we never contact the borrower, guarantors, franchise brand, or property staff without the seller's express written consent. All diligence is done from the loan file, public records, and discreet exterior/market checks until closing.",
+      "neverSay": [
+        "we'll negotiate with the borrower during diligence",
+        "we like to talk to the GM"
+      ]
+    },
+    {
+      "id": "sub-performing-vs-npl",
+      "question": "Do you only buy deeply defaulted NPLs, or do you look at sub-performing / maturity defaults?",
+      "whatTheyAreTesting": "Whether you understand today's market — where many loans are still paying or only 30–60 days late, but have an unbridgeable maturity/refi gap.",
+      "veteranResponse": "We look at both: non-performing loans, sub-performing / 30–89 days past due or maturity-defaulted loans, and foreclosed OREO/REO. In this rate environment, some of the cleanest situations are solid properties that simply can't clear today's DSCR or LTV test at maturity.",
+      "neverSay": [
+        "only deeply distressed deals",
+        "only foreclosures"
+      ]
+    },
+    {
+      "id": "quarter-end-close",
+      "question": "Can you close before quarter-end?",
+      "whatTheyAreTesting": "Whether you over-promise impossible closing dates or understand real loan-sale closing mechanics (title/O&E, assignment docs, note endorsement, wire).",
+      "veteranResponse": "Our bids have no financing contingency, so we aren't waiting on a third-party lender. Actual timing depends on getting a clean loan file, title update, and mutually agreed loan sale agreement — once those are in hand, we move efficiently without dragging out diligence. We'd rather give you a realistic closing date we hit than promise a date we can't stand behind.",
+      "neverSay": [
+        "we guarantee a 7-day close",
+        "certainty of execution"
+      ]
+    },
+    {
+      "id": "why-sell-to-you",
+      "question": "Why wouldn't the bank just foreclose and sell the property themselves?",
+      "whatTheyAreTesting": "Whether you understand real bank P&L, carrying costs, OREO headaches, and examiner pressure.",
+      "veteranResponse": "Sometimes foreclosing and holding OREO makes sense — especially if the bank has internal asset management capacity and time. Where a direct loan sale helps is when legal fees, property carry, insurance/tax advances, operational liability (especially on a hotel), and management distraction outweigh waiting 9–18 months to liquidate OREO. We give the bank a clean, confidential exit option to compare against riding it all the way through.",
+      "neverSay": [
+        "banks are terrible at running hotels",
+        "examiners are forcing you to dump it"
+      ]
+    }
+  ],
+  "linkedinProfileBlueprint": {
+    "principles": [
+      "Real principal account only — NEVER automate connections, DMs, or scraping (LinkedIn bans bots and CRE peers notice instantly).",
+      "Your profile is a credibility landing page: every banker and broker will check it within 30 seconds of receiving a message.",
+      "Lead with exact buy-box numbers, asset classes, and geography; strip out hype, motivational quotes, and generic investor buzzwords.",
+      "Publish 1–2 concise, data-grounded market observations per month using aggregate public data (FDIC / CMBS / Census) — never naming individual banks, properties, or borrowers."
+    ],
+    "headlineTemplate": "Principal at Valley Capital Partners | Acquiring $1M–$25M First-Lien CRE Loans & OREO (Hospitality, Multifamily, Retail) | AZ, CA, CO, NV, TX",
+    "aboutTemplate": "Principal at Valley Capital Partners. We acquire $1M–$25M first-lien non-performing loans, sub-performing loans, and foreclosed property (OREO/REO) secured by hospitality, multifamily, and retail assets across Austin, Denver, Phoenix, Las Vegas, Los Angeles, and San Diego.\n\nWe work directly with community and regional banks, CMBS special servicers, loan-sale advisors, commercial brokers, and creditors' rights counsel:\n- Direct principal buyer — no financing contingency\n- Proof of funds provided with every bid\n- Strict confidentiality — no borrower, guarantor, or property-staff contact without seller consent\n- Straight, basis-driven underwriting feedback\n\nIf you are a bank special assets officer, loan-sale advisor, commercial broker, or restructuring attorney working in our six metros, glad to connect.",
+    "contentPillars": [
+      {
+        "id": "maturity-refi-math",
+        "title": "Refi Gap & Maturity Wall Math (Aggregate Data Only)",
+        "exampleAngle": "Walk through a generic $10M 2021 loan at 3.75% maturing into a 6.75% / 1.25x DSCR market — showing why even 90%-occupied assets face a 20%+ proceeds gap."
+      },
+      {
+        "id": "sector-underwriting-reality",
+        "title": "Real Asset-Class Nuance (Hotels / Multifamily / Retail)",
+        "exampleAngle": "Why a $100k/key hotel loan with a $2.5M brand PIP is really a $125k/key basis, or why multifamily economic occupancy diverges from physical occupancy during lease-up supply waves."
+      },
+      {
+        "id": "public-call-report-trends",
+        "title": "Quarterly Metro Market Snapshot (From `outbound market pack`)",
+        "exampleAngle": "Share aggregate metro-level noncurrent CRE ratios and CMBS special-servicing trends across our six metros — strictly zero bank, loan, or borrower names."
+      }
+    ]
+  },
+  "sectorFluency": {
+    "_note": "What a ten-year principal watches in each asset class, and the one-line reads the engagement drafter may use (src/engagement.mjs). No acronyms outside config.json allowedAcronyms in the two message lines: the house linter refuses them.",
+    "hospitality": {
+      "whatMovesValue": [
+        "RevPAR index against the comp set, not occupancy alone",
+        "Brand property improvement plan (PIP) cost and deadline",
+        "Franchise agreement term and whether the flag will transfer",
+        "Seasonality: trailing-twelve NOI, never an annualized peak quarter",
+        "Labor and insurance as a share of revenue",
+        "FF&E reserve actually funded versus required"
+      ],
+      "whyLoansStall": [
+        "Refinance proceeds at a 10 to 11 percent debt yield fall short of the balance",
+        "A PIP the borrower cannot fund and a lender will not",
+        "Franchise default or loss of flag",
+        "Hotel occupancy tax arrears that prime the lien"
+      ],
+      "firstQuestions": [
+        "Keys, flag, year built and last renovation",
+        "Trailing-twelve revenue, NOI and the STR report",
+        "PIP scope, cost and brand deadline",
+        "Franchise status and any default letters"
+      ],
+      "marketRead": "Few of those asks leave room for the brand's renovation bill.",
+      "frictionLine": "The hotel loans we see are mostly stuck on two things: a refinance that no longer covers the balance, and a brand renovation nobody will fund."
+    },
+    "multifamily": {
+      "whatMovesValue": [
+        "Economic occupancy (collections), not physical occupancy",
+        "Loss to lease and concessions against new supply in the submarket",
+        "Down units and the capex to bring them back",
+        "Property tax reassessment on sale",
+        "Insurance renewals",
+        "Rate cap expiry on floating-rate debt"
+      ],
+      "whyLoansStall": [
+        "Floating-rate bridge debt whose cap has expired",
+        "A refinance that sizes 20 to 30 percent below the balance at today's DSCR",
+        "A stalled renovation plan with units offline",
+        "New deliveries pushing concessions"
+      ],
+      "firstQuestions": [
+        "Units, vintage, and rent roll with collections",
+        "Trailing-twelve and trailing-three NOI",
+        "Down units and capex budget",
+        "Rate cap status, maturity and extension tests"
+      ],
+      "marketRead": "At current debt costs, many of those asks need new equity to finance.",
+      "frictionLine": "The multifamily loans we see are mostly stuck on one thing: floating-rate debt that current rents will not refinance at the old balance."
+    },
+    "retail": {
+      "whatMovesValue": [
+        "Weighted average lease term and rollover inside the loan term",
+        "Anchor credit and co-tenancy clauses",
+        "Recoveries and NNN leakage",
+        "Tenant sales and occupancy cost where reported",
+        "Shadow anchors and outparcels outside the collateral",
+        "Re-tenanting cost: TI and leasing commissions"
+      ],
+      "whyLoansStall": [
+        "An anchor expiring or dark inside the loan term",
+        "Co-tenancy triggers cutting in-line rent",
+        "Lenders unwilling to size past near-term rollover",
+        "Deferred roof, parking and facade work"
+      ],
+      "firstQuestions": [
+        "Square feet, anchor, and the rent roll with expirations",
+        "Trailing-twelve NOI and recoveries",
+        "Co-tenancy and termination rights",
+        "Estoppels and any tenant defaults"
+      ],
+      "marketRead": "The gap to what a lender will size is mostly rollover risk.",
+      "frictionLine": "The retail loans we see are mostly stuck on rollover: an anchor lease expiring inside the loan term, and a lender who will not size past it."
+    }
+  }
+}
