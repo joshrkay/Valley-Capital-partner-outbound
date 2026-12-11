@@ -76,12 +76,65 @@ import { buildCmbsLinks, readCmbsLinks } from './src/cmbslinks.mjs';
 import { buildLoanIndex, rebuildLoanIndex, readBankLoans, readLoanState, loanEvents, loansPaths, scopeShown, eventShown, allDocuments, DOC_TYPES, STAGES, AMOUNT_BASES, PROPERTY_TYPES, OUT_OF_SCOPE } from './src/loans.mjs';
 import { lookupParcels, parcelReport, parcelReportText, parcelSourceFor, PARCEL_SOURCES } from './src/parcels.mjs';
 import { countySource, countyCoverage } from './src/counties.mjs';
+import { loadSourcingCatalog, querySources, buildCoverageMatrix, prioritizeSourcingGaps, buildSourcingPlan, auditSourcingDataDir, validateHandoffPacket, resolveOwnershipChain, renderCatalog, renderCoverageMatrix, renderSourcingGaps, renderSourcingPlan, renderSourcingAudit, renderOwnershipResolution } from './src/sourcing.mjs';
+import { loadAnalysisPlaybooks, evaluatePacket, getAgentBlueprint, renderAnalysisPlaybooks, renderAgentBlueprint, renderAnalysisEvaluation } from './src/analysis.mjs';
+import { loadCreKnowledge, getSeatGuide, lintVeteranVoice, draftLinkedinOutreach, getObjectionPlaybook, getLinkedinProfileBlueprint, renderSeatGuide, renderVeteranLint, renderLinkedinDraft, renderObjections, renderProfileBlueprint } from './src/cre-veteran.mjs';
+import { buildShadowNetwork, extractFromCustomRecords, renderShadowNetwork } from './src/shadow-network.mjs';
+import { screenBasis60s, buildMorningDesk, renderBasisScreen, renderMorningDesk } from './src/sourcer-desk.mjs';
 import { readFileSync, lstatSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
+import { runSourcingSync, renderSyncReport, ingestLoanTapeCsv } from './src/sourcing-sync.mjs';
+import { generateDeterministicIcMemo } from './src/ic-memo.mjs';
+import { importListingComps, parseListingsCsv, buildSubmarketBrief, renderSubmarketBrief } from './src/market-intel.mjs';
+import { planEngagement, writeEngagementDraft, renderEngagementPlan } from './src/engagement.mjs';
+import { loadMethods, recordVerdict, runImprovementReport, renderImprovementReport, renderMethods } from './src/improve.mjs';
 
 const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE this repository first.
 
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
+
+  Track 1 — Sourcing (docs/sourcing-and-analysis.md; primary focus, decoupled from analysis):
+  outbound sourcing catalog [--metro M] [--county C] [--sector S] [--layer L] [--access A] [--domain D] [--field F] [--json]
+  outbound sourcing coverage [--metro M] [--sector S] [--json]     metro x sector x data-domain coverage matrix
+  outbound sourcing gaps [--json]                                  prioritized roadmap to close sourcing blind spots
+  outbound sourcing plan --sector S --metro M [--county C] [--holder bank|trust|other] [--known f1,f2] [--json]
+  outbound sourcing audit [--json]                                 counts-only check of stored datasets in OUTBOUND_DATA_DIR
+  outbound sourcing ownership --file PATH [--json]                 resolve WHO OWNS WHAT (title, debt stack & decision seats)
+  outbound sourcing screen --sector S --metro M --balance N [--size N] [--noi N] [--capex N] [--maturity YYYY-MM-DD] [--sale-date YYYY-MM-DD] [--holder H] [--json]
+  outbound sourcing desk [--leads PATH] [--shadow PATH] [--metro M] [--sector S] [--as-of YYYY-MM-DD] [--limit N] [--json]
+  outbound sourcing shadow [--file PATH] [--kind counsel|receiver|broker|advisor|servicer] [--metro M] [--sector S] [--as-of YYYY-MM-DD] [--json]
+  outbound sourcing validate-packet --file PATH [--json]           validate a Sourcing -> Analysis handoff packet
+  outbound sourcing sync [--only id,id] [--dry-run] [--json]       pull every free public source in order, then save the desk and shadow network
+  outbound sourcing tape --file CSV --out-dir DIR [--metro M] [--sector S] [--holder H] [--source NAME] [--json]
+                                                                   a seller's loan tape into desk leads and handoff packets (DIR outside the repo)
+
+  The engagement pipeline (docs/engagement-pipeline.md): lead -> who decides -> worth a touch -> submarket -> draft -> your Gmail:
+  outbound market listings-import --from-file PATH --by NAME [--sector S] [--metro M] [--submarket X] [--source crexi|loopnet|broker_om|auction|other] [--seen-on YYYY-MM-DD]
+                                                                   listings a principal looked up (JSON, or a CSV export); never fetched by code
+  outbound market brief --sector S --metro M [--submarket X] [--as-of YYYY-MM-DD] [--json]   asking basis, cap rates, price cuts, talking points
+  outbound engage plan --lead-file PATH [--submarket X] [--seat SEAT] [--as-of YYYY-MM-DD] [--json]   the whole chain for one lead, with a preview; stores nothing
+  outbound engage draft --account ID [--lead-file PATH] [--sector S] [--metro M] [--submarket X] [--seat SEAT] [--sender ID] [--ack-risk]
+                                                                   the veteran-voice draft through the linter and the guard into drafts/; then
+                                                                   draft approve, mailbox draft (your Gmail, as a draft), mailbox sync
+  outbound improve methods [--json]                                the champion and challenger method for each element (methods.json)
+  outbound improve record --element E --key ID --result R --by NAME [--version V]
+                                                                   a principal's verdict on one case (was the holder right, did the bid clear)
+  outbound improve report [--since YYYY-MM-DD] [--json]            success rate by method version; says when a challenger is ahead, changes nothing
+
+  CRE Veteran Knowledge & LinkedIn Sourcing (docs/cre-veteran-playbook.md; human-sent only, zero automation):
+  outbound veteran seat --seat broker|loan_officer|special_assets|servicer|advisor|counsel [--json]
+  outbound veteran linkedin --seat SEAT --metro M [--sector S] [--stage connect|dm|followup] [--name FIRST] [--json]
+  outbound veteran lint --text "..." --seat SEAT [--stage connect|dm|followup] [--json]   tourist-detector voice linter
+  outbound veteran objection [--topic WORD] [--json]               veteran replies to broker/banker test questions
+  outbound veteran profile [--principal NAME] [--json]             principal LinkedIn profile & content blueprint
+
+  Track 2 — Analysis (docs/sourcing-and-analysis.md; separate underwriting track, consumes validated packets only):
+  outbound analysis playbooks [--sector S] [--json]                asset-class underwriting playbooks & kill switches
+  outbound analysis agents [--sector S] [--json]                   two-track Sourcing vs. Analysis agent contracts
+  outbound analysis evaluate --file PATH [--as-of YYYY-MM-DD] [--json]   deterministic valuation, exits, stress & readiness
+  outbound analysis memo --file PATH [--as-of YYYY-MM-DD] [--json]       the code-written IC memo for a validated packet
+
   outbound opportunities list                    private, read-only property-first research leads from stored data
   outbound opportunities investment --file PATH  private read-only hypothetical note scenario comparison
   outbound opportunities investment-start-recorded --id ID --by NAME  start an underwriting record from a current qualified bank loan
@@ -553,6 +606,213 @@ async function main() {
     out(HELP); process.exitCode = 1; return;
   }
 
+  if (cmd === 'sourcing') {   // Track 1: Sourcing (docs/sourcing-and-analysis.md); pure/read-only, separate from analysis
+    const { catalog, metros, countyRegistry } = loadSourcingCatalog();
+    const asJson = !!flags.json;
+    if (sub === 'catalog') {
+      const list = querySources({
+        catalog,
+        metros,
+        metro: opt(flags, 'metro'),
+        county: opt(flags, 'county'),
+        sector: opt(flags, 'sector'),
+        layer: opt(flags, 'layer'),
+        access: opt(flags, 'access'),
+        domain: opt(flags, 'domain'),
+        field: opt(flags, 'field'),
+      });
+      return out(asJson ? list : renderCatalog(list));
+    }
+    if (sub === 'coverage') {
+      const matrix = buildCoverageMatrix({ catalog, metros, sector: opt(flags, 'sector'), metro: opt(flags, 'metro') });
+      return out(asJson ? matrix : renderCoverageMatrix(matrix));
+    }
+    if (sub === 'gaps') {
+      const report = prioritizeSourcingGaps({ catalog, metros, countyRegistry });
+      return out(asJson ? report : renderSourcingGaps(report));
+    }
+    if (sub === 'plan') {
+      const known = opt(flags, 'known') ? opt(flags, 'known').split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const plan = buildSourcingPlan({
+        catalog,
+        metros,
+        sector: need(flags, 'sector'),
+        metro: need(flags, 'metro'),
+        county: opt(flags, 'county'),
+        holderKind: opt(flags, 'holder') ?? 'bank',
+        knownFields: known,
+      });
+      return out(asJson ? plan : renderSourcingPlan(plan));
+    }
+    if (sub === 'audit') {
+      const dir = dataDir();
+      const report = auditSourcingDataDir({ dir, catalog });
+      return out(asJson ? report : renderSourcingAudit(report));
+    }
+    if (sub === 'ownership') {
+      const file = need(flags, 'file');
+      const input = JSON.parse(readFileSync(file, 'utf8'));
+      const res = resolveOwnershipChain(input);
+      return out(asJson ? res : renderOwnershipResolution(res));
+    }
+    if (sub === 'screen') {
+      const numOpt = (k) => (opt(flags, k) !== undefined ? Number(opt(flags, k)) : null);
+      const res = screenBasis60s({
+        sector: need(flags, 'sector'),
+        metro: need(flags, 'metro'),
+        balance: numOpt('balance'),
+        size: numOpt('size'),
+        noi: numOpt('noi'),
+        occupancy: numOpt('occupancy'),
+        pipOrCapex: numOpt('capex') ?? 0,
+        lien: opt(flags, 'lien') ?? 'first',
+        capitalStructure: opt(flags, 'structure') ?? null,
+        maturityDate: opt(flags, 'maturity') ?? null,
+        foreclosureSaleDate: opt(flags, 'sale-date') ?? null,
+        paymentStatus: opt(flags, 'status') ?? null,
+        holderKind: opt(flags, 'holder') ?? 'bank',
+        asOfDate: opt(flags, 'as-of') ?? today(),
+        metros,
+      });
+      return out(asJson ? res : renderBasisScreen(res));
+    }
+    if (sub === 'shadow') {
+      const file = opt(flags, 'file');
+      const custom = file ? extractFromCustomRecords(JSON.parse(readFileSync(file, 'utf8'))) : [];
+      const dir = process.env.OUTBOUND_DATA_DIR ? dataDir() : null;
+      const report = buildShadowNetwork({
+        observations: custom,
+        dir,
+        metros,
+        kind: opt(flags, 'kind') ?? null,
+        metro: opt(flags, 'metro') ?? null,
+        sector: opt(flags, 'sector') ?? null,
+        asOfDate: opt(flags, 'as-of') ?? today(),
+      });
+      return out(asJson ? report : renderShadowNetwork(report));
+    }
+    if (sub === 'desk') {
+      const leadsFile = opt(flags, 'leads');
+      const shadowFile = opt(flags, 'shadow');
+      const leads = leadsFile ? JSON.parse(readFileSync(leadsFile, 'utf8')) : [];
+      const shadowObs = shadowFile ? extractFromCustomRecords(JSON.parse(readFileSync(shadowFile, 'utf8'))) : [];
+      const dir = process.env.OUTBOUND_DATA_DIR ? dataDir() : null;
+      const desk = buildMorningDesk({
+        dir,
+        leads: Array.isArray(leads) ? leads : [],
+        shadowObservations: shadowObs,
+        asOfDate: opt(flags, 'as-of') ?? today(),
+        metro: opt(flags, 'metro') ?? null,
+        sector: opt(flags, 'sector') ?? null,
+        limit: opt(flags, 'limit') ? Number(opt(flags, 'limit')) : 20,
+      });
+      return out(asJson ? desk : renderMorningDesk(desk));
+    }
+    if (sub === 'validate-packet') {
+      const file = need(flags, 'file');
+      const packet = JSON.parse(readFileSync(file, 'utf8'));
+      const res = validateHandoffPacket(packet);
+      if (!res.ok) process.exitCode = 1;
+      return out(asJson ? res : `${res.ok ? 'VALID' : 'INVALID'} Sourcing Handoff Packet.${res.errors.length ? `\nErrors:\n${res.errors.map((e) => `- ${e}`).join('\n')}` : ''}${res.warnings.length ? `\nWarnings:\n${res.warnings.map((w) => `- ${w}`).join('\n')}` : ''}`);
+    }
+    if (sub === 'sync') {
+      const only = opt(flags, 'only');
+      const report = await runSourcingSync({ dir: dataDir(), rules, only: only ? only.split(',').map((s) => s.trim()).filter(Boolean) : null, dryRun: !!flags['dry-run'] });
+      if (report.counts.failed) process.exitCode = 1;
+      return out(asJson ? report : renderSyncReport(report));
+    }
+    if (sub === 'tape') {
+      const outDir = resolvePath(need(flags, 'out-dir'));
+      if (insideRepo(outDir)) throw new Error('--out-dir must be outside the repository: a loan tape is prospect data.');
+      const result = ingestLoanTapeCsv({
+        csvText: readFileSync(need(flags, 'file'), 'utf8'),
+        defaultMetro: opt(flags, 'metro') ?? null,
+        defaultSector: opt(flags, 'sector') ?? null,
+        defaultHolderKind: opt(flags, 'holder') ?? 'bank',
+        sourceName: opt(flags, 'source') ?? 'bank_tape',
+        asOfDate: opt(flags, 'as-of') ?? today(),
+      });
+      writeJson(join(outDir, 'leads.json'), result.leads);
+      writeJson(join(outDir, 'packets.json'), result.packets);
+      const summary = { totalRows: result.totalRows, parsedRows: result.parsedRows, skippedRows: result.skippedRows, warnings: result.warnings, leadsFile: join(outDir, 'leads.json'), packetsFile: join(outDir, 'packets.json') };
+      return out(asJson ? summary : `Tape read: ${summary.parsedRows} of ${summary.totalRows} rows (${summary.skippedRows} skipped).\nLeads:   ${summary.leadsFile}   (outbound sourcing desk --leads ...)\nPackets: ${summary.packetsFile}${summary.warnings.length ? `\nWarnings:\n${summary.warnings.map((w) => `- ${w}`).join('\n')}` : ''}`);
+    }
+    throw new Error('Use outbound sourcing catalog|coverage|gaps|plan|audit|ownership|screen|desk|shadow|validate-packet|sync|tape. See: outbound help');
+  }
+
+  if (cmd === 'veteran') {   // 10-Year CRE Veteran Knowledge & Human-Sent LinkedIn Sourcing (docs/cre-veteran-playbook.md)
+    const { knowledge, terminology, metros } = loadCreKnowledge();
+    const asJson = !!flags.json;
+    if (sub === 'seat') {
+      const guide = getSeatGuide({ knowledge, seat: need(flags, 'seat') });
+      return out(asJson ? guide : renderSeatGuide(guide));
+    }
+    if (sub === 'linkedin') {
+      const draft = draftLinkedinOutreach({
+        knowledge,
+        terminology,
+        metros,
+        seat: need(flags, 'seat'),
+        stage: opt(flags, 'stage') ?? 'connect',
+        metro: opt(flags, 'metro') ?? 'Austin',
+        sector: opt(flags, 'sector') ?? 'all',
+        targetFirstName: opt(flags, 'name') ?? '[First Name]',
+        specialty: opt(flags, 'specialty'),
+      });
+      if (draft.lint.verdict === 'BLOCK') process.exitCode = 1;
+      return out(asJson ? draft : renderLinkedinDraft(draft));
+    }
+    if (sub === 'lint') {
+      const res = lintVeteranVoice({
+        text: need(flags, 'text'),
+        seat: opt(flags, 'seat') ?? 'broker',
+        stage: opt(flags, 'stage') ?? 'dm',
+        knowledge,
+        terminology,
+      });
+      if (res.verdict === 'BLOCK') process.exitCode = 1;
+      return out(asJson ? res : renderVeteranLint(res));
+    }
+    if (sub === 'objection') {
+      const list = getObjectionPlaybook({ knowledge, topic: opt(flags, 'topic') });
+      return out(asJson ? list : renderObjections(list));
+    }
+    if (sub === 'profile') {
+      const bp = getLinkedinProfileBlueprint({ knowledge, principalName: opt(flags, 'principal') ?? '[Principal Name]' });
+      return out(asJson ? bp : renderProfileBlueprint(bp));
+    }
+    throw new Error('Use outbound veteran seat|linkedin|lint|objection|profile. See: outbound help');
+  }
+
+  if (cmd === 'analysis') {   // Track 2: Underwriting Analysis (docs/sourcing-and-analysis.md); strictly decoupled from sourcing & outreach
+    const { playbooks, metros } = loadAnalysisPlaybooks();
+    const asJson = !!flags.json;
+    if (sub === 'playbooks') {
+      const sec = opt(flags, 'sector');
+      if (sec && !playbooks.sectorPlaybooks[sec]) throw new Error(`Unknown sector "${sec}". Use hospitality, multifamily, or retail.`);
+      return out(asJson ? (sec ? { [sec]: playbooks.sectorPlaybooks[sec] } : playbooks.sectorPlaybooks) : renderAnalysisPlaybooks(playbooks, sec));
+    }
+    if (sub === 'agents') {
+      const bp = getAgentBlueprint({ playbooks, sector: opt(flags, 'sector') });
+      return out(asJson ? bp : renderAgentBlueprint(bp));
+    }
+    if (sub === 'evaluate') {
+      const file = need(flags, 'file');
+      const packet = JSON.parse(readFileSync(file, 'utf8'));
+      const ev = evaluatePacket({ packet, playbooks, metros, asOfDate: opt(flags, 'as-of') ?? today() });
+      if (!ev.ok) process.exitCode = 1;
+      return out(asJson ? ev : renderAnalysisEvaluation(ev));
+    }
+    if (sub === 'memo') {
+      const packet = JSON.parse(readFileSync(need(flags, 'file'), 'utf8'));
+      const evaluation = evaluatePacket({ packet, playbooks, metros, asOfDate: opt(flags, 'as-of') ?? today() });
+      const memo = generateDeterministicIcMemo({ evaluation, packet });
+      if (!memo.ok) process.exitCode = 1;
+      return out(asJson ? memo : memo.markdown ?? memo.reason ?? memo);
+    }
+    throw new Error('Use outbound analysis playbooks|agents|evaluate|memo. See: outbound help');
+  }
+
   const dir = dataDir();
   const ctx = () => loadContext({ dir, config: rules.config });
 
@@ -915,7 +1175,47 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     const M = await import('./src/market.mjs');
     if (sub === 'pack') { const r = M.writePack({ dir, quarter: need(flags, 'quarter'), metros: rules.metros, buybox: rules.buybox, config: rules.config }); return out(`Market pack for ${r.pack.quarter}: ${r.counts.fdicSuppressed} of ${r.counts.fdicCells} bank figures suppressed by the disclosure guard.\nWritten: ${r.paths.md}`); }
     if (sub === 'show') { const p = flags.quarter ? readJson(M.marketPaths(dir).pack(flags.quarter, 'json'), null) : M.latestPack(dir); if (!p) throw new Error('No market pack yet. Run: outbound market pack --quarter YYYY-MM-DD'); return out(M.renderPack(p)); }
-    throw new Error('Usage: outbound market pack --quarter YYYY-MM-DD | outbound market show [--quarter YYYY-MM-DD]');
+    if (sub === 'listings-import') {
+      const file = need(flags, 'from-file');
+      if (insideRepo(file) || insideRepo(file, dir)) throw new Error('The listings file must be outside both the repository and OUTBOUND_DATA_DIR.');
+      const st = lstatSync(file);
+      if (!st.isFile() || st.size > 2 * 1024 * 1024) throw new Error('The listings input must be a regular file no larger than 2 MiB.');
+      const defaults = Object.fromEntries([['sector', 'sector'], ['metro', 'metro'], ['submarket', 'submarket'], ['source', 'source'], ['seenOn', 'seen-on']].map(([k, f]) => [k, opt(flags, f)]).filter(([, v]) => v !== undefined));
+      const text = readFileSync(file, 'utf8');
+      const parsed = /\.csv$/i.test(file) ? null : JSON.parse(text);
+      if (parsed !== null && !Array.isArray(parsed)) throw new Error('A JSON listings file must be an array of listings.');
+      const rows = parsed === null ? parseListingsCsv(text, defaults) : parsed.map((r) => ({ ...defaults, ...r }));
+      return out(importListingComps({ dir, records: rows.map((r) => ({ seenOn: today(), ...r })), by: need(flags, 'by'), metros: rules.metros.metros }));
+    }
+    if (sub === 'brief') {
+      const brief = buildSubmarketBrief({ dir, sector: need(flags, 'sector'), metro: need(flags, 'metro'), submarket: opt(flags, 'submarket') ?? null, asOfDate: opt(flags, 'as-of') ?? today(), metros: rules.metros.metros });
+      return out(flags.json ? brief : renderSubmarketBrief(brief));
+    }
+    throw new Error('Usage: outbound market pack --quarter YYYY-MM-DD | show [--quarter YYYY-MM-DD] | listings-import --from-file PATH --by NAME | brief --sector S --metro M [--submarket X]');
+  }
+
+  if (cmd === 'engage') {   // docs/engagement-pipeline.md: one lead from signal to a draft a principal approves. Template text, no model, nothing sends.
+    const { knowledge } = loadCreKnowledge();
+    const readLead = (file) => {
+      if (insideRepo(file)) throw new Error('The lead file must be outside the repository: it is prospect data.');
+      const lead = JSON.parse(readFileSync(file, 'utf8'));
+      return Array.isArray(lead) ? lead[0] : lead;
+    };
+    if (sub === 'plan') {
+      const plan = planEngagement({ lead: readLead(need(flags, 'lead-file')), submarket: opt(flags, 'submarket') ?? null, seat: opt(flags, 'seat') ?? null, dir, asOfDate: opt(flags, 'as-of') ?? today(), rules, knowledge });
+      return out(flags.json ? plan : renderEngagementPlan(plan));
+    }
+    if (sub === 'draft') {
+      const c = ctx();
+      const r = writeEngagementDraft({
+        dir, account: loadAccount(dir, need(flags, 'account')), lead: opt(flags, 'lead-file') ? readLead(opt(flags, 'lead-file')) : null,
+        sector: opt(flags, 'sector') ?? null, metro: opt(flags, 'metro') ?? null, submarket: opt(flags, 'submarket') ?? null, seat: opt(flags, 'seat') ?? null,
+        senderId: opt(flags, 'sender') ?? c.senders[0]?.id, date: opt(flags, 'date') ?? today(), ctx: c, rules, knowledge, methods: loadMethods(), ackRisk: !!flags['ack-risk'],
+      });
+      if (!r.ok || r.status === 'blocked') process.exitCode = 1;
+      return out(r);
+    }
+    throw new Error('Usage: outbound engage plan --lead-file PATH | outbound engage draft --account ID [--lead-file PATH]');
   }
 
   if (cmd === 'intermediaries') {   // next-five E19: firms that act for sellers. For the principals; never in a message
@@ -1485,6 +1785,22 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
   if (cmd === 'outcomes' && sub === 'report') {
     const { report, path } = runOutcomesReport({ dir, config: rules.config, since: flags.since && flags.since !== true ? flags.since : null });
     return out(`${renderOutcomesReport(report)}\n\nWritten: ${path}`);
+  }
+
+  if (cmd === 'improve') {   // docs/improvement-loop.md: which method did the work and what happened. It reports; a principal promotes.
+    const methods = loadMethods();
+    if (sub === 'methods') return out(flags.json ? methods : renderMethods(methods));
+    if (sub === 'record') {
+      if (flags.version === true) throw new Error('--version needs a version name.');
+      const rec = recordVerdict({ dir, methods, element: need(flags, 'element'), key: need(flags, 'key'), result: need(flags, 'result'), version: opt(flags, 'version') ?? null, by: need(flags, 'by') });
+      return out(`Recorded: ${rec.element} ${rec.key} = ${rec.result} (method ${rec.version}), by ${rec.by}.`);
+    }
+    if (sub === 'report') {
+      if (flags.since === true) throw new Error('--since needs a date: YYYY-MM-DD.');
+      const { report, path } = runImprovementReport({ dir, methods, since: opt(flags, 'since') ?? null });
+      return out(flags.json ? report : `${renderImprovementReport(report)}\n\nWritten: ${path}`);
+    }
+    throw new Error('Usage: outbound improve methods | improve record --element E --key ID --result R --by NAME | improve report [--since YYYY-MM-DD]');
   }
 
   if (cmd === 'contacts') {   // the vendor test harness (PRD E7-S2); nothing here calls a vendor

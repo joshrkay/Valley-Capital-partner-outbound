@@ -168,9 +168,11 @@ export async function runDrafter({ client, dir, account, channel, step, senderId
 
 // Everything a draft must still pass: the linter (for an email also the opt-out sentence and the postal address, on the assembled text),
 // the guard (at `date`), and an order in force that no principal confirmed. Used by approval and again by the send check.
+const HOUSE_FACT_ID = /^house:(?:buy-box|market-[a-z_]+)$/;   // the only two facts src/engagement.mjs writes
 export function recheckDraft({ dir, account, rec, ctx, rules, date }) {
   const { channel, step } = rec;
-  const allFacts = factsFor(dir, account.id) ?? [];
+  // A template draft from the engagement pipeline (src/engagement.mjs) carries the code-built facts it stands on: the buy box and one market aggregate.
+  const allFacts = [...(factsFor(dir, account.id) ?? []), ...(rec.origin === 'veteran_engagement' ? (rec.houseFacts ?? []).filter((f) => HOUSE_FACT_ID.test(String(f?.id))).slice(0, 2) : [])];
   const facts = allFacts.filter((f) => f.use === 'draft');
   const sender = ctx.senders.find((s) => s.id === rec.sender);
   const lint = lintOutput({ channel, account, out: rec.output, facts, allFacts, rules, sender });

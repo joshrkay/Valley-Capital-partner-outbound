@@ -9,6 +9,7 @@
   },
   "scripts": {
     "outbound": "node cli.mjs",
+    "workbench": "node scripts/sourcer-ui.mjs",
     "outbound:test": "node --test test/*.test.mjs",
     "test": "node --test test/*.test.mjs",
     "sync-site": "node scripts/sync-site.mjs",

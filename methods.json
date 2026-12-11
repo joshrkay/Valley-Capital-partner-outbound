@@ -1,0 +1,62 @@
+{
+  "_note": "The improvement loop (docs/improvement-loop.md, src/improve.mjs). Each element of the pipeline has a champion method version and, optionally, one challenger that runs on a share of cases. `results` are the verdicts a principal may record for it; `good` are the ones that count as a success. Nothing in the code changes this file: a principal promotes a challenger by editing it in a reviewed change.",
+  "review": {
+    "_note": "[CONFIRM] minCases: a version needs this many decided cases before its rate is compared. minLift: how far ahead a challenger's success rate must be. minZ: the two-proportion z-score the gap must also reach, so a lead that could be chance is not flagged (1.64 is about 95% one-sided). replyWindowDays: every sent touch is judged on this many days; a response counts only inside it, and the touch is undecided until it has passed or the next touch has gone out.",
+    "minCases": 30,
+    "minLift": 0.05,
+    "minZ": 1.64,
+    "replyWindowDays": 21
+  },
+  "elements": {
+    "lead": {
+      "label": "Finding properties",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["in_box_real", "out_of_box", "not_real", "duplicate"],
+      "good": ["in_box_real"],
+      "truth": "A principal's pass or chase decision on the lead."
+    },
+    "ownership": {
+      "label": "Who holds the debt and which seat decides",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["right", "wrong_holder", "wrong_seat", "sold_or_paid_off"],
+      "good": ["right"],
+      "truth": "The reply itself (wrong person, we sold that loan) or the seller's documents."
+    },
+    "screen": {
+      "label": "Worth-a-touch screen",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["chased_conversation", "chased_no_response", "passed_correctly", "passed_traded_elsewhere"],
+      "good": ["chased_conversation", "passed_correctly"],
+      "truth": "The touch log for chased leads; the loan-sales ledger for passed ones."
+    },
+    "market_brief": {
+      "label": "Submarket brief",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["within_10pct", "off_10_to_25pct", "off_over_25pct"],
+      "good": ["within_10pct"],
+      "truth": "The quoted asking basis against a later sale or a seller's appraisal."
+    },
+    "first_touch": {
+      "label": "First touch",
+      "derived": true,
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["sent_no_reply", "replied", "meeting", "opt_out", "bounce"],
+      "good": ["replied", "meeting"],
+      "truth": "Derived, never recorded by hand: the draft's method tag joined to the touch log (sends, replies, meetings, opt-outs, bounces)."
+    },
+    "conversation": {
+      "label": "Conversations after a reply",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["nda_or_data_room", "stalled", "declined"],
+      "good": ["nda_or_data_room"],
+      "truth": "Whether the thread reached a confidentiality agreement or a data room."
+    },
+    "underwriting": {
+      "label": "Underwriting",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["bid_won", "bid_lost_close", "bid_lost_far", "passed_correctly", "passed_wrongly"],
+      "good": ["bid_won", "bid_lost_close", "passed_correctly"],
+      "truth": "The bid result against the clearing price, or what a passed loan later traded for."
+    }
+  }
+}
