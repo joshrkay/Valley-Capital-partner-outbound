@@ -62,7 +62,7 @@ test('the request list is a function of the rule file and the year: the exact fi
   assert.deepEqual(rules.pageFields, ['project_id', 'permit_number', 'issue_date', 'calendar_year_issued', 'permittype', 'permit_class_mapped', 'permit_class', 'work_class', 'status_current', 'housing_units', 'total_new_add_sqft', 'remodel_repair_sqft', 'total_job_valuation', 'certificate_of_occupancy', 'original_address1', 'original_zip']);
   const selects = Object.fromEntries(list.map((r) => [r.id, r.params.$select]));
   assert.deepEqual(selects, { meta: undefined, 'count:all': 'count(*)', 'count:permits': 'count(*)', latest: 'max(issue_date) as latest', classes: 'permit_class,count(*) as n',
-    supply: 'original_zip,calendar_year_issued,permit_class,count(*) as n,sum(housing_units) as u,sum(total_new_add_sqft) as s', excluded: 'original_zip,calendar_year_issued,count(*) as n', zipmix: 'original_zip,jurisdiction,count(*) as n',
+    supply: 'original_zip,calendar_year_issued,permit_class,count(*) as n,sum(housing_units) as u,count(housing_units) as uc,sum(total_new_add_sqft) as s,count(total_new_add_sqft) as sc', excluded: 'original_zip,calendar_year_issued,count(*) as n', zipmix: 'original_zip,jurisdiction,count(*) as n',
     'page:0': rules.pageFields.join(','), 'page:123456': rules.pageFields.join(',') });
   for (const r of list) {
     assert.deepEqual(requestProblems(rules, r), [], r.id);

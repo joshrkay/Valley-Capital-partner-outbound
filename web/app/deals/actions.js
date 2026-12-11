@@ -14,3 +14,5 @@ export const saveRunAction = async (fd) => A.saveRun(fd, deps);
 export const moveDealAction = async (fd) => A.move(fd, deps);
 export const pickParcelAction = async (fd) => A.pickParcel(fd, deps);
 export const clearParcelAction = async (fd) => A.clearParcel(fd, deps);
+export const recordSubmarketAction = async (fd) => A.recordSubmarket(fd, deps);
+export const removeSubmarketAction = async (fd) => A.removeSubmarket(fd, deps);

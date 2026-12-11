@@ -18,6 +18,7 @@ const groupBy = (rows, keyOf, init, add) => { const m = new Map(); for (const a 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 // o: { rows (permit rows), edit (seconds), editAfter (a function of the number of metadata reads), description, id, retype, pageCap, countOff, errorIn200, bodyJunk, failStatus, redirectTo, stuck, dupRow,
+//      failMeta (an HTTP status for the metadata request), countEvery (a service whose count(column) counts every permit, like count(*)),
 //      extraAttrs (added to every page row: for a hostile response), plantedNames (put in the metadata's top-values blocks), tooLong (a grouped answer as long as its limit), dropClass (the classes list lacks one) }
 export function fakeAustin(o = {}) {
   const rules = o.rules ?? base;
@@ -37,6 +38,7 @@ export function fakeAustin(o = {}) {
     if (o.redirectTo && u.pathname.startsWith('/resource/')) { rec.status = 302; return res(302, '', { location: o.redirectTo }); }
     if (u.pathname === `/api/views/${rules.datasetId}.json`) {
       metaReads += 1;
+      if (o.failMeta) { rec.status = o.failMeta; return res(o.failMeta, 'error'); }
       rec.status = 200;
       const edit = o.editAfter ? o.editAfter(metaReads) : (o.edit ?? 1796821738);
       const planted = o.plantedNames ?? { top: [{ item: 'JORDAN PLANTED', count: '9' }, { item: 'SAMPLE HOLDINGS PLANTED', count: '8' }] };
@@ -78,9 +80,9 @@ export function fakeAustin(o = {}) {
     let out;
     if (kind === 'supply') {
       const caps = (a) => (a.housing_units === undefined || Number(a.housing_units) <= S.maxUnitsPerPermit) && (a.total_new_add_sqft === undefined || Number(a.total_new_add_sqft) <= S.maxSqftPerPermit);
-      out = groupBy(rows.filter(sbase(year)).filter(caps).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}|${a.permit_class}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, permit_class: a.permit_class, n: 0, u: null, s: null }),
-        (g, a) => { g.n += 1; if (a.housing_units !== undefined) g.u = (g.u ?? 0) + Number(a.housing_units); if (a.total_new_add_sqft !== undefined) g.s = (g.s ?? 0) + Number(a.total_new_add_sqft); });
-      out = out.map((g) => clean({ ...g, n: String(g.n), u: g.u === null ? null : String(g.u), s: g.s === null ? null : String(g.s) }));
+      out = groupBy(rows.filter(sbase(year)).filter(caps).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}|${a.permit_class}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, permit_class: a.permit_class, n: 0, u: null, uc: 0, s: null, sc: 0 }),
+        (g, a) => { g.n += 1; if (o.countEvery) { g.uc += 1; g.sc += 1; } if (a.housing_units !== undefined) { g.u = (g.u ?? 0) + Number(a.housing_units); if (!o.countEvery) g.uc += 1; } if (a.total_new_add_sqft !== undefined) { g.s = (g.s ?? 0) + Number(a.total_new_add_sqft); if (!o.countEvery) g.sc += 1; } });   // count(column) counts only the rows with a value; a sum over none is null
+      out = out.map((g) => clean({ ...g, n: String(g.n), u: g.u === null ? null : String(g.u), uc: String(g.uc), s: g.s === null ? null : String(g.s), sc: String(g.sc) }));
     } else if (kind === 'excluded') {
       const over = (a) => Number(a.housing_units) > S.maxUnitsPerPermit || Number(a.total_new_add_sqft) > S.maxSqftPerPermit;
       out = groupBy(rows.filter(sbase(year)).filter(over).filter(noStatusOut), (a) => `${a.original_zip}|${a.calendar_year_issued}`, (a) => ({ original_zip: a.original_zip, calendar_year_issued: a.calendar_year_issued, n: 0 }), (g) => { g.n += 1; }).map((g) => clean({ ...g, n: String(g.n) }));

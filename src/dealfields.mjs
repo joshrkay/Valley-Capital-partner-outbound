@@ -221,7 +221,34 @@ export function parseOverride(kindOfUnit, raw, label, opts = {}) {
 
 // ---- The stored record ------------------------------------------------------------------------------------------------------------
 const DEAL_KEYS = ['id', 'schema', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'startedFrom', 'runCount', 'latest', 'property', 'loan', 'income', 'overrides', 'stage', 'moves'];
-const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt', 'zip', 'county', 'parcel'];
+const PROPERTY_KEYS = ['type', 'name', 'street', 'city', 'state', 'metro', 'size', 'yearBuilt', 'zip', 'county', 'parcel', 'submarkets'];
+// The named sub-markets a principal has recorded this deal as sitting in (docs/underwriting.md, "Published market benchmarks"): a publisher's own area, chosen from the stored
+// benchmarks and never typed. An entry applies only while the deal still has the metro and kind of property it was recorded for. A closed list, at most this many.
+export const MAX_SUBMARKETS = 6;
+export const SUBMARKET_KEYS = ['metro', 'type', 'publisher', 'name', 'source', 'asOf'];
+const plainName = (x) => typeof x === 'string' && x.trim() === x && x.length > 0 && x.length <= 120 && !/[\u0000-\u001f\u007f]/.test(x);
+export const isPlainName = plainName;
+// The one set of checks a recorded sub-markets list must pass: the plain reason it does not, or null. validateDeal uses it, and so does the deal page before it reads the list, so the
+// two can never differ. Nothing is thrown, and a list that is not valid is never partly used.
+export function submarketsProblem(list) {
+  if (list === undefined || list === null) return null;
+  if (!Array.isArray(list)) return 'the recorded sub-markets are not a list.';
+  if (list.length > MAX_SUBMARKETS) return `a deal can hold at most ${MAX_SUBMARKETS} recorded sub-markets.`;
+  const seen = new Set();
+  for (const e of list) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return 'a recorded sub-market is not a record.';
+    for (const k of Object.keys(e)) if (!SUBMARKET_KEYS.includes(k)) return `a recorded sub-market has a field "${k}" that a deal does not hold.`;
+    if (typeof e.metro !== 'string' || !metroOf(e.metro)) return 'a recorded sub-market has a metro that is not one of the six.';
+    if (typeof e.type !== 'string' || !Object.hasOwn(TYPES, e.type)) return 'a recorded sub-market has a kind of property that is not hotel, apartments or retail.';
+    if (!plainName(e.publisher) || !plainName(e.name)) return 'a recorded sub-market has no valid publisher or name.';
+    if (typeof e.source !== 'string' || !Object.hasOwn(SOURCES, e.source)) return 'a recorded sub-market has no known source.';
+    if (!validYmd(e.asOf)) return 'a recorded sub-market has no valid "as of" date.';
+    const k = JSON.stringify([e.metro, e.type, e.publisher]);
+    if (seen.has(k)) return 'a publisher is recorded twice for the same metro and kind of property.';
+    seen.add(k);
+  }
+  return null;
+}
 const LOAN_KEYS = ['balance', 'owed', 'rate', 'maturity', 'paymentStatus', 'lien', 'fdicCert', 'interestOnly', 'holderKind'];
 const INCOME_KEYS = ['noi', 'occupancy', 'revpar', 'assessorValue', 'cmbsValuation'];
 const SOURCED_KEYS = ['value', 'source', 'asOf', 'rowId', 'copiedFrom'];
@@ -243,6 +270,7 @@ export function validateDeal(d, { catalogue = null } = {}) {
   for (const k of ['name', 'street', 'city']) { if (p[k] !== undefined && p[k] !== null) { const r = textCheck(k, p[k]); if (!r.ok) bad(r.reason); } }
   if (p.state !== undefined && p.state !== null && !/^[A-Z]{2}$/.test(p.state)) bad('the state is not a two-letter code.');
   if (p.metro !== undefined && p.metro !== null && !metroOf(p.metro)) bad('the metro is not one of the six.');
+  { const why = submarketsProblem(p.submarkets); if (why) bad(why); }
   for (const f of FIELDS) {
     const s = getPath(d, f.path);
     if (s === undefined || s === null) continue;

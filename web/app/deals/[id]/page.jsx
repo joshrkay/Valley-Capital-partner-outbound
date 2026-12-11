@@ -5,12 +5,14 @@ import { requirePrincipal as signedIn } from '../../../lib/session.mjs';
 import { dealData } from '../../../lib/deals-pages.mjs';
 import { dateWords, NOT_WORKED_OUT } from '../../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../../ui.jsx';
-import { saveRunAction } from '../actions.js';
+import { saveRunAction, recordSubmarketAction, removeSubmarketAction } from '../actions.js';
 import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
 import AreaPanel from './area-panel.jsx';
 import DenverPanel from './denver-panel.jsx';
 import AustinPanel from './austin-panel.jsx';
+import MarketPanel from './market-panel.jsx';
+import OpportunityLinks from './opportunity-links.jsx';
 import Outputs from './outputs.jsx';
 import Grade from './grade.jsx';
 import StagePanel from './stage-panel.jsx';
@@ -42,8 +44,10 @@ export default async function Deal({ params, searchParams }) {
           <Note tone="info" role="note"><span>Showing <b>saved run {d.chosen.n}</b>, saved {dateWords(d.chosen.ranOn)} by {d.chosen.by}, with the inputs and assumptions it used. <a href={`/deals/${id}`}>Back to today&apos;s numbers and the inputs.</a></span></Note>
         ) : (
           <>
+            <OpportunityLinks link={d.opportunityLink} />
             <InputsForm d={d} />
             <CompsPanel d={d} />
+            <MarketPanel d={d} actions={{ record: recordSubmarketAction, remove: removeSubmarketAction }} />
             <AreaPanel d={d} />
             <DenverPanel d={d} id={id} />
             <AustinPanel d={d} />

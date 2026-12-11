@@ -100,7 +100,7 @@ export function buildRequest(rules, kind, { year = null, after = null } = {}) {
     case 'latest': return { ...base, params: { $select: 'max(issue_date) as latest' } };
     case 'classes': return { ...base, params: { $select: 'permit_class,count(*) as n', $where: `permittype=${q(rules.permits.permittype)} AND work_class=${q(rules.supply.workClass)} AND calendar_year_issued >= ${year}`, $group: 'permit_class', $limit: '200' } };
     case 'page': return { ...base, params: { $select: rules.pageFields.join(','), $where: `${permitWhere(rules, year)} AND project_id > ${after}`, $order: 'project_id ASC', $limit: String(rules.pageSize) } };
-    case 'supply': return { ...base, params: { $select: 'original_zip,calendar_year_issued,permit_class,count(*) as n,sum(housing_units) as u,sum(total_new_add_sqft) as s', $where: supplyWhere(rules, year), $group: 'original_zip,calendar_year_issued,permit_class', $order: 'original_zip,calendar_year_issued,permit_class', $limit: String(rules.supplyLimit) } };
+    case 'supply': return { ...base, params: { $select: 'original_zip,calendar_year_issued,permit_class,count(*) as n,sum(housing_units) as u,count(housing_units) as uc,sum(total_new_add_sqft) as s,count(total_new_add_sqft) as sc', $where: supplyWhere(rules, year), $group: 'original_zip,calendar_year_issued,permit_class', $order: 'original_zip,calendar_year_issued,permit_class', $limit: String(rules.supplyLimit) } };
     case 'excluded': return { ...base, params: { $select: 'original_zip,calendar_year_issued,count(*) as n', $where: excludedWhere(rules, year), $group: 'original_zip,calendar_year_issued', $order: 'original_zip,calendar_year_issued', $limit: String(rules.supplyLimit) } };
     case 'zipmix': return { ...base, params: { $select: 'original_zip,jurisdiction,count(*) as n', $where: bpWhere(rules, year), $group: 'original_zip,jurisdiction', $order: 'original_zip,jurisdiction', $limit: String(rules.supplyLimit) } };
     default: throw new Error('That is not a request kind.');
@@ -316,7 +316,7 @@ export function readGrouped(json, limit, keys) {
   if (json.length >= limit) return { ok: false, problem: 'a grouped answer was as long as its limit, so it may be cut short' };
   return { ok: true, rows: json.map((r) => Object.fromEntries(keys.map((k) => [k, Object.hasOwn(r, k) ? r[k] : null]))) };
 }
-export const SUPPLY_KEYS = Object.freeze(['original_zip', 'calendar_year_issued', 'permit_class', 'n', 'u', 's']);
+export const SUPPLY_KEYS = Object.freeze(['original_zip', 'calendar_year_issued', 'permit_class', 'n', 'u', 'uc', 's', 'sc']);
 export const EXCLUDED_KEYS = Object.freeze(['original_zip', 'calendar_year_issued', 'n']);
 export const ZIPMIX_KEYS = Object.freeze(['original_zip', 'jurisdiction', 'n']);
 // One page of permit rows: only the requested fields are copied out, so nothing else a row carries survives. The project ids must be whole numbers, strictly rising, and unique.
@@ -344,6 +344,16 @@ export const DOC_KEYS = Object.freeze({
   supply: ['schema', 'kind', 'pullId', 'pulledOn', 'dataEdited', 'zips'],
   state: ['schema', 'kind', 'pullId', 'pulledOn', 'complete', 'parts', 'dataEdited', 'latestIssue', 'fromYear', 'counts', 'zips', 'supplyPrefixes', 'bytes', 'documents'],
 });
+export const FIGURE_COUNT_BAD = 'a count of permits with a figure from the City did not fit its group, so nothing was stored';
+export const FIGURE_COUNT_MISSING = 'the City\'s answer did not say how many permits carried a figure, so nothing was stored';
+// The number of permits of a group (of n) that carry a figure, from the City's count of non-null values and the group's sum (null when no row has a value). Returns a whole number, 'missing'
+// (no count was given: only a sum of null can then be read, as "no permit has a figure") or 'bad' (not a whole number, over n, 0 with a sum, or above 0 with no sum).
+const figureCount = (c, sum, n) => {
+  if (c === null || c === undefined || (typeof c === 'string' && c.trim() === '')) return 'missing';
+  const k = toInt(c);
+  if (k === null || k > n || (k === 0 && sum !== null) || (k > 0 && sum === null)) return 'bad';
+  return k;
+};
 const toInt = (v) => (typeof v === 'string' && /^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
 const siteKey = (s) => s.slice(0, 7).join('|');
 
@@ -417,10 +427,18 @@ export function buildDocuments({ permits = null, supply = null, excluded = null,
       if (!bucket) { counts.supplyDropped.class += 1; continue; }
       if (n === null || u === UNREADABLE || s === UNREADABLE) { counts.supplyDropped.number += 1; continue; }
       const cells = entry(zip).cells, key = `${y}|${bucket}`;
-      const cell = cells.get(key) ?? cells.set(key, [y, bucket, 0, 0, 0]).get(key);   // [year, bucket, permits, amount, permits in a group with no figure]
-      const amount = rules.supply.buckets[bucket].amount === 'units' ? u : s;
+      // A group's sum being non-null never says its figures are complete: the City's own count of the rows that carry a figure does (count(column) counts only rows with a value).
+      const units = rules.supply.buckets[bucket].amount === 'units';
+      const amount = units ? u : s;
+      const withFigure = figureCount(units ? g.uc : g.sc, amount, n);
+      if (withFigure === 'bad') return { ok: false, problems: [FIGURE_COUNT_BAD], counts };
+      if (withFigure === 'missing' && amount !== null) return { ok: false, problems: [FIGURE_COUNT_MISSING], counts };
+      const other = figureCount(units ? g.sc : g.uc, units ? s : u, n);
+      if (other === 'bad') return { ok: false, problems: [FIGURE_COUNT_BAD], counts };
+      const cell = cells.get(key) ?? cells.set(key, [y, bucket, 0, 0, 0]).get(key);   // [year, bucket, permits, amount, permits in the group with no figure]
       cell[2] += n;
-      if (amount === null) cell[4] += n; else cell[3] += amount;
+      cell[3] += amount ?? 0;
+      cell[4] += n - (withFigure === 'missing' ? 0 : withFigure);   // the count missing and the sum null: every permit of the group has no figure
     }
     for (const reason of ['number', 'year', 'class']) {
       const problem = dropShareProblem({ dropped: counts.supplyDropped[reason], read: counts.supplyGroupsRead, noun: 'supply groups', reason: reason === 'class' ? 'permit class' : reason, max: rules.maxDropShare });

@@ -204,5 +204,7 @@ test('the panel labels a loose match "(may match)", maps an unreadable street, a
   const sup = { years: [{ year: 2026, partYear: false, cells: { a: { permits: 4, amount: 0, noFigure: 4 }, b: { permits: 3, amount: 30, noFigure: 1 }, c: { permits: 0, amount: 0, noFigure: 0 } } }], totals: { a: { permits: 4, amount: 0, noFigure: 4 }, b: { permits: 3, amount: 30, noFigure: 1 }, c: { permits: 0, amount: 0, noFigure: 0 } } };
   const r = W.supplyRows(sup, [{ key: 'a', label: 'A', amount: 'units' }, { key: 'b', label: 'B', amount: 'units' }, { key: 'c', label: 'C', amount: 'sqft' }], { fromYear: 2016 });
   assert.deepEqual(r[0].cells, ['2026', '4 permits, figure not recorded', '3 permits, 30 units, 1 with no figure', '0 permits, 0 sq ft']);
+  const mixed = { years: [{ year: 2026, partYear: false, cells: { a: { permits: 2, amount: 118, noFigure: 1 } } }], totals: { a: { permits: 2, amount: 118, noFigure: 1 } } };
+  assert.deepEqual(W.supplyRows(mixed, [{ key: 'a', label: 'A', amount: 'units' }], { fromYear: 2016 })[0].cells, ['2026', '2 permits, 118 units, 1 with no figure']);
   assert.equal(W.commercialLine(1000, 2), 'Commercial floor area since the first year kept (retail, office, hotel and other commercial added together): 1,000 sq ft. 2 permits had no floor-area figure and add nothing.');
 });

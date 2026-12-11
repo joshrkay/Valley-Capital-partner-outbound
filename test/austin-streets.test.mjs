@@ -120,3 +120,16 @@ test('the street reader needs the rules: with none it throws a plain error and l
   assert.throws(() => readStreet('100 QUILLON WAY', {}), /rules are needed/);
   assert.throws(() => streetFor('100 QUILLON WAY'), /./);
 });
+
+test('the hyphen form of a unit marker\'s number is a unit too: a marker followed by "-920" (and "#-920") never makes a road number, with a road-only name', () => {
+  for (const marker of ['STE', 'SUITE', 'UNIT', 'APT', '#', 'BLDG']) {
+    for (const base of ['100 RANCH RD', '100 N RANCH ROAD']) {
+      for (const a of marker === '#' ? [`${base} # -920`, `${base} #-920`] : [`${base} ${marker} -920`]) {
+        assert.equal(readStreet(a, rules).ok, false, a);
+        assert.equal(readStreet(a, rules).reason, ROAD_ONLY, a);
+        assert.equal(parseAddress(a, rules).ok, false, `${a} is dropped as an address`);
+      }
+    }
+  }
+  assert.equal(readStreet('100 RANCH RD 920', rules).core, 'RANCH-920', 'with no marker it is still a road number');
+});

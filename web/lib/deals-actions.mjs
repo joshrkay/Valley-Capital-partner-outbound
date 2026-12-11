@@ -61,6 +61,23 @@ export const clearParcel = (fd, deps, o = ops) => {
   }, /^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
 };
 
+// Record, or remove, the publisher's sub-market this deal sits in. The form carries the deal, its updatedAt as drawn, the metro and kind the list was drawn for, and the chosen pair.
+const back = (id) => (/^deal-[0-9a-f]{10}$/.test(id) ? `/deals/${id}` : '/deals');
+export const recordSubmarket = (fd, deps, o = ops) => {
+  const id = String(fd.get('id') ?? '');
+  return run(deps, async (ctx) => {
+    const r = await o.recordSubmarket(ctx.client, { id, seen: String(fd.get('seen') ?? '') || null, metro: String(fd.get('metro') ?? ''), type: String(fd.get('type') ?? ''), pair: String(fd.get('pair') ?? ''), source: String(fd.get('source') ?? ''), asOf: String(fd.get('asOf') ?? ''), by: ctx.principal.name });
+    return { msg: { kind: 'ok', text: r.changed ? 'Recorded. The published benchmarks for that sub-market now show on this deal; nothing about the grade or the numbers changed.' : 'Nothing changed.' } };
+  }, back(id));
+};
+export const removeSubmarket = (fd, deps, o = ops) => {
+  const id = String(fd.get('id') ?? '');
+  return run(deps, async (ctx) => {
+    const r = await o.removeSubmarket(ctx.client, { id, seen: String(fd.get('seen') ?? '') || null, metro: String(fd.get('metro') ?? ''), type: String(fd.get('type') ?? ''), publisher: String(fd.get('publisher') ?? ''), by: ctx.principal.name });
+    return { msg: { kind: 'ok', text: r.changed ? 'Removed the recorded sub-market.' : 'Nothing changed.' } };
+  }, back(id));
+};
+
 export const saveRun = (fd, deps, o = ops) => {
   const id = String(fd.get('id') ?? '');
   return run(deps, async (ctx) => {
