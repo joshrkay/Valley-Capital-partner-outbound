@@ -25,3 +25,10 @@ test('an authorized principal runs against exact selected deal paths and no writ
  assert.ok(received.includes('deals/'+id+'.json'));assert.ok(!received.includes('deals/'));
  assert.equal(r.report.cases[0].id,id);assert.equal(r.report.comparison.institutions.length,0);
 });
+import {investmentResponse} from '../lib/deals-investment.mjs';
+test('server POST report is no-store, script-free, and escapes source text',async()=>{
+ const report={hurdle:.2,comparison:{institutions:[],excluded:[]},cases:[{id:'deal-0123456789',sector:'<img src=x>',route:{reason:'<script>alert(1)</script>'},market:{ok:false},recovery:{ok:false,reason:'<unsafe>'}}]};
+ const response=investmentResponse({kind:'ok',report}),html=await response.text();
+ assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');assert.ok(!html.includes('<script>'));assert.ok(html.includes('&lt;script&gt;'));assert.ok(html.includes('&lt;img src=x&gt;'));
+ assert.equal(investmentResponse({kind:'denied'}).status,403);
+});
