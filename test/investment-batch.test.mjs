@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {makeDir} from './kit.mjs';
 import {createDeal} from '../src/deals.mjs';
 import {writeJson,readJsonl} from '../src/store.mjs';
-import {analyzeInvestmentBatch} from '../src/investment-batch.mjs';
+import {analyzeInvestmentBatch,investmentBatchPaths} from '../src/investment-batch.mjs';
 import {loadUnderwriting} from '../src/underwrite.mjs';
 const now=new Date('2026-12-11T12:00:00Z');
 test('batch reads saved deal, recomputes underwriter, does not accept caller-supplied route or mutate data',()=>{
@@ -30,7 +30,8 @@ import {startFromRow} from '../src/deals.mjs';
 import {ruleValuePaths} from '../src/underwrite.mjs';
 import {loadCollateralRubric} from '../src/opportunities-collateral.mjs';
 import {reviewOpportunity} from '../src/opportunities-qualification.mjs';
-test('current reviewed CMBS loan can rank; partial-period NOI, stale qualification, and absent acquisition costs cannot',()=>{
+import {snapshotFromDir,withUnitOfWork} from '../src/uow.mjs';
+test('current reviewed CMBS loan can rank; partial-period NOI, stale qualification, and absent acquisition costs cannot',async()=>{
  const dir=makeDir(),key='cmbs:1111111:3',accountId='example-servicer';
  const property={name:'Invented Hotel',metro:{cbsa:'38060'},sector:'hospitality',state:'AZ',units:100,noi:1000000,reportedFinancials:{noiUsd:1000000,statementFrom:'2025-12-01',statementTo:'2026-11-30',noiMethod:'CREFC'}};
  const loan={key,cik:'1111111',assetNumber:'3',assetLevel:true,period:'2026-11-30',balance:7150000,rate:.06,paymentStatus:{code:'3'},specialServicingSince:'2026-09-30',specialServicer:'Example Servicer LLC',specialServicerMatched:true,properties:[property],_source:{source:'edgar',endpoint:'ABS-EE 0001111111-26-000001 exh_102.xml',fetchedAt:'2026-12-01T00:00:00Z'}};
@@ -46,6 +47,9 @@ test('current reviewed CMBS loan can rank; partial-period NOI, stale qualificati
  const request={schema:1,hurdle:.2,assumptionsAsOf:'2026-12-11',cases:[c]};
  const report=()=>analyzeInvestmentBatch({dir,request,rubric,underwriting,now});
  assert.equal(report().cases[0].annualIncomeBasis,'reported-annual');assert.equal(report().comparison.institutions[0].accountId,accountId);
+ const paths=investmentBatchPaths({request,now});
+ const {result,plan}=await withUnitOfWork({load:async p=>snapshotFromDir(dir,p),flush:async()=>assert.fail('analysis must not write')},paths,v=>analyzeInvestmentBatch({dir:v,request,rubric,underwriting,now}));
+ assert.deepEqual(result,report());assert.equal(plan.docs.length,0);assert.equal(plan.lines.length,0);
  delete c.acquisitionCost;assert.equal(report().comparison.ranked.length,0);c.acquisitionCost=10000;
  writeJson(join(dir,'sources','edgar','loans.json'),{[key]:{...loan,properties:[{...property,reportedFinancials:{...property.reportedFinancials,statementFrom:'2026-07-01'}}]}});
  assert.equal(report().cases[0].annualIncomeBasis,'unresolved');assert.equal(report().comparison.ranked.length,0);
