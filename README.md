@@ -622,3 +622,7 @@ npm run sync-site:check -- --github joshrkay/Valley-Capital-partner   # exits 1 
 **Run the check before relying on the claims, and whenever the website's copy changes.** Then run `npm test`: a claim that no longer matches the site fails there, and has to be updated or re-approved by a person.
 
 This repository was split out of the website repository on November 13, 2026 (its PR #9, merge commit `8865c88`). History before that point is in the website repository.
+
+### Investment-led origination
+
+The principal-only [Investment analysis](docs/investment-analysis.md) compares market-relative property performance, hypothetical stabilization and note resolution cash flows, indicative price ceilings, downside scenarios and institutional research priorities. It reuses existing deal and qualification evidence, never sends or changes institution scores, and requires explicit dated assumptions.

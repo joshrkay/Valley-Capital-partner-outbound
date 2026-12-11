@@ -122,9 +122,9 @@ test('every writer of deals/<id>.json goes through one helper with an explicit s
     if (!/src\/(deals|forget)\.mjs$/.test(rel)) assert.doesNotMatch(text, /(writeJson|writeText|writeFileSync|appendFileSync|renameSync|copyFileSync)\([^)]*(dealPath|\/deals\/|['"`]deals['"`])/, `${rel} writes deals`);
   }
   // The record is written by exactly one direct write, inside writeDeal; the writers call the helper: deals.mjs 5 times (create, start from a row, save
-  // inputs, save a run, move) plus its definition, and forget.mjs once.
+  // inputs, save a run, move) plus its definition, forget.mjs once, and the verified recorded-loan start once.
   assert.deepEqual(direct, { 'src/deals.mjs': 1 });
-  assert.deepEqual(calls, { 'src/deals.mjs': 6, 'src/forget.mjs': 1 });
+  assert.deepEqual(calls, { 'src/deals.mjs': 6, 'src/forget.mjs': 1, 'src/investment-batch.mjs': 1 });
   // "No stamp" appears once, and it is inside moveDeal.
   assert.equal(noStamp.length, 1);
   assert.equal(noStamp[0][0], 'src/deals.mjs');

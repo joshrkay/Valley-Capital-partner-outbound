@@ -1,0 +1,5 @@
+export default function InvestmentForm({today}){
+ const template=JSON.stringify({schema:1,hurdle:.2,assumptionsAsOf:today,cases:[{id:'deal-0123456789',price:3000000,acquisitionCost:100000,probabilities:{dpo:.4,modify:.3,foreclose:.3}}]},null,2);
+ return <section className="sec"><h2>Scenario assumptions</h2><p>Replace the illustrative deal ID, assumed purchase price, acquisition costs, return hurdle and resolution probabilities with your own inputs. Probabilities must total 1. Add other stored deal IDs to compare them. No defaults represent market prices or measured probabilities. For a recorded bank loan use the same deal ID and add <code>"kind":"recorded"</code> to that case.</p>
+ <form action="/deals/investment/compute" method="post" className="panel"><label>Private scenario JSON<textarea name="scenario" required rows={15} defaultValue={template} maxLength={250000} style={{width:'100%',fontFamily:'monospace'}}/></label><button type="submit">Analyze scenarios</button></form></section>;
+}

@@ -28,6 +28,7 @@ import { writeRegistry } from './src/intermediaries.mjs';
 import { suggestFilers, confirmFiler, rejectFiler, filerStatus } from './src/sources/filers.mjs';
 import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
+import { analyzeInvestmentBatch,startRecordedInvestmentDeal } from './src/investment-batch.mjs';
 import { importMaricopaSales,readMaricopaSales } from './src/maricopa-sales-layout.mjs';
 import { normalizeMaricopaRaw } from './src/maricopa-raw-layout.mjs';
 import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
@@ -82,6 +83,8 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound init                                   create the data folder, a sender template and an invented example account
   outbound status                                 what exists, and what is missing before anything can send
   outbound opportunities list                    private, read-only property-first research leads from stored data
+  outbound opportunities investment --file PATH  private read-only hypothetical note scenario comparison
+  outbound opportunities investment-start-recorded --id ID --by NAME  start an underwriting record from a current qualified bank loan
   outbound opportunities preflight-maricopa-sales --file FILE --manifest FILE   counts-only R102 preflight, no write
   outbound opportunities import-maricopa-sales --file FILE --manifest FILE      rights-gated R102 offline evidence
   outbound opportunities sales-evidence                                         private exact parcel sale context
@@ -554,6 +557,15 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if(sub==='investment-start-recorded')return out(startRecordedInvestmentDeal({dir,id:need(flags,'id'),by:need(flags,'by'),rules}));
+    if(sub==='investment'){
+      const file=need(flags,'file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Scenario input must be outside the repository and OUTBOUND_DATA_DIR.');
+      let request;
+      try{const st=lstatSync(file);if(!st.isFile()||st.size>250000)throw new Error();request=JSON.parse(readFileSync(file,'utf8'));}
+      catch{throw new Error('A private regular JSON scenario file no larger than 250 KB is required.');}
+      return out(analyzeInvestmentBatch({dir,request,rules}));
+    }
     if(sub==='identity-show')return out(readLoanIdentity({dir,loanRef:need(flags,'loan'),config:rules.config}));
     if(sub==='identity-review'){
       const file=need(flags,'file');
