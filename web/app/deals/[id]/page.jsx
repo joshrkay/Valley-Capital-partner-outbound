@@ -5,7 +5,7 @@ import { requirePrincipal as signedIn } from '../../../lib/session.mjs';
 import { dealData } from '../../../lib/deals-pages.mjs';
 import { dateWords, NOT_WORKED_OUT } from '../../../lib/deals-view.mjs';
 import { NotAuthorized, Problem, ContextOnlyBanner, PageHead, Chip, Note } from '../../ui.jsx';
-import { saveRunAction } from '../actions.js';
+import { saveRunAction, recordSubmarketAction, removeSubmarketAction } from '../actions.js';
 import InputsForm from './inputs-form.jsx';
 import CompsPanel from './comps-panel.jsx';
 import AreaPanel from './area-panel.jsx';
@@ -47,7 +47,7 @@ export default async function Deal({ params, searchParams }) {
             <OpportunityLinks link={d.opportunityLink} />
             <InputsForm d={d} />
             <CompsPanel d={d} />
-            <MarketPanel d={d} />
+            <MarketPanel d={d} actions={{ record: recordSubmarketAction, remove: removeSubmarketAction }} />
             <AreaPanel d={d} />
             <DenverPanel d={d} id={id} />
             <AustinPanel d={d} />

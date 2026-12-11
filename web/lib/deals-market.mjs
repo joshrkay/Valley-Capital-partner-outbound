@@ -57,3 +57,6 @@ export function collateralNote(link) {
 }
 // A row's key: the stored id alone can repeat (two stored records may carry the same id), so the position is part of it.
 export const rowKey = (b, i) => `${b?.id ?? 'row'}-${i}`;
+
+// Beside the links, when this page shows figures for a recorded sub-market: the collateral review does not use that record. (Only the page's own data decides; see deals-ops.mjs.)
+export const submarketNote = (link) => (link?.submarketRows ? 'This page also shows benchmarks for a sub-market a principal recorded for this deal. The collateral review does not use a recorded sub-market, so it does not show those figures.' : null);

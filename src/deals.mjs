@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, writeJson, listFiles, safeId } from './store.mjs';
-import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, countyFips, countyList, typed, typedAssumption } from './dealfields.mjs';
+import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, MAX_SUBMARKETS, isPlainName, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, countyFips, countyList, typed, typedAssumption } from './dealfields.mjs';
 import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare, buildComps, compsFor } from './comps.mjs';
@@ -105,6 +105,27 @@ export function applyPatch(deal, patch, { by, now }) {
       else if (sameLabel && (prev.rowId || prev.copiedFrom)) entry = { value: v.value, source: 'principal_estimate', asOf: today(now), rowId: null, copiedFrom: prev.rowId ?? prev.copiedFrom };   // a copied number the principal changed is now their estimate
     }
     setPath(next, path, entry);
+  }
+  // A recorded sub-market (docs/underwriting.md): the principal's statement that this deal sits in a publisher's named area. The publisher and name were chosen from the stored benchmarks
+  // before this point (web/lib/deals-ops.mjs); here the entry is tied to the deal's metro and kind of property as they are now, one entry per publisher for each, a small cap.
+  if (patch.submarket) {
+    const sm = patch.submarket, p2 = next.property;
+    if (sm.op === 'remove') {
+      const keep = (p2.submarkets ?? []).filter((e) => !(e.metro === sm.metro && e.type === sm.type && e.publisher === sm.publisher));
+      if (keep.length !== (p2.submarkets ?? []).length) { if (keep.length) p2.submarkets = keep; else delete p2.submarkets; }
+    } else if (sm.op === 'add') {
+      if (!p2.metro || !p2.type) throw new Error('Choose a kind of property and a metro before recording a sub-market.');
+      if (sm.metro !== p2.metro || sm.type !== p2.type) throw new Error('This deal\'s metro or kind of property changed since the page was drawn. Reload and try again.');
+      if (!isPlainName(sm.publisher) || !isPlainName(sm.name)) throw new Error('Choose one of the listed sub-markets.');
+      if (!Object.hasOwn(SOURCES, sm.source)) throw new Error('Sub-market: choose where you learned that the property sits in it.');
+      if (!validYmd(sm.asOf)) throw new Error('Sub-market: the "as of" date is year-month-day, such as 2026-12-31.');
+      if (sm.asOf > today(now)) throw new Error('Sub-market: the "as of" date cannot be in the future.');
+      const entry = { metro: sm.metro, type: sm.type, publisher: sm.publisher, name: sm.name, source: sm.source, asOf: sm.asOf };
+      const rest = (p2.submarkets ?? []).filter((e) => !(e.metro === entry.metro && e.type === entry.type && e.publisher === entry.publisher));
+      if (rest.length + 1 > MAX_SUBMARKETS) throw new Error(`A deal can hold at most ${MAX_SUBMARKETS} recorded sub-markets. Remove one first.`);
+      const same = (p2.submarkets ?? []).find((e) => e.metro === entry.metro && e.type === entry.type && e.publisher === entry.publisher);
+      if (!same || JSON.stringify(same) !== JSON.stringify(entry)) p2.submarkets = same ? (p2.submarkets).map((e) => (e === same ? entry : e)) : [...rest, entry];
+    } else throw new Error('That is not a sub-market change.');
   }
   // A principal's explicit pick of a Denver parcel (docs/denver.md): the 13 digits and the date the stored table was pulled. Stored as a public-record value that
   // names its row, denver:<the same digits>, so the page can say it was picked and from where. Nothing else sets a row id of this kind.

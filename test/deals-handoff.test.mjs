@@ -326,6 +326,7 @@ export function importProblems(rel, text) {
 // Added as separate statements so the long lists above stay untouched. The engine module it loads, src/opportunities-market.mjs, is already on DEAL_SRC.
 IMPORT_OK.add('web/lib/deals-market.mjs');
 IMPORT_OK.add('web/app/deals/[id]/market-panel.jsx');
+IMPORT_OK.add('web/lib/deals-submarket.mjs');   // the recorded sub-markets' pure functions and words: imports nothing
 IMPORT_OK.add('web/app/deals/[id]/opportunity-links.jsx');   // the two links to the opportunity review and the sentence beside them: imports only deals-market.mjs
 
 test('the deal-side modules and the deals pages import only the allow-list; a model-facing or sending import fails, and the checker is itself checked', () => {

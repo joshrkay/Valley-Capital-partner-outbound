@@ -5,6 +5,7 @@
 import { join } from 'node:path';
 import { engine } from './engine.mjs';
 import * as board from './deals-board.mjs';
+import * as S from './deals-submarket.mjs';
 
 const need = (v, what) => { const s = typeof v === 'string' ? v.trim() : ''; if (!s) throw new Error(`${what} is required.`); return s; };
 const mods = async () => {
@@ -144,18 +145,27 @@ export async function marketLoad(client, deal) {
 // JSON null), empty (a file with no records), noneForKind (nothing stored for this metro and kind), noScopeMatch (figures for this metro and kind, but none metro-wide or for this deal's county or ZIP), matches.
 function marketOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   const p = deal?.property ?? {};
-  if (!p.type || !p.metro) return { state: 'choose' };
-  if (loaded.failed) return { state: 'loadFailed' };
+  const entries = Array.isArray(p.submarkets) ? p.submarkets : [];
+  // The recorded sub-markets (docs/underwriting.md): listed in every state, so one that cannot be used can still be removed. `records` are the stored records of a store the engine accepted.
+  const subOf = (records, staleAfterDays, available) => S.submarketView({ records, entries, metro: p.metro ?? null, type: p.type ?? null, now: t, staleAfterDays: staleAfterDays ?? 365, available });
+  const only = (market, available = false) => ({ market, submarkets: { recorded: subOf([], null, available).list, pairs: null, rowsShown: 0 } });
+  if (!p.type || !p.metro) return only({ state: 'choose' });
+  if (loaded.failed) return only({ state: 'loadFailed' });
   let rules;
-  try { rules = (loadRules ?? m.rulesMod.loadRules)(); } catch { return { state: 'rulesUnreadable' }; }
+  try { rules = (loadRules ?? m.rulesMod.loadRules)(); } catch { return only({ state: 'rulesUnreadable' }); }
   const { zip, county } = placeOf(deal);
   let ev;
-  try { ev = m.market.marketEvidenceFor({ row: { properties: [{ metro: p.metro, sector: p.type, zip, countyFips: county }] }, stored: loaded.stored, now: t, rules }); } catch { return { state: 'unreadable' }; }
+  try { ev = m.market.marketEvidenceFor({ row: { properties: [{ metro: p.metro, sector: p.type, zip, countyFips: county }] }, stored: loaded.stored, now: t, rules }); } catch { return only({ state: 'unreadable' }); }
   const one = ev.properties[0];
   const base = { caveat: ev.caveat, staleAfterDays: ev.staleAfterDays, benchmarks: one.benchmarks, unmatchedScopeCount: one.unmatchedScopeCount, missing: one.missing };
-  if (!ev.sourcePresent) return { state: 'none', ...base, benchmarks: [] };
-  if (!loaded.stored.records.length) return { state: 'empty', ...base };
-  return { state: one.benchmarks.length ? 'matches' : one.unmatchedScopeCount ? 'noScopeMatch' : 'noneForKind', ...base };
+  if (!ev.sourcePresent) return { ...only({ state: 'none', ...base, benchmarks: [] }, true) };
+  const records = loaded.stored.records;
+  if (!records.length) return { ...only({ state: 'empty', ...base }, true) };
+  // Only now that the engine has accepted every stored record may this page read them itself.
+  const view = subOf(records, ev.staleAfterDays, true);
+  const merged = S.withSubmarkets(one, view.rows, Object.keys(m.market.METRICS[p.type] ?? {}));
+  const market = { state: merged.benchmarks.length ? 'matches' : merged.unmatchedScopeCount ? 'noScopeMatch' : 'noneForKind', ...base, ...merged };
+  return { market, submarkets: { recorded: view.list, pairs: S.pairsFor(records, p.metro, p.type), rowsShown: view.rows.length } };
 }
 // The two links to this deal's opportunity review, only when the deal was started from a CMBS row and the stored loans the page already loaded produce that very opportunity. Nothing is read
 // beyond those loans; any failure is "no links", never an error.
@@ -266,8 +276,9 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   const area = areaOfDeal(M, areaDocs, deal, t, scales);
   const denver = denverOfDeal(M, await denverLoad(client, deal), deal, t, { loadRules: loadDenverRules });   // a separate read-only load, never in a unit of work with deals/, and none unless the county is Denver's
   const austin = austinOfDeal(M, await austinLoad(client, deal), deal, t, { loadRules: loadAustinRules });   // a separate read-only load of the Austin documents, never in a unit of work with deals/, and none unless the deal is an Austin deal
-  const market = marketOfDeal(M, await marketLoad(client, deal), deal, t, { loadRules: loadMarketRules });   // a separate read-only load of the one benchmarks document, never in a unit of work with deals/; display only
-  const opportunityLink = opportunityLinkOf(M, snap.docs['sources/edgar/loans.json'], deal, id);   // from the loans this page already loaded: no read of its own
+  const { market, submarkets } = marketOfDeal(M, await marketLoad(client, deal), deal, t, { loadRules: loadMarketRules });   // a separate read-only load of the one benchmarks document, never in a unit of work with deals/; display only
+  const link0 = opportunityLinkOf(M, snap.docs['sources/edgar/loans.json'], deal, id);
+  const opportunityLink = link0 && submarkets.rowsShown ? { ...link0, submarketRows: submarkets.rowsShown } : link0;   // the review does not use a recorded sub-market: say so while this page shows its figures   // from the loans this page already loaded: no read of its own
   const cert = certOf(deal);
   const banks = await bankRows(rest, [cert], { withName: true });
   const bank = cert ? banks.rows.get(grade.certKey(cert)) ?? null : null;
@@ -284,7 +295,7 @@ export async function dealPage(client, id, { run = null, now = new Date(), rest 
   return {
     stage, stageLabel: damaged ? null : st.STAGE_LABELS[stage], historyUnreadable: damaged ? st.HISTORY_UNREADABLE : null, boardDefaults: st.boardDefaultsInUse(gi?.rules), moves: damaged ? [] : Array.isArray(deal.moves) ? deal.moves : [], moveOptions: damaged ? [] : moveOptions(st, deal, checks, gradeIsIncomplete(liveGrade)),
     stageLabels: st.STAGE_LABELS, reasonLabels: st.REASON_LABELS, flagWords: st.FLAG_WORDS,
-    area, denver, austin, market, opportunityLink, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
+    area, denver, austin, market, submarkets, opportunityLink, areaFailed: areaDocs.failed, areaRulesFailed: !!areaDocs.rulesFailed, areaFiguresFailed: !!areaDocs.figuresFailed, today: t, deal, title: fields.titleOf(deal), live, chosen, grade: gradeShown, gradeLive: !chosen, rulesHash: gi?.rulesHash ?? null, holderKinds: fields.HOLDER_KINDS, saved: saved.map((r) => ({ n: r.n, ranOn: r.ranOn, by: r.by, at: r.at, provisional: !!r.result?.provisional, notWorked: (r.result?.exitsWorked ?? 0) === 0 })),
     shown: chosen ? chosen.result : live,
     assumptions: uw.assumptionTable({ deal, rules }),
     comps: group, compsMeta: { placeholder: !uw.compsConfirmed(rules), minCount: c.minCount, maxValuationAgeYears: c.maxValuationAgeYears, capBand: c.capBand, notes: c.notes, hasData: c.propertiesSeen > 0 },
@@ -358,6 +369,46 @@ export async function pickDenverParcel(client, { id, parcel, seen = null, by }) 
     if (!cur) throw new Error('There is no such deal.');
     if (cur.property?.county?.value !== denver.DENVER_COUNTY) throw new Error('Denver parcels are for deals in the City and County of Denver. Set the county first.');
     return deals.saveInputs({ dir, id, patch: { seen, parcelPick: { value: num, asOf: v.state.pulledOn } }, by: who, now });
+  });
+  return result;
+}
+// ---- Recording the publisher's sub-market a deal sits in ----------------------------------------------------------------------------------------------
+// The publisher and area name are chosen, never typed: the pair must be one the stored benchmarks hold for the deal's metro and kind of property now. The benchmarks are read in a
+// read of their own, checked by the engine's marketEvidenceFor (it refuses the whole file if any record is bad), and only then are their pairs read. The deal itself is then saved in a
+// unit of work that loads deals/ alone, with the stale-page guard; the engine ties the entry to the deal's metro and kind as they are at that moment.
+export async function recordSubmarket(client, { id, seen = null, metro, type, pair, source, asOf, by, now = new Date() }) {
+  const { uow, deals } = await mods();
+  const market = await engine('src/opportunities-market.mjs');
+  const rulesMod = await engine('src/rules.mjs');
+  idOf(id);
+  const who = need(by, 'Who recorded the sub-market');
+  if (typeof seen !== 'string' || !seen.trim()) throw new Error(deals.STALE_WORDS);
+  let publisher, name;
+  try { const v = JSON.parse(String(pair ?? '')); if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'string' || typeof v[1] !== 'string') throw new Error('x'); [publisher, name] = v; } catch { throw new Error('Choose one of the listed sub-markets.'); }
+  const loaded = await marketLoad(client, { property: { type, metro } });
+  if (loaded.failed) throw new Error('The market benchmarks could not be loaded just now, so nothing was recorded.');
+  let pairs;
+  try {
+    market.marketEvidenceFor({ row: { properties: [{ metro, sector: type }] }, stored: loaded.stored, now: todayOf(now), rules: rulesMod.loadRules() });
+    pairs = S.pairsFor(loaded.stored?.records ?? [], metro, type);
+  } catch { throw new Error('The stored market benchmarks could not be read, so nothing was recorded.'); }
+  if (!S.hasPair(pairs, publisher, name)) throw new Error('That sub-market is not among the stored benchmarks for this metro and kind of property now. Nothing was recorded.');
+  const stamp = now.toISOString();
+  const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
+    if (!deals.readDealForWrite(dir, id)) throw new Error('There is no such deal.');
+    return deals.saveInputs({ dir, id, patch: { seen, submarket: { op: 'add', metro, type, publisher, name, source, asOf } }, by: who, now: stamp });
+  });
+  return result;
+}
+export async function removeSubmarket(client, { id, seen = null, metro, type, publisher, by, now = new Date() }) {
+  const { uow, deals } = await mods();
+  idOf(id);
+  const who = need(by, 'Who removed the sub-market');
+  if (typeof seen !== 'string' || !seen.trim()) throw new Error(deals.STALE_WORDS);
+  const stamp = now.toISOString();
+  const { result } = await client.unitOfWork(uow.dealLoads(id), (dir) => {
+    if (!deals.readDealForWrite(dir, id)) throw new Error('There is no such deal.');
+    return deals.saveInputs({ dir, id, patch: { seen, submarket: { op: 'remove', metro, type, publisher } }, by: who, now: stamp });
   });
   return result;
 }
