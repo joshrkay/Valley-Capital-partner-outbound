@@ -31,6 +31,7 @@ export function valueOf(b) {
 export const UNIT_WORDS = Object.freeze({
   share: 'percent', 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year',
   'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night',
+  'usd-per-key': 'dollars per key', 'usd-per-unit': 'dollars per unit', 'usd-per-sf': 'dollars per square foot',
   rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions',
 });
 export const unitOf = (b) => UNIT_WORDS[b.unit] ?? wordOf(b.unit);
