@@ -12,3 +12,16 @@ test('bad JSON and unsupported case shape fail without private reads',async()=>{
  assert.equal((await investmentData(ctx,JSON.stringify({schema:1,hurdle:.2,assumptionsAsOf:'2026-12-11',cases:[{id:'../../secret'}]}))).kind,'error');
  assert.equal(called,0);
 });
+
+import {makeDir} from '../../test/kit.mjs';
+import {createDeal} from '../../src/deals.mjs';
+test('an authorized principal runs against exact selected deal paths and no writes',async()=>{
+ const dir=makeDir(),now=new Date('2026-12-11T12:00:00Z');
+ const {id}=createDeal({dir,by:'Example Principal',now:now.toISOString(),patch:{property:{type:'hospitality',metro:'38060'},sourced:{'loan.balance':{value:7000000,source:'bank_tape',asOf:'2026-12-01'},'property.size':{value:100,source:'public_record',asOf:'2026-12-01'},'income.noi':{value:1100000,source:'bank_tape',asOf:'2026-11-30'}}}});
+ let received;
+ const ctx={denied:false,client:{async unitOfWork(paths,fn){received=paths;return {result:fn(dir)};}}};
+ const raw=JSON.stringify({schema:1,hurdle:.2,assumptionsAsOf:'2026-12-11',cases:[{id,price:3000000,acquisitionCost:10000,probabilities:{dpo:1,modify:0,foreclose:0}}]});
+ const r=await investmentData(ctx,raw,now);assert.equal(r.kind,'ok');
+ assert.ok(received.includes('deals/'+id+'.json'));assert.ok(!received.includes('deals/'));
+ assert.equal(r.report.cases[0].id,id);assert.equal(r.report.comparison.institutions.length,0);
+});
