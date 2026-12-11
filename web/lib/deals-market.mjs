@@ -29,6 +29,7 @@ export function valueOf(b) {
 }
 // A share is occupancy, vacancy or a cap rate: it is "of" something different for each, so the unit says only that the figure is a percentage.
 export const UNIT_WORDS = Object.freeze({
+  'usd-per-key': 'dollars per hotel room', 'usd-per-unit': 'dollars per unit', 'usd-per-sf': 'dollars per square foot',
   share: 'percent', 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year',
   'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night',
   rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions',
