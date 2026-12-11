@@ -21,7 +21,7 @@ const day='2026-12-11', sha=x=>createHash('sha256').update(x).digest('hex');
 const ids=Array.from({length:11},(_,i)=>String(11111111+i));
 const property=i=>'parcel:04013:'+ids[i];
 const date=new Date(day+'T12:00:00Z');
-function fixture(t){
+function fixture(t,{repeat=false}={}){
  const root=mkdtempSync(join(tmpdir(),'valley-property-comp-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const dir=join(root,'data'), rules=loadRules();
@@ -39,18 +39,19 @@ function fixture(t){
  const documents=[{documentNumber:'LOAN-1',documentType:'deed_of_trust',dates:{recorded:'2020-01-01'},property:{apn:ids[0]},
   parties:[{role:'beneficiary',name:bank}],amounts:{originalPrincipal:{value:3000000,basis:'document'}}}];
  importRecordedDebt(deliver('recorder',JSON.stringify({schema:1,countyFips:'04013',documents}),{expectedRows:1,assessorSha256:sha(properties)}));
- const sales=ids.slice(1).map((apn,n)=>{
+ const compApns=[...ids.slice(1),...(repeat?[ids[1]]:[])];
+ const sales=compApns.map((apn,n)=>{
   const c=Array(44).fill('');
   Object.entries({1:apn,2:n===8?'112025':'112026',3:String(4000000+400000*n),4:'2026000'+n,5:n===8?'11202025':'11202026',6:'A',7:'WD',15:'PRIVATE-GRANTOR',32:n===9?'Y':'N',35:'N',36:'0',37:'N',42:'N'}).forEach(([k,v])=>c[k-1]=v);
   return c.join('|');
  }).join('\n')+'\n';
- importMaricopaSales({...deliver('sales',sales,{product:'R102',taxYear:2026,expectedRows:10,
+ importMaricopaSales({...deliver('sales',sales,{product:'R102',taxYear:2026,expectedRows:compApns.length,
   layout:{sha256:SALES_LAYOUT.sha256,reviewedBy:'reviewer',reviewedOn:day,reference:'layout',headerless:true,encoding:'utf-8'},
   rights:{approvedBy:'principal',approvedOn:day,validThrough:'2026-12-31',reference:'rights',commercialPurpose:true,internalRetention:true,normalize:true,source:'direct-custodian-file'},
   receipt:{verifiedBy:'independent',reference:'receipt'},flagReview:{reviewedBy:'reviewer',reference:'flags',reviewedOn:day,maps:Object.fromEntries(['partial','multi','related','personal'].map(k=>[k,{Y:true,N:false}]))}}),commit:true});
  const review={schema:1,reviewedOn:day,reviewedBy:'Principal',rightsRef:'PILOT-USE',assessorSha256:sha(properties),salesSha256:sha(sales),basis:pilot.maricopaPropertyPilot({dir,rules,now:date}).basis,
   subject:{propertyId:property(0),zip:'85016',locationRef:'SUBJECT-ZIP',conditionRef:'SUBJECT-OPS'},
-  comps:ids.slice(1).map((apn,n)=>({saleId:'sale:04013:'+sha('2026000'+n).slice(0,24),propertyId:property(n+1),zip:n===6?'85018':'85016',
+  comps:compApns.map((apn,n)=>({saleId:'sale:04013:'+sha('2026000'+n).slice(0,24),propertyId:'parcel:04013:'+apn,zip:n===6?'85018':'85016',
    locationRef:'ZIP-'+n,propertyRef:'SIZE-AT-SALE-'+n,unitsAtSale:n===7?85:40,deedReviewRef:'DEED-'+n,comparisonRef:'CHECK-'+n,decision:n===5?'exclude':'include'}))};
  return {dir,review,rules,now:date};
 }
@@ -123,4 +124,12 @@ test('institution research link requires the existing exact, current qualified r
  assert.equal(saved.status,'qualified',saved.reasons.join(', '));
  assert.equal(pilot.maricopaPropertyPilot({...f,rubric}).institutionalResearch.accountId,accountId);
  assert.equal(pilot.maricopaPropertyPilot({...f,rubric,now:new Date('2026-12-21')}).institutionalResearch.accountId,null);
+});
+
+
+test('two otherwise eligible deeds in the same parcel-month do not double count or break ties arbitrarily',t=>{
+ const f=fixture(t,{repeat:true}), result=pilot.maricopaPropertyPilot(f);
+ assert.equal(result.comps.excluded.filter(e=>e.reason==='ambiguous-repeat-sale-month').length,2);
+ assert.equal(result.benchmark.n,4);
+ assert.equal(result.valueRange,null);
 });

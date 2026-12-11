@@ -1,9 +1,8 @@
 // Maricopa single-parcel multifamily pilot. Only current approved offline evidence.
 // This output is research, not a deal mutation, valuation opinion or outreach permission.
 import { createHash } from 'node:crypto';
-import { newDealId } from './deals.mjs';
 import { validYmd, placeDecision } from './place.mjs';
-import { summarize } from './comps.mjs';
+import { summarize } from './sample-stats.mjs';
 import { loadRules } from './rules.mjs';
 import { readMaricopa } from './origination-assessor.mjs';
 import { MULTIFAMILY_MIN_UNITS } from './sources/parcels/colorado.mjs';
@@ -94,7 +93,7 @@ function researchRoute({dir,rules,now,rubric,subject,chains}){
  if(active.length!==1||active[0].apns.length!==1||active[0].status!=='recorded-evidence')return unknown('one-current-single-parcel-loan-not-established');
  const chain=active[0];
  try{
-  const q=readRecordedQualification({dir,id:newDealId(chain.id),rules,now,rubric});
+  const q=readRecordedQualification({dir,instrument:chain.id,rules,now,rubric});
   if(q.type!=='bank-loan'||q.loanId!==chain.id||q.decision.status!=='qualified'||q.decision.propertyRefs.length!==1||
      q.decision.propertyRefs[0]!==subject.id||!q.decision.accountId||loanAliasConflict({dir,loanRef:chain.id,now}))return unknown('current-institutional-qualification-unavailable');
   return {accountId:q.decision.accountId,qualificationId:q.id,instrumentRef:chain.id,reason:'existing-qualified-account-for-research-only'};
