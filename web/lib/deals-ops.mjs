@@ -145,10 +145,12 @@ export async function marketLoad(client, deal) {
 // JSON null), empty (a file with no records), noneForKind (nothing stored for this metro and kind), noScopeMatch (figures for this metro and kind, but none metro-wide or for this deal's county or ZIP), matches.
 function marketOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   const p = deal?.property ?? {};
-  const entries = Array.isArray(p.submarkets) ? p.submarkets : [];
+  // The recorded list is read only if it passes the very checks the deal's record is held to (src/dealfields.mjs); otherwise none of it is used, and the page says so.
+  const listBad = !!m.fields.submarketsProblem(p.submarkets);
+  const entries = listBad ? [] : (p.submarkets ?? []);
   // The recorded sub-markets (docs/underwriting.md): listed in every state, so one that cannot be used can still be removed. `records` are the stored records of a store the engine accepted.
   const subOf = (records, staleAfterDays, available) => S.submarketView({ records, entries, metro: p.metro ?? null, type: p.type ?? null, now: t, staleAfterDays: staleAfterDays ?? 365, available });
-  const only = (market, available = false) => ({ market, submarkets: { recorded: subOf([], null, available).list, pairs: null, rowsShown: 0 } });
+  const only = (market, available = false) => ({ market, submarkets: { recorded: subOf([], null, available).list, pairs: null, rowsShown: 0, listUnreadable: listBad } });
   if (!p.type || !p.metro) return only({ state: 'choose' });
   if (loaded.failed) return only({ state: 'loadFailed' });
   let rules;
@@ -165,7 +167,7 @@ function marketOfDeal(m, loaded, deal, t, { loadRules = null } = {}) {
   const view = subOf(records, ev.staleAfterDays, true);
   const merged = S.withSubmarkets(one, view.rows, Object.keys(m.market.METRICS[p.type] ?? {}));
   const market = { state: merged.benchmarks.length ? 'matches' : merged.unmatchedScopeCount ? 'noScopeMatch' : 'noneForKind', ...base, ...merged };
-  return { market, submarkets: { recorded: view.list, pairs: S.pairsFor(records, p.metro, p.type), rowsShown: view.rows.length } };
+  return { market, submarkets: { recorded: view.list, pairs: listBad ? null : S.pairsFor(records, p.metro, p.type), rowsShown: view.rows.length, listUnreadable: listBad } };
 }
 // The two links to this deal's opportunity review, only when the deal was started from a CMBS row and the stored loans the page already loaded produce that very opportunity. Nothing is read
 // beyond those loans; any failure is "no links", never an error.

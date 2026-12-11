@@ -11,7 +11,10 @@ const status = (end, now, staleAfterDays) => ((Date.parse(now) - Date.parse(end)
 // One stored record as the engine's row for it. `now` is a year-month-day.
 export function shapeRow(r, { now, staleAfterDays }) {
   return {
-    id: r.id, sector: r.sector, metro: r.metro, scope: r.scope, metric: r.metric, unit: r.unit, definition: r.definition, period: r.period, value: r.value,
+    id: r.id, sector: r.sector, metro: r.metro, metric: r.metric, unit: r.unit, definition: r.definition, value: r.value,
+    // Rebuilt field by field, as the engine does: an extra key inside a stored scope or period is never passed on.
+    scope: r.scope.kind === 'named-submarket' ? { kind: r.scope.kind, name: r.scope.name } : { kind: r.scope.kind, code: r.scope.code },
+    period: { start: r.period.start, end: r.period.end },
     source: { publisher: r.source.publisher, title: r.source.title, url: r.source.url, retrievedOn: r.source.retrievedOn, approval: { internalUse: true, method: 'manual', on: r.source.approval.on } },
     status: status(r.period.end, now, staleAfterDays),
   };
@@ -64,4 +67,6 @@ export const NO_SUBMARKETS = 'No stored benchmarks are for a named sub-market of
 export const RECORDED_TITLE = 'Recorded sub-markets';
 export const RECORDED_NOT_USED = 'Recorded, not used';
 export const recordedWords = (rec, sourceLabel, dateText) => `${rec.name}, an area drawn by ${rec.publisher}. A principal recorded this deal as sitting in it (${sourceLabel}, as of ${dateText}).`;
+export const LIST_UNREADABLE = 'The sub-markets recorded on this deal\'s record could not be read, so none of them is used.';
+export const BASIS_NOTE = 'Recording or removing a sub-market saves this deal. Like any save of a deal linked to an opportunity, that changes what the opportunity\'s qualification review was based on: a review already made will report that its basis changed, and the opportunity is no longer qualified until a principal reviews it again.';
 export const SUBMARKET_SCOPE = 'Recorded sub-market';

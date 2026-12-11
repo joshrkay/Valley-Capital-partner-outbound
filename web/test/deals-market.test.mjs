@@ -549,7 +549,9 @@ test('every unit the engine defines is worded plainly, a share is percent, and a
 // Recorded sub-markets (U5): a principal says which publisher's named area a deal sits in; the stored figures for exactly that area then show for that deal.
 // ======================================================================================================================================================
 import * as S from '../lib/deals-submarket.mjs';
-import { validateDeal, MAX_SUBMARKETS } from '../../src/dealfields.mjs';
+import * as A from '../lib/deals-actions.mjs';
+import { dealData } from '../lib/deals-pages.mjs';
+import { validateDeal, MAX_SUBMARKETS, submarketsProblem } from '../../src/dealfields.mjs';
 import { applyPatch } from '../../src/deals.mjs';
 
 const PUB = 'Invented Research Co', NORTH = 'Invented North Corridor', SOUTH = 'Invented South Corridor', OTHER_PUB = 'Invented Analytics Ltd';
@@ -790,7 +792,7 @@ test('U5: the panel, rendered: the recorded rows say where they apply and who re
   assert.ok(h1.includes(esc(`${NORTH}, an area drawn by ${PUB}. A principal recorded this deal as sitting in it (${p1.sources.principal_estimate}, as of Dec 1, 2026).`)));
   assert.equal((h1.match(/<tr class="recorded">/g) ?? []).length, 3, 'the recorded rows carry their own class');
   assert.equal((h1.match(/<tr>/g) ?? []).length, p1.market.benchmarks.length - 3 + 1, 'the others are plain rows (and the header row)');
-  assert.ok(h1.includes('<h3>Recorded sub-markets</h3>') && h1.includes('>Remove</button>'));
+  assert.ok(h1.includes('<h3>Recorded sub-markets</h3>') && h1.includes('>Remove<span class="sr"> '));
   assert.ok(!h1.includes('Recorded, not used'));
   assert.ok(h1.includes(esc(W.unmatchedWords(p1.market.unmatchedScopeCount))));
   noJunk(h1, 'recorded');
@@ -798,7 +800,7 @@ test('U5: the panel, rendered: the recorded rows say where they apply and who re
   const d = body(w.fake, w.id);
   seed(w.fake, `deals/${w.id}.json`, { ...d, property: { ...d.property, type: 'retail' } });
   const h2 = await renderHtml(PANEL, { d: await page(w), actions });
-  assert.ok(h2.includes('Recorded, not used: ') && h2.includes(esc(S.REASON_CHANGED)) && h2.includes('>Remove</button>'));
+  assert.ok(h2.includes('Recorded, not used: ') && h2.includes(esc(S.REASON_CHANGED)) && h2.includes('>Remove<span class="sr"> '));
   // Nothing stored for a named sub-market: one plain sentence instead of the form.
   const plain = await world({ market: RECORDS().filter((r) => r.scope.kind !== 'named-submarket') });
   const h3 = await renderHtml(PANEL, { d: await page(plain), actions });
@@ -859,4 +861,168 @@ test('U5: nothing model-facing reads the list: it is only in the deal and its un
   const fn = src.slice(src.indexOf('export async function recordSubmarket'), src.indexOf('export async function clearDenverParcel'));
   assert.ok(fn.includes('uow.dealLoads(id)'));
   assert.ok(!/MARKET_EVIDENCE_REL|market-evidence/.test(fn.slice(fn.indexOf('client.unitOfWork'))), 'the unit of work never names the benchmarks');
+});
+
+// ======================================================================================================================================================
+// U5 review round: a malformed stored list, the qualification basis note, row shaping, and the faults the first tests missed.
+// ======================================================================================================================================================
+const setList = (w, list) => { const d = body(w.fake, w.id); seed(w.fake, `deals/${w.id}.json`, { ...d, property: { ...d.property, submarkets: list } }); };
+const GOOD = { metro: '19740', type: 'multifamily', publisher: PUB, name: NORTH, source: 'principal_estimate', asOf: '2026-12-01' };
+const formsOf = (html) => [...html.matchAll(/<form[^>]*>(.*?)<\/form>/gs)].map((m) => ({ names: [...m[1].matchAll(/<(?:input|select)[^>]*name="([^"]+)"/g)].map((x) => x[1]).sort(), html: m[1] }));
+const fieldsOf = (formHtml) => Object.fromEntries([...formHtml.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1], m[2].replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&')]));
+const fdOf = (o) => ({ has: (k) => Object.hasOwn(o, k), get: (k) => o[k] });
+const depsFor = (w) => ({ requirePrincipal: async () => ({ denied: false, client: w.client, principal: { name: 'Pat Example' } }), flash: async () => {}, redirect: (to) => to });
+
+test('U5 M1: a malformed list stored on a deal is not used: the page loads, shows one sentence, no rows, no form, no error text, no undefined, no negative count', async () => {
+  const cases = { 'null entry': [null], 'a number': [1], 'two identical entries': [GOOD, GOOD], 'no publisher': [{ ...GOOD, publisher: undefined }],
+    'a proto source and a garbage date': [{ ...GOOD, source: '__proto__', asOf: 'garbage' }], 'not a list': 'x', 'an extra field': [{ ...GOOD, note: 'free text' }], 'too many': Array.from({ length: 7 }, (_, i) => ({ ...GOOD, publisher: `Invented Publisher ${i}` })) };
+  for (const [name, list] of Object.entries(cases)) {
+    const w = await world({ market: ALL() });
+    setList(w, list);
+    const r = await dealData({ denied: false, client: w.client, rest: w.rest }, w.id, undefined);
+    assert.equal(r.kind, 'ok', name);
+    assert.deepEqual([r.d.submarkets.listUnreadable, r.d.submarkets.recorded, r.d.submarkets.rowsShown, r.d.submarkets.pairs], [true, [], 0, null], name);
+    assert.ok(!r.d.market.benchmarks.some((b) => b.recorded), name);
+    assert.ok(r.d.market.unmatchedScopeCount >= 0, name);
+    const html = await renderHtml(PANEL, { d: r.d, actions: { record: '/r', remove: '/x' } });
+    assert.ok(html.includes(esc(S.LIST_UNREADABLE)), name);
+    assert.ok(!html.includes('<form'), `${name}: no form`);
+    assert.ok(!/undefined|\bnull\b|NaN|\[object|Cannot read|-\d+ stored/.test(html), `${name}: ${html.match(/.{30}(undefined|\bnull\b|NaN|\[object|Cannot read).{30}/)?.[0]}`);
+    // The figures are the same as for a deal with no list at all.
+    const none = await world({ market: ALL() });
+    assert.deepEqual(r.d.market.benchmarks.length, (await page(none)).market.benchmarks.length, name);
+  }
+  // The rule is the deal record's own: one shared function, and a valid list is read.
+  const w = await world({ market: ALL() });
+  setList(w, [GOOD]);
+  assert.equal((await page(w)).submarkets.listUnreadable, false);
+  assert.equal(await submarketsProblem([GOOD]), null);
+  for (const list of Object.values(cases)) assert.throws(() => validateDeal({ id: 'deal-0123456789', schema: 1, property: { submarkets: list } }), /The deal record is not valid/);
+});
+
+test('U5 S1: beside the form, while the links are shown, one sentence says a save changes the basis of the opportunity\'s qualification review; never without links', async () => {
+  const w = await cmbsWorld();
+  setProperty(w, alike);
+  seed(w.fake, MARKET_EVIDENCE_REL, storedFile([...HOTEL_RECORDS(), ...HOTEL_SUBS()]));
+  const withLinks = await page(w);
+  assert.ok(withLinks.opportunityLink);
+  const h = await renderHtml(PANEL, { d: withLinks, actions: { record: '/r', remove: '/x' } });
+  assert.ok(h.includes('<form') && h.includes(esc(S.BASIS_NOTE)));
+  assert.match(S.BASIS_NOTE, /saves this deal.*basis.*no longer qualified until a principal reviews it again/);
+  // The qualification code: a changed linked-deal basis adds the reason that stops a review being "qualified".
+  const q = readFileSync(join(WEB, '..', 'src/opportunities-qualification.mjs'), 'utf8');
+  assert.ok(q.includes("linkedDeal:deal?{id:deal.id,updatedAt:deal.updatedAt") && q.includes("add('review-basis-changed')") && q.includes("reasons.length?RESEARCH_LEAD:'qualified'"));
+  const hand = await world({ market: HOTEL_RECORDS().concat(HOTEL_SUBS()), create: { type: 'hospitality', metro: '19740' }, place: { type: 'hospitality' } });
+  const ph = await page(hand);
+  assert.equal(ph.opportunityLink, null);
+  const h2 = await renderHtml(PANEL, { d: ph, actions: { record: '/r', remove: '/x' } });
+  assert.ok(h2.includes('<form') && !h2.includes(esc(S.BASIS_NOTE)), 'no links, no sentence');
+});
+
+test('U5 S2: a stored scope or period with extra keys never reaches a row; a metro-wide record is still the engine\'s row', async () => {
+  const file = storedFile([...RECORDS(), ...SUBS()]);
+  const dirty = { ...file, records: file.records.map((r) => ({ ...r, scope: { ...r.scope, note: 'extra scope' }, period: { ...r.period, extra: 'extra period' } })) };
+  const w = await world({ market: dirty });
+  await record(w);
+  const p = await page(w);
+  assert.ok(p.market.benchmarks.some((b) => b.recorded));
+  assert.ok(!JSON.stringify(p.market.benchmarks).match(/extra scope|extra period/), 'nothing extra reaches a row');
+  const eng = marketEvidenceFor({ row: { properties: [{ metro: '19740', sector: 'multifamily', zip: '80202', countyFips: '08031' }] }, stored: dirty, now: '2026-12-10' });
+  assert.deepEqual(p.market.benchmarks.filter((b) => !b.recorded), eng.properties[0].benchmarks);
+  const r = dirty.records.find((x) => x.scope.kind === 'metro' && x.metric === 'vacancy' && x.sector === 'multifamily');
+  assert.deepEqual(S.shapeRow(r, { now: '2026-12-10', staleAfterDays: 365 }), eng.properties[0].benchmarks.find((b) => b.id === r.id));
+});
+
+test('U5 S3: removing needs the stale-page guard, and a real remove and a real record work from the rendered forms\' own fields', async () => {
+  const w = await world({ market: ALL() });
+  await record(w);
+  const rm = { id: w.id, metro: '19740', type: 'multifamily', publisher: PUB, by: 'Pat Example', now: NOW };
+  await assert.rejects(ops.removeSubmarket(w.client, { ...rm, seen: '2020-01-01T00:00:00.000Z' }), /Someone changed this deal/);
+  await assert.rejects(ops.removeSubmarket(w.client, { ...rm, seen: null }), /Someone changed this deal/);
+  assert.equal(entriesOf(w).length, 1);
+  // Remove, driven by exactly the fields the rendered Remove form carries.
+  const html = await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } });
+  const remove = formsOf(html).find((f) => f.names.includes('publisher'));
+  assert.deepEqual(remove.names, ['id', 'metro', 'publisher', 'seen', 'type']);
+  await A.removeSubmarket(fdOf(fieldsOf(remove.html)), depsFor(w));
+  assert.equal(entriesOf(w), undefined, 'the form\'s own fields removed it');
+  // Record, driven by the rendered form's own hidden fields plus the choices a person makes.
+  const html2 = await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } });
+  const form = formsOf(html2).find((f) => f.names.includes('pair'));
+  await A.recordSubmarket(fdOf({ ...fieldsOf(form.html), pair: JSON.stringify([PUB, NORTH]), source: 'broker', asOf: '2026-12-02' }), depsFor(w));
+  assert.deepEqual(entriesOf(w).map((e) => [e.publisher, e.name, e.source]), [[PUB, NORTH, 'broker']]);
+});
+
+test('U5 S3: the sentence about the review needs at least one recorded figure shown; the form is offered only when the store was read', async () => {
+  const link = { reviewHref: '/a', qualifyHref: '/b', several: false, differs: [] };
+  assert.equal(W.submarketNote(link), null);
+  assert.equal(W.submarketNote({ ...link, submarketRows: 0 }), null);
+  assert.ok(!(await renderHtml('app/deals/[id]/opportunity-links.jsx', { link })).includes('recorded'));
+  assert.ok((await renderHtml('app/deals/[id]/opportunity-links.jsx', { link: { ...link, submarketRows: 2 } })).includes('does not use a recorded sub-market'));
+  const w = await world({ market: ALL() });
+  const actions = { record: '/r', remove: '/x' };
+  const broken = { ...w.client, load: async (paths) => { if (paths.some((x) => x.startsWith('market-evidence/'))) throw new Error('boom'); return w.client.load(paths); } };
+  const states = { loadFailed: await page({ ...w, client: broken }), rulesUnreadable: await page(w, { loadMarketRules: () => { throw new Error('x'); } }) };
+  seed(w.fake, MARKET_EVIDENCE_REL, { schema: 1, records: [{ id: 'x' }] });
+  states.unreadable = await page(w);
+  seed(w.fake, MARKET_EVIDENCE_REL, { schema: 1, records: [] });
+  states.empty = await page(w);
+  w.fake.docs.delete(MARKET_EVIDENCE_REL);
+  states.none = await page(w);
+  for (const [name, d] of Object.entries(states)) { assert.equal(d.market.state, name, name); const hh = await renderHtml(PANEL, { d, actions }); assert.ok(!hh.includes('<form') && !hh.includes(esc(S.NO_SUBMARKETS)) && !hh.includes('Record the publisher'), `${name}: nothing to record`); }
+  seed(w.fake, MARKET_EVIDENCE_REL, storedFile(ALL()));
+  assert.ok((await renderHtml(PANEL, { d: await page(w), actions })).includes('<form'));
+});
+
+test('U5 S3: a pair stored only for another metro is neither offered nor accepted', async () => {
+  const austin = SUB({ metro: '12420', scope: { kind: 'named-submarket', name: 'Invented Austin Strip' } });
+  assert.deepEqual(S.pairsFor(storedFile([austin]).records, '19740', 'multifamily'), []);
+  assert.deepEqual(S.pairsFor(storedFile([austin]).records, '12420', 'multifamily').map((x) => x.name), ['Invented Austin Strip']);
+  const w = await world({ market: [...ALL(), austin] });
+  assert.ok(!(await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } })).includes('Invented Austin Strip'));
+  await assert.rejects(record(w, { pair: JSON.stringify([PUB, 'Invented Austin Strip']) }), /not among the stored benchmarks/);
+});
+
+test('U5 S3: a deal whose only shown figures are recorded ones shows the table, not the "none is metro-wide" sentence', async () => {
+  const w = await world({ market: SUBS() });
+  const before = await page(w);
+  assert.equal(before.market.state, 'noScopeMatch');
+  await record(w);
+  const after = await page(w);
+  assert.equal(after.market.state, 'matches');
+  const html = await renderHtml(PANEL, { d: after, actions: { record: '/r', remove: '/x' } });
+  assert.ok(html.includes('<table') && !html.includes(esc(W.NO_SCOPE_MATCH)));
+});
+
+test('U5 S3: a record right at the 365-day boundary is current, one day older is stale, for the engine\'s rows and for recorded rows alike', async () => {
+  const at = (end) => ({ period: { start: '2025-06-01', end }, source: { ...rec().source, retrievedOn: end, approval: { by: 'Invented Principal', on: end, internalUse: true, method: 'manual' } } });
+  const market = [rec({ metric: 'vacancy', ...at('2025-12-10') }), rec({ metric: 'cap_rate', ...at('2025-12-09') }),
+    SUB({ metric: 'asking_rent', unit: 'usd-per-unit-month', value: 2000, ...at('2025-12-10'), source: { ...at('2025-12-10').source, publisher: PUB } }),
+    SUB({ metric: 'new_supply', unit: 'units', value: 5, ...at('2025-12-09'), source: { ...at('2025-12-09').source, publisher: PUB } })];
+  const w = await world({ market });
+  await record(w);
+  const b = (await page(w)).market.benchmarks;
+  const st = (metric) => b.find((x) => x.metric === metric).status;
+  assert.deepEqual([st('vacancy'), st('cap_rate'), st('asking_rent'), st('new_supply')], ['current', 'stale', 'current', 'stale']);
+});
+
+test('U5 S4: every form the panel draws is one of the two sub-market forms, with exactly their fields, and no field carries a benchmark figure', async () => {
+  const w = await world({ market: ALL() });
+  await record(w);
+  const p = await page(w);
+  const html = await renderHtml(PANEL, { d: p, actions: { record: '/r', remove: '/x' } });
+  const forms = formsOf(html);
+  assert.equal(forms.length, 2);
+  const sets = { record: ['asOf', 'id', 'metro', 'pair', 'seen', 'source', 'type'], remove: ['id', 'metro', 'publisher', 'seen', 'type'] };
+  for (const f of forms) assert.ok([sets.record, sets.remove].some((s) => JSON.stringify(s) === JSON.stringify(f.names)), JSON.stringify(f.names));
+  const values = [...html.matchAll(/<(?:input|option)[^>]*value="([^"]*)"/g)].map((m) => m[1]);
+  for (const b of p.market.benchmarks) assert.ok(!values.some((v) => v === String(b.value)), `no field carries ${b.value}`);
+  assert.ok(!/name="(v:|value|figure|benchmark)/.test(html));
+});
+
+test('U5 nice: each Remove button names its area and publisher for a screen reader', async () => {
+  const w = await world({ market: ALL() });
+  await record(w);
+  const html = await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } });
+  assert.ok(html.includes(`>Remove<span class="sr"> ${NORTH}, ${PUB}</span></button>`));
 });

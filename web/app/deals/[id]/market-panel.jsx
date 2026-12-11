@@ -3,12 +3,13 @@
 // No import from ui.jsx, so the panel can be rendered to static markup in a test (web/test/render-jsx.mjs).
 import { CHOOSE, NONE_STORED, EMPTY_FILE, UNREADABLE, RULES_UNREADABLE, LOAD_FAILED, NONE_FOR_KIND, NO_SCOPE_MATCH, NOT_USED, STALE_WORDS, CURRENT_WORDS, NEW_TAB, CAPTION, wordOf, valueOf, unitOf, scopeOf, rowKey, unmatchedWords, missingWords } from '../../../lib/deals-market.mjs';
 import { dateWords } from '../../../lib/deals-view.mjs';
-import { FORM_TITLE, FORM_HELP, NO_SUBMARKETS, RECORDED_TITLE, RECORDED_NOT_USED, SUBMARKET_SCOPE, recordedWords } from '../../../lib/deals-submarket.mjs';
+import { FORM_TITLE, FORM_HELP, NO_SUBMARKETS, RECORDED_TITLE, RECORDED_NOT_USED, SUBMARKET_SCOPE, LIST_UNREADABLE, BASIS_NOTE, recordedWords } from '../../../lib/deals-submarket.mjs';
 
 const ONLY = { choose: CHOOSE, loadFailed: LOAD_FAILED, rulesUnreadable: RULES_UNREADABLE, unreadable: UNREADABLE, none: NONE_STORED, empty: EMPTY_FILE };
 
 // `actions`: { record, remove }, the server actions (web/app/deals/actions.js), handed in by the page so the panel itself imports nothing that needs the session.
 function RecordedList({ d, actions }) {
+  if (d.submarkets?.listUnreadable) return <p className="muted">{LIST_UNREADABLE}</p>;
   const list = d.submarkets?.recorded ?? [];
   if (!list.length) return null;
   const sources = d.sources ?? {};
@@ -22,7 +23,7 @@ function RecordedList({ d, actions }) {
           <form action={actions?.remove} className="inline">
             <input type="hidden" name="id" value={d.deal.id} /><input type="hidden" name="seen" value={d.deal.updatedAt} />
             <input type="hidden" name="metro" value={r.entry.metro} /><input type="hidden" name="type" value={r.entry.type} /><input type="hidden" name="publisher" value={r.entry.publisher} />
-            <button type="submit">Remove</button>
+            <button type="submit">Remove<span className="sr"> {r.entry.name}, {r.entry.publisher}</span></button>
           </form>
         </li>
       ))}</ul>
@@ -56,6 +57,7 @@ function RecordForm({ d, actions }) {
 export default function MarketPanel({ d, actions }) {
   const m = d.market;
   const names = { metros: d.metros, counties: d.counties };
+  const showForm = ['matches', 'noneForKind', 'noScopeMatch'].includes(m.state) && !d.submarkets?.listUnreadable;
   return (
     <section className="sec" aria-labelledby="h-market">
       <h2 id="h-market">Published market benchmarks</h2>
@@ -83,7 +85,8 @@ export default function MarketPanel({ d, actions }) {
         </>
       )}
       <RecordedList d={d} actions={actions} />
-      {['matches', 'noneForKind', 'noScopeMatch'].includes(m.state) ? <RecordForm d={d} actions={actions} /> : null}
+      {showForm ? <RecordForm d={d} actions={actions} /> : null}
+      {d.opportunityLink && (showForm || (d.submarkets?.recorded ?? []).length) ? <p className="muted small">{BASIS_NOTE}</p> : null}
     </section>
   );
 }
