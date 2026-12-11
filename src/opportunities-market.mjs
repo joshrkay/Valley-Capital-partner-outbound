@@ -9,9 +9,9 @@ export const MARKET_EVIDENCE_REL='market-evidence/benchmarks.json';
 export const STALE_DAYS=365; // proposed display-only review window, not a grade or scoring threshold
 export const MARKET_CAVEAT='These are published aggregate benchmarks, not measurements of this property. Different reports can use different universes and definitions; no submarket boundary or property economics is inferred.';
 export const METRICS=Object.freeze({
- hospitality:{ occupancy:['share',0,1],adr:['usd-per-occupied-room-night',0],revpar:['usd-per-available-room-night',0],new_supply:['rooms',0] },
- multifamily:{ vacancy:['share',0,1],asking_rent:['usd-per-unit-month',0],effective_rent:['usd-per-unit-month',0],net_absorption:['units'],new_supply:['units',0],cap_rate:['share',0,1],closed_sales:['transactions',0] },
- retail:{ vacancy:['share',0,1],asking_rent:['usd-per-sf-year',0],effective_rent:['usd-per-sf-year',0],net_absorption:['square-feet'],new_supply:['square-feet',0],cap_rate:['share',0,1],closed_sales:['transactions',0] },
+ hospitality:{ sale_price_per_key:['usd-per-key',0],occupancy:['share',0,1],adr:['usd-per-occupied-room-night',0],revpar:['usd-per-available-room-night',0],new_supply:['rooms',0] },
+ multifamily:{ sale_price_per_unit:['usd-per-unit',0],vacancy:['share',0,1],asking_rent:['usd-per-unit-month',0],effective_rent:['usd-per-unit-month',0],net_absorption:['units'],new_supply:['units',0],cap_rate:['share',0,1],closed_sales:['transactions',0] },
+ retail:{ sale_price_per_sf:['usd-per-sf',0],vacancy:['share',0,1],asking_rent:['usd-per-sf-year',0],effective_rent:['usd-per-sf-year',0],net_absorption:['square-feet'],new_supply:['square-feet',0],cap_rate:['share',0,1],closed_sales:['transactions',0] },
 });
 
 const ymd=(x)=>{

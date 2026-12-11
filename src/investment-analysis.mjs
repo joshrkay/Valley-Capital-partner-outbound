@@ -7,7 +7,7 @@ const finite=(n,min=0,max=1e12)=>typeof n==='number'&&Number.isFinite(n)&&n>=min
 const ref=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(x);
 const dayDiff=(a,b)=>(Date.parse(b)-Date.parse(a))/86400000;
 const scopeMatches=(s,p)=>s?.kind==='metro'&&s.code===p.metro||s?.kind==='county'&&s.code===p.countyFips||s?.kind==='zip'&&s.code===p.zip;
-const metricAllowed={hospitality:{revpar:'usd-per-available-room-night',adr:'usd-per-occupied-room-night',occupancy:'share'},multifamily:{asking_rent:'usd-per-unit-month',effective_rent:'usd-per-unit-month'},retail:{asking_rent:'usd-per-sf-year',effective_rent:'usd-per-sf-year'}};
+const metricAllowed={hospitality:{sale_price_per_key:'usd-per-key',revpar:'usd-per-available-room-night',adr:'usd-per-occupied-room-night',occupancy:'share'},multifamily:{sale_price_per_unit:'usd-per-unit',asking_rent:'usd-per-unit-month',effective_rent:'usd-per-unit-month'},retail:{sale_price_per_sf:'usd-per-sf',asking_rent:'usd-per-sf-year',effective_rent:'usd-per-sf-year'}};
 const obsValid=o=>o&&finite(o.value)&&validYmd(o.start)&&validYmd(o.end)&&o.start<=o.end&&ref(o.sourceRef);
 const sameScope=(a,b)=>a?.kind===b?.kind&&a?.code===b?.code;
 export function marketRelative({property,records=[],input,now}) {
@@ -21,7 +21,7 @@ export function marketRelative({property,records=[],input,now}) {
  if(!match(m0,a)||!match(m1,z)||m0.value<=0||!sameScope(m0.scope,m1.scope)||m0.definition!==m1.definition||m0.source.publisher!==m1.source.publisher)return fail('Market series must match the same scope, metric, definition, publisher and property reporting periods.');
  if(input.unit==='share'&&[a,z,m0,m1].some(x=>x.value>1))return fail('Shares must be between zero and one.');
  const p=a.value===0?null:z.value/a.value-1,m=m1.value/m0.value-1;
- return {ok:true,metric:input.metric,unit:input.unit,scope:m0.scope,propertyGrowth:r6(p),marketGrowth:r6(m),gap:r6(p-m),property:[a,z].map(x=>({value:x.value,start:x.start,end:x.end,sourceRef:x.sourceRef})),market:[m0,m1].map(x=>({id:x.id,value:x.value,period:x.period,publisher:x.source.publisher,url:x.source.url})),stale:dayDiff(z.end,now)>365,caveat:'Relative change is descriptive, not evidence of recoverable upside or causation.'};
+ return {ok:true,metric:input.metric,unit:input.unit,scope:m0.scope,propertyGrowth:r6(p),marketGrowth:r6(m),gap:r6(p-m),marketMatchedEndMetric:r6(a.value*(1+m)),observedVsMarketMatched:r6(z.value-a.value*(1+m)),property:[a,z].map(x=>({value:x.value,start:x.start,end:x.end,sourceRef:x.sourceRef})),market:[m0,m1].map(x=>({id:x.id,value:x.value,period:x.period,publisher:x.source.publisher,url:x.source.url})),stale:dayDiff(z.end,now)>365,caveat:'Relative change is descriptive. Market-matched endpoint is a hypothetical benchmark, not a property valuation, recoverable upside or causation.'};
 }
 export function stabilizationCase({asIsValue,assumptions:a,hurdle}) {
  if(!a||!finite(asIsValue,1)||!finite(hurdle,0,1)||!finite(a.targetAnnualNcf,1)||!finite(a.exitCapRate,.001,1)||!Number.isInteger(a.months)||a.months<1||a.months>120||!finite(a.capitalCost)||!finite(a.monthlyCarry)||!finite(a.sellingCostRate,0,1))return fail('Explicit valid stabilization assumptions and an as-is value are required.');
