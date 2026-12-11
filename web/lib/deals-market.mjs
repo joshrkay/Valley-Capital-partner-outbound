@@ -41,7 +41,22 @@ export function scopeOf(s, { metros = [], counties = [] } = {}) {
   if (s?.kind === 'zip') return `ZIP ${s.code}`;
   return 'Scope not stated';
 }
-export const unmatchedWords = (n) => `${n} stored ${n === 1 ? 'value was' : 'values were'} not geographically matched to this deal and ${n === 1 ? 'is' : 'are'} not shown. No named submarket is assigned to this deal.`;
+// The sentence about stored values left out for not being geographically matched. What the page knows is the count and whether a sub-market is recorded on the deal and used, so there
+// are four cases: nothing recorded (the page assigns no named sub-market), a recorded sub-market whose figures are shown, sub-markets recorded but none used, and a recorded list that cannot be read.
+export const LEFT_OUT_MODES = ['none', 'shown', 'unused', 'unreadable'];
+export function leftOutMode(sub) {
+  if (sub?.listUnreadable) return 'unreadable';
+  if (sub?.rowsShown > 0) return 'shown';
+  if ((sub?.recorded ?? []).length > 0) return 'unused';
+  return 'none';
+}
+export function unmatchedWords(n, mode = 'none') {
+  const one = n === 1, head = `${n} stored ${one ? 'value was' : 'values were'} not geographically matched to this deal`;
+  if (mode === 'shown') return `${head} and ${one ? 'is' : 'are'} not for a sub-market recorded on this deal, so ${one ? 'is' : 'are'} not shown.`;
+  if (mode === 'unused') return `${head} and ${one ? 'is' : 'are'} not shown. A sub-market is recorded on this deal, but it is not used, so none of these is shown for it.`;
+  if (mode === 'unreadable') return `${head} and ${one ? 'is' : 'are'} not shown. The sub-markets recorded on this deal could not be read, so none is used.`;
+  return `${head} and ${one ? 'is' : 'are'} not shown. No named sub-market is assigned to this deal.`;
+}
 export const missingWords = (list) => `No current figure for: ${list.map(wordOf).join(', ')}.`;
 
 // The sentence beside the links to the opportunity review (web/app/deals/[id]/opportunity-links.jsx). `link.several`: the loan has several properties; `link.differs`: which of

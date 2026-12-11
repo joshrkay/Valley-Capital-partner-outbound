@@ -1,7 +1,7 @@
 // Published market benchmarks (docs/underwriting.md, "Published market benchmarks"): the stored aggregate figures for this deal's metro and kind of property, matched to its ZIP and
 // county by the engine's own function. Each shows its definition, unit, scope, period, whether it is stale, and its publisher, link and the principal's approval. Display only.
 // No import from ui.jsx, so the panel can be rendered to static markup in a test (web/test/render-jsx.mjs).
-import { CHOOSE, NONE_STORED, EMPTY_FILE, UNREADABLE, RULES_UNREADABLE, LOAD_FAILED, NONE_FOR_KIND, NO_SCOPE_MATCH, NOT_USED, STALE_WORDS, CURRENT_WORDS, NEW_TAB, CAPTION, wordOf, valueOf, unitOf, scopeOf, rowKey, unmatchedWords, missingWords } from '../../../lib/deals-market.mjs';
+import { CHOOSE, NONE_STORED, EMPTY_FILE, UNREADABLE, RULES_UNREADABLE, LOAD_FAILED, NONE_FOR_KIND, NO_SCOPE_MATCH, NOT_USED, STALE_WORDS, CURRENT_WORDS, NEW_TAB, CAPTION, wordOf, valueOf, unitOf, scopeOf, rowKey, unmatchedWords, leftOutMode, missingWords } from '../../../lib/deals-market.mjs';
 import { dateWords } from '../../../lib/deals-view.mjs';
 import { FORM_TITLE, FORM_HELP, NO_SUBMARKETS, RECORDED_TITLE, RECORDED_NOT_USED, SUBMARKET_SCOPE, LIST_UNREADABLE, BASIS_NOTE, recordedWords } from '../../../lib/deals-submarket.mjs';
 
@@ -81,7 +81,7 @@ export default function MarketPanel({ d, actions }) {
             </table></div>
           )}
           {m.missing.length ? <p className="small muted">{missingWords(m.missing)}</p> : null}
-          {m.unmatchedScopeCount ? <p className="small muted">{unmatchedWords(m.unmatchedScopeCount)}</p> : null}
+          {m.unmatchedScopeCount ? <p className="small muted">{unmatchedWords(m.unmatchedScopeCount, leftOutMode(d.submarkets))}</p> : null}
         </>
       )}
       <RecordedList d={d} actions={actions} />

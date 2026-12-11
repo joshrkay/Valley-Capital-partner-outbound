@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, writeJson, listFiles, safeId } from './store.mjs';
-import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, MAX_SUBMARKETS, isPlainName, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, countyFips, countyList, typed, typedAssumption } from './dealfields.mjs';
+import { HOLDER_KINDS, TYPES, SOURCES, FIELDS, FIELD_BY_PATH, ID_RE, validateDeal, validYmd, MAX_SUBMARKETS, isPlainName, submarketsProblem, parseField, parseOverride, textCheck, getPath, setPath, metroOf, stateOfMetro, metroOfCounty, countyFips, countyList, typed, typedAssumption } from './dealfields.mjs';
 import { ASSUMPTIONS, underwrite, loadUnderwriting } from './underwrite.mjs';
 import { loadDocuments, documentDate, loanParcelsRel } from './loans.mjs';
 import { occupancyShare, buildComps, compsFor } from './comps.mjs';
@@ -110,6 +110,9 @@ export function applyPatch(deal, patch, { by, now }) {
   // before this point (web/lib/deals-ops.mjs); here the entry is tied to the deal's metro and kind of property as they are now, one entry per publisher for each, a small cap.
   if (patch.submarket) {
     const sm = patch.submarket, p2 = next.property;
+    // A list already stored that fails the record's own checks is not walked: the same plain sentence as any record that is not valid, and nothing is written (so a damaged list can not be
+    // repaired here, by a removal either; it is repaired outside this page).
+    { const why = submarketsProblem(p2.submarkets); if (why) throw new Error(`The deal record is not valid: ${why}`); }
     if (sm.op === 'remove') {
       const keep = (p2.submarkets ?? []).filter((e) => !(e.metro === sm.metro && e.type === sm.type && e.publisher === sm.publisher));
       if (keep.length !== (p2.submarkets ?? []).length) { if (keep.length) p2.submarkets = keep; else delete p2.submarkets; }

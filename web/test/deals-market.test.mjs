@@ -274,7 +274,7 @@ test('the panel and its words: server code, every state worded, a value shown in
   assert.equal(W.scopeOf({ kind: 'county', code: '99999' }, lists), 'County 99999');
   assert.equal(W.scopeOf({ kind: 'metro', code: '11111' }, lists), 'Whole metro 11111');
   assert.equal(W.scopeOf({ kind: 'zip', code: '80202' }), 'ZIP 80202');
-  assert.equal(W.unmatchedWords(2), '2 stored values were not geographically matched to this deal and are not shown. No named submarket is assigned to this deal.');
+  assert.equal(W.unmatchedWords(2), '2 stored values were not geographically matched to this deal and are not shown. No named sub-market is assigned to this deal.');
   assert.equal(W.missingWords(['new_supply', 'closed_sales']), 'No current figure for: new supply, closed sales.');
   for (const s of [W.CHOOSE, W.NONE_STORED, W.EMPTY_FILE, W.UNREADABLE, W.RULES_UNREADABLE, W.LOAD_FAILED, W.NONE_FOR_KIND, W.NO_SCOPE_MATCH]) assert.ok(s.length > 40 && !/[–—]/.test(s));
   const lib = readFileSync(join(WEB, 'lib/deals-market.mjs'), 'utf8');
@@ -499,7 +499,7 @@ test('the panel, rendered for every state: each sentence, stale versus current, 
   assert.ok(staleRow.includes(esc(W.STALE_WORDS)) && !staleRow.includes(esc(W.CURRENT_WORDS)));
   // The lines under the table.
   assert.ok(html.includes(esc(W.missingWords(p.market.missing))));
-  assert.ok(html.includes(esc(W.unmatchedWords(p.market.unmatchedScopeCount))));
+  assert.ok(html.includes(esc(W.unmatchedWords(p.market.unmatchedScopeCount, W.leftOutMode(p.submarkets)))));
   assert.ok(html.includes(esc(p.market.caveat)));
   // Every source link: its exact href, its title, a note that it opens a new tab, and the publisher and dates beside it.
   assert.equal((html.match(/<a href="https:\/\/example\.test\/reports\/q3" target="_blank" rel="noreferrer">Invented Market Report Q3<span class="sr"> \(opens in a new tab\)<\/span><\/a>/g) ?? []).length, 4);
@@ -794,7 +794,7 @@ test('U5: the panel, rendered: the recorded rows say where they apply and who re
   assert.equal((h1.match(/<tr>/g) ?? []).length, p1.market.benchmarks.length - 3 + 1, 'the others are plain rows (and the header row)');
   assert.ok(h1.includes('<h3>Recorded sub-markets</h3>') && h1.includes('>Remove<span class="sr"> '));
   assert.ok(!h1.includes('Recorded, not used'));
-  assert.ok(h1.includes(esc(W.unmatchedWords(p1.market.unmatchedScopeCount))));
+  assert.ok(h1.includes(esc(W.unmatchedWords(p1.market.unmatchedScopeCount, W.leftOutMode(p1.submarkets)))));
   noJunk(h1, 'recorded');
   // Not used: listed with the reason and a Remove button.
   const d = body(w.fake, w.id);
@@ -886,7 +886,7 @@ test('U5 M1: a malformed list stored on a deal is not used: the page loads, show
     assert.ok(r.d.market.unmatchedScopeCount >= 0, name);
     const html = await renderHtml(PANEL, { d: r.d, actions: { record: '/r', remove: '/x' } });
     assert.ok(html.includes(esc(S.LIST_UNREADABLE)), name);
-    assert.ok(!html.includes('<form'), `${name}: no form`);
+    assert.ok(!html.includes('<form') && !html.includes('Record the publisher') && !html.includes(esc(S.NO_SUBMARKETS)), `${name}: no form, and nothing offered`);   // the record form too: it is not drawn while the stored list is unusable
     assert.ok(!/undefined|\bnull\b|NaN|\[object|Cannot read|-\d+ stored/.test(html), `${name}: ${html.match(/.{30}(undefined|\bnull\b|NaN|\[object|Cannot read).{30}/)?.[0]}`);
     // The figures are the same as for a deal with no list at all.
     const none = await world({ market: ALL() });
@@ -1025,4 +1025,68 @@ test('U5 nice: each Remove button names its area and publisher for a screen read
   await record(w);
   const html = await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } });
   assert.ok(html.includes(`>Remove<span class="sr"> ${NORTH}, ${PUB}</span></button>`));
+});
+
+test('U5 closing: a hand-made request against a damaged list gets the plain record sentence and writes nothing; what else is refused or not', async () => {
+  for (const [name, list] of [['the string x', 'x'], ['[null]', [null]], ['a duplicated entry', [GOOD, GOOD]]]) {
+    const w = await world({ market: ALL() });
+    setList(w, list);
+    const before = JSON.stringify([...w.fake.docs.entries()]);
+    const plainSentence = /The deal record is not valid: /;
+    for (const [what, run] of [['record', () => record(w)], ['remove', () => ops.removeSubmarket(w.client, { id: w.id, seen: body(w.fake, w.id).updatedAt, metro: '19740', type: 'multifamily', publisher: PUB, by: 'Pat Example', now: NOW })]]) {
+      await assert.rejects(run(), (e) => plainSentence.test(e.message) && !/filter|Cannot read|not a function|undefined/.test(e.message), `${name}: ${what}`);
+    }
+    assert.equal(JSON.stringify([...w.fake.docs.entries()]), before, `${name}: nothing was written`);
+    // The other saves of the deal.
+    await assert.rejects(ops.saveDealInputs(w.client, { id: w.id, get: getter({ form: 'deal', seen: body(w.fake, w.id).updatedAt, name: 'Quillon Test Apartments' }), by: 'Pat Example' }), plainSentence, `${name}: saving inputs`);
+    await assert.rejects(ops.moveDealStage(w.client, { id: w.id, to: 'screened', expectFrom: 'found', seen: body(w.fake, w.id).updatedAt, by: 'Pat Example', now: NOW, rest: w.rest }), plainSentence, `${name}: a stage move`);
+    const run = await ops.saveDealRun(w.client, { id: w.id, by: 'Pat Example' });
+    assert.ok(run.n >= 1, `${name}: saving a run is not refused`);
+  }
+});
+
+test('U5 closing: recording what is already recorded writes nothing, and the record form is not drawn while the list is unusable', async () => {
+  const w = await world({ market: ALL() });
+  await record(w);
+  const at = body(w.fake, w.id).updatedAt;
+  const again = await record(w, { seen: at });
+  assert.equal(again.changed, false);
+  assert.equal(body(w.fake, w.id).updatedAt, at, 'an unchanged recording does not stamp the deal');
+  setList(w, [GOOD, GOOD]);
+  const html = await renderHtml(PANEL, { d: await page(w), actions: { record: '/r', remove: '/x' } });
+  assert.ok(!html.includes('<form') && !html.includes('Record the publisher'));
+});
+
+test('U5 left-out sentence: true in each of the four cases (nothing recorded; a recorded sub-market shown; recorded but none used; the recorded list unreadable), as rendered', async () => {
+  const actions = { record: '/r', remove: '/x' };
+  const leftOut = async (w) => { const d = await page(w); return { d, html: await renderHtml(PANEL, { d, actions }) }; };
+  const phrase = (d, mode) => esc(W.unmatchedWords(d.market.unmatchedScopeCount, mode));
+  const NONE = /No named sub-market is assigned to this deal/;
+  // (a) nothing recorded.
+  const w = await world({ market: ALL() });
+  const a = await leftOut(w);
+  assert.equal(W.leftOutMode(a.d.submarkets), 'none');
+  assert.ok(a.html.includes(phrase(a.d, 'none')) && NONE.test(a.html));
+  // (b) a recorded sub-market whose figures are shown: other values are still left out, and the page does not say no sub-market is assigned.
+  await record(w);
+  const b = await leftOut(w);
+  assert.equal(W.leftOutMode(b.d.submarkets), 'shown');
+  assert.ok(b.d.market.unmatchedScopeCount > 0 && b.html.includes('Recorded sub-market: '));
+  assert.ok(b.html.includes(phrase(b.d, 'shown')) && !NONE.test(b.html));
+  assert.match(W.unmatchedWords(1, 'shown'), /^1 stored value was not geographically matched to this deal and is not for a sub-market recorded on this deal, so is not shown\.$/);
+  // (c) recorded, but none used: the kind of property changed, so the entry applies to nothing.
+  const d0 = body(w.fake, w.id);
+  seed(w.fake, `deals/${w.id}.json`, { ...d0, property: { ...d0.property, type: 'retail' } });
+  const c = await leftOut(w);
+  assert.equal(W.leftOutMode(c.d.submarkets), 'unused');
+  assert.ok(c.d.market.unmatchedScopeCount > 0 && c.html.includes(phrase(c.d, 'unused')) && !NONE.test(c.html));
+  assert.ok(!c.html.includes('Recorded sub-market: '), 'no recorded rows in this case');
+  // (d) the recorded list cannot be read.
+  seed(w.fake, `deals/${w.id}.json`, { ...d0, property: { ...d0.property, submarkets: [null] } });
+  const dd = await leftOut(w);
+  assert.equal(W.leftOutMode(dd.d.submarkets), 'unreadable');
+  assert.ok(dd.d.market.unmatchedScopeCount > 0 && dd.html.includes(phrase(dd.d, 'unreadable')) && !NONE.test(dd.html));
+  // Each sentence is its own, singular and plural, with the hyphen.
+  for (const n of [1, 3]) assert.equal(new Set(W.LEFT_OUT_MODES.map((m) => W.unmatchedWords(n, m))).size, 4);
+  for (const m of W.LEFT_OUT_MODES) assert.ok(!/submarket/.test(W.unmatchedWords(2, m)) && !/\s-\d/.test(W.unmatchedWords(2, m)));
 });
