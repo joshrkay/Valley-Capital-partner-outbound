@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { newDealId } from '../src/deals.mjs';
+import { loadCollateralRubric } from '../src/opportunities-collateral.mjs';
+import { reviewLoanIdentity } from '../src/origination-identity.mjs';
+import { reviewRecordedOpportunity, readRecordedQualification } from '../src/opportunities-recorded-qualification.mjs';
+import { evidenceFor } from './origination-identity-kit.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +48,7 @@ function fixture(t){
   layout:{sha256:SALES_LAYOUT.sha256,reviewedBy:'reviewer',reviewedOn:day,reference:'layout',headerless:true,encoding:'utf-8'},
   rights:{approvedBy:'principal',approvedOn:day,validThrough:'2026-12-31',reference:'rights',commercialPurpose:true,internalRetention:true,normalize:true,source:'direct-custodian-file'},
   receipt:{verifiedBy:'independent',reference:'receipt'},flagReview:{reviewedBy:'reviewer',reference:'flags',reviewedOn:day,maps:Object.fromEntries(['partial','multi','related','personal'].map(k=>[k,{Y:true,N:false}]))}}),commit:true});
- const review={schema:1,reviewedOn:day,reviewedBy:'Principal',rightsRef:'PILOT-USE',assessorSha256:sha(properties),salesSha256:sha(sales),
+ const review={schema:1,reviewedOn:day,reviewedBy:'Principal',rightsRef:'PILOT-USE',assessorSha256:sha(properties),salesSha256:sha(sales),basis:pilot.maricopaPropertyPilot({dir,rules,now:date}).basis,
   subject:{propertyId:property(0),zip:'85016',locationRef:'SUBJECT-ZIP',conditionRef:'SUBJECT-OPS'},
   comps:ids.slice(1).map((apn,n)=>({saleId:'sale:04013:'+sha('2026000'+n).slice(0,24),propertyId:property(n+1),zip:n===6?'85018':'85016',
    locationRef:'ZIP-'+n,propertyRef:'SIZE-AT-SALE-'+n,unitsAtSale:n===7?85:40,deedReviewRef:'DEED-'+n,comparisonRef:'CHECK-'+n,decision:n===5?'exclude':'include'}))};
@@ -82,4 +88,39 @@ test('no approvals, stale evidence, and fake route or substituted identity fail 
  delete f.review.accountId;
  f.review.comps[0].propertyId=property(3);
  assert.ok(pilot.maricopaPropertyPilot(f).comps.excluded.some(e=>e.reason==='review-property-mismatch'));
+});
+
+test('CLI reports the real default gate without enabling access and refuses in-repo review paths',t=>{
+ const root=mkdtempSync(join(tmpdir(),'valley-property-comp-cli-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const run=(...args)=>spawnSync(process.execPath,['cli.mjs','opportunities','property-comp-pilot',...args],
+  {encoding:'utf8',env:{...process.env,OUTBOUND_DATA_DIR:root}});
+ const inventory=run();assert.equal(inventory.status,0,inventory.stderr);
+ assert.equal(JSON.parse(inventory.stdout).sources.assessor.status,'not-approved');
+ const bad=run('--file','package.json');assert.equal(bad.status,1);assert.match(bad.stderr,/outside/);
+ const alias=run('--platform');assert.equal(alias.status,1);
+});
+
+test('institution research link requires the existing exact, current qualified review',t=>{
+ const f=fixture(t), {dir,now,rules}=f, loanRef='recorder:04013:LOAN-1', id=newDealId(loanRef), accountId='fixture-account';
+ const group={countyFips:'04013',apns:[ids[0]],sector:'multifamily',instrumentRefs:[loanRef]};
+ writeJson(join(dir,'sources/fdic/institutions.json'),{'9001':{NAME:'Invented Fixture Bank',CERT:9001,STALP:'AZ',status:'active',ACTIVE:1,_source:{period:day}}});
+ writeJson(join(dir,'accounts',accountId+'.json'),{id:accountId,institutionKey:'fdic:9001',type:'bank',name:'Invented Fixture Bank'});
+ const evidence=evidenceFor(loanRef,[group]).map(e=>({...e,asOf:day,retrievedOn:day}));
+ reviewLoanIdentity({dir,input:{loanRef,state:'verified',groups:[group],evidence,validThrough:'2026-12-20'},by:'Principal',now,config:rules.config});
+ const rubric=loadCollateralRubric();rubric.approval={version:rubric.version,by:'Principal',on:day};
+ const proof=(k,i,sourceKind)=>({sourceKind,sourceId:'SOURCE-'+i,documentRef:k+'-'+i,sha256:(i?'b':'a').repeat(64),
+  verifiedBy:'Reviewer '+i,rightsApprovalRef:'RIGHTS-'+i,rightsApprovedBy:'Principal',rightsApprovedOn:day,
+  asOf:day,instrumentRef:loanRef,propertyRefs:[property(0)]});
+ const pair=(k,value,kinds)=>kinds.map((kind,i)=>({value,...proof(k,i,kind)}));
+ const input={instrumentRef:loanRef,propertyRefs:[property(0)],verifier:'Reviewer 3',verifiedOn:day,conflictFree:true,
+  facts:{holder:pair('holder','fdic:9001',['bank_tape','servicing_document']),balance:pair('balance',4500000,['bank_tape','servicing_document']),
+   lien:pair('lien','first',['title_report','recorded_chain']),performance:pair('performance','non-performing',['bank_tape','servicing_document'])},
+  criteria:Object.fromEntries(Object.entries({location:'public_record',property:'public_record',liquidity:'market_report',economics:'bank_tape'}).map(([k,kind])=>[k,{decision:'fit',...proof(k,0,kind)}])),
+  route:{accountId},validThrough:'2026-12-20'};
+ const opts={dir,id,rules,now,rubric};
+ const saved=reviewRecordedOpportunity({...opts,input,by:'Principal',expectedToken:readRecordedQualification(opts).reviewToken});
+ assert.equal(saved.status,'qualified',saved.reasons.join(', '));
+ assert.equal(pilot.maricopaPropertyPilot({...f,rubric}).institutionalResearch.accountId,accountId);
+ assert.equal(pilot.maricopaPropertyPilot({...f,rubric,now:new Date('2026-12-21')}).institutionalResearch.accountId,null);
 });

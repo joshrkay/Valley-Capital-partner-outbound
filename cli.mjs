@@ -30,6 +30,7 @@ import { LOADS, snapshotFromDir } from './src/uow.mjs';
 import { readOpportunities } from './src/opportunities.mjs';
 import { analyzeInvestmentBatch,startRecordedInvestmentDeal } from './src/investment-batch.mjs';
 import { importMaricopaSales,readMaricopaSales } from './src/maricopa-sales-layout.mjs';
+import { maricopaPropertyPilot } from './src/property-comp-pilot.mjs';
 import { normalizeMaricopaRaw } from './src/maricopa-raw-layout.mjs';
 import { importMaricopa, importPinal } from './src/origination-assessor.mjs';
 import { importRecordedDebt, importPinalRecordedDebt } from './src/origination-recorded-debt.mjs';
@@ -138,6 +139,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound opportunities list                    private, read-only property-first research leads from stored data
   outbound opportunities investment --file PATH  private read-only hypothetical note scenario comparison
   outbound opportunities investment-start-recorded --id ID --by NAME  start an underwriting record from a current qualified bank loan
+  outbound opportunities property-comp-pilot [--file FILE]   private Maricopa multifamily inventory or reviewed sold comps
   outbound opportunities preflight-maricopa-sales --file FILE --manifest FILE   counts-only R102 preflight, no write
   outbound opportunities import-maricopa-sales --file FILE --manifest FILE      rights-gated R102 offline evidence
   outbound opportunities sales-evidence                                         private exact parcel sale context
@@ -817,6 +819,22 @@ async function main() {
   const ctx = () => loadContext({ dir, config: rules.config });
 
   if (cmd === 'opportunities') {
+    if(sub==='property-comp-pilot'){
+      if(pos.length!==2||Object.keys(flags).some(k=>k!=='file'))throw new Error('Usage: outbound opportunities property-comp-pilot [--file FILE]');
+      if(!Object.hasOwn(flags,'file'))return out(maricopaPropertyPilot({dir,rules}));
+      const file=need(flags,'file');
+      if(insideRepo(file)||insideRepo(file,dir))throw new Error('Property comp review must be outside the repository and OUTBOUND_DATA_DIR.');
+      let review;
+      try{
+        const max=250000, st=lstatSync(file);
+        if(!st.isFile()||st.size>max)throw new Error();
+        const bytes=readFileSync(file);
+        if(bytes.length>max)throw new Error();
+        review=JSON.parse(bytes.toString('utf8'));
+        if(review===null)throw new Error();
+      }catch{throw new Error('A private regular JSON property comp review file no larger than 250 KB is required.');}
+      return out(maricopaPropertyPilot({dir,rules,review}));
+    }
     if(sub==='investment-start-recorded')return out(startRecordedInvestmentDeal({dir,id:need(flags,'id'),by:need(flags,'by'),rules}));
     if(sub==='investment'){
       const file=need(flags,'file');
@@ -886,7 +904,7 @@ async function main() {
       const result=(sub==='recorded-qualify'?reviewRecordedOpportunity:reviewOpportunity)({dir,id:need(flags,'id'),by:need(flags,'by'),input,rules,expectedToken:input?.reviewToken??null});
       return out({status:result.status,unresolvedCount:result.reasons.length,reasons:result.reasons});
     }
-    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | preflight-maricopa-sales | import-maricopa-sales | sales-evidence | normalize-maricopa-raw | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
+    if (sub !== 'list') throw new Error('Usage: outbound opportunities list | collateral | qualification | qualify | recorded-qualification | recorded-qualify | market-import | property-comp-pilot | preflight-maricopa-sales | import-maricopa-sales | sales-evidence | normalize-maricopa-raw | import-maricopa | import-maricopa-debt | pilot-freeze | pilot-week | pilot-report | import-pinal | import-pinal-debt | rollout-report | identity-review | identity-show');
     return out(readOpportunities(dir, { rules }));
   }
 
