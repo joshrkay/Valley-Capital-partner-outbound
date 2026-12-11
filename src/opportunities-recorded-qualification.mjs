@@ -150,11 +150,13 @@ function loadCandidate(dir,candidate,opts){
   if(record?.status!=='qualified'&&decision.status==='qualified'){decision.status='research-lead';decision.accountId=null;decision.reasons.push('explicit-new-review-required');}
   return {id,type,[assetKey]:asset,instrumentRef:chain.id,proofKinds:Object.fromEntries(factKeys(type).map(k=>[k,kinds[k]])),criteriaKinds:collateralKinds,decision,input,reviewToken:sha([decision.basis,history]),latestReview:record?{by:record.by,at:record.at}:null};
 }
-export function readRecordedQualification({dir,id=null,rules=loadRules(),rubric=loadCollateralRubric(),reoRubric=loadReoRubric(),now=new Date()}){
-  const all=candidates(dir).filter(c=>id===null||c.id===id);
-  if(id!==null&&all.length!==1)throw new Error('No matching recorded opportunity.');
+export function readRecordedQualification({dir,id=null,instrument=null,rules=loadRules(),rubric=loadCollateralRubric(),reoRubric=loadReoRubric(),now=new Date()}){
+  if(instrument!==null&&(!instrumentRef(instrument)||id!==null))throw new Error('Invalid recorded instrument selector.');
+  const all=candidates(dir).filter(c=>(id===null||c.id===id)&&(instrument===null||c.chain.id===instrument));
+  const single=id!==null||instrument!==null;
+  if(single&&all.length!==1)throw new Error('No matching recorded opportunity.');
   const results=all.map(candidate=>loadCandidate(dir,candidate,{rules,rubric,reoRubric,now}));
-  return id===null?results:results[0];
+  return single?results[0]:results;
 }
 export function reviewRecordedOpportunity({dir,id,input,by,expectedToken,rules=loadRules(),rubric=loadCollateralRubric(),reoRubric=loadReoRubric(),now=new Date()}){
   if(!REVIEW_ID.test(String(id??'')))throw new Error('Invalid recorded opportunity review id.');

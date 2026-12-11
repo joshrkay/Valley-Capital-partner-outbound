@@ -325,6 +325,8 @@ export function importProblems(rel, text) {
 
 // The published market benchmarks panel on the deal page (display only): its panel component and its wording module are deal-side web files, like the area panel and deals-area.mjs.
 // Added as separate statements so the long lists above stay untouched. The engine module it loads, src/opportunities-market.mjs, is already on DEAL_SRC.
+// Shared arithmetic and the private pilot stay under the same non-model, non-sending import checks.
+for (const path of ['src/sample-stats.mjs', 'src/property-comp-pilot.mjs']) { DEAL_SRC.push(path); IMPORT_OK.add(path); }
 IMPORT_OK.add('web/lib/deals-market.mjs');
 IMPORT_OK.add('web/app/deals/[id]/market-panel.jsx');
 IMPORT_OK.add('web/lib/deals-submarket.mjs');   // the recorded sub-markets' pure functions and words: imports nothing
