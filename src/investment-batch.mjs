@@ -28,7 +28,7 @@ function validateRequest(request,day){
  for(const c of request.cases){
   if(!allowed(c,['id','kind','price','acquisitionCost','probabilities','market','stabilization','annualIncome'])||!ID.test(c.id??'')||(c.kind!==undefined&&c.kind!=='recorded'))throw new Error('Invalid or unsupported investment scenario fields.');
   if(c.market!==undefined&&(!allowed(c.market,['metric','unit','marketStartId','marketEndId','propertyStart','propertyEnd'])||![c.market.propertyStart,c.market.propertyEnd].every(o=>allowed(o,['value','start','end','sourceRef']))))throw new Error('Invalid or unsupported market observation fields.');
-  if(c.annualIncome!==undefined&&!allowed(c.annualIncome,['value','start','end','sourceRef']))throw new Error('Invalid or unsupported annual income fields.');
+  if(c.annualIncome!==undefined&&!allowed(c.annualIncome,['value','start','end','sourceRef','assetRef']))throw new Error('Invalid or unsupported annual income fields.');
   if(c.stabilization!==undefined&&!allowed(c.stabilization,['targetAnnualNcf','exitCapRate','months','capitalCost','monthlyCarry','sellingCostRate']))throw new Error('Invalid or unsupported stabilization fields.');
  }
  if(new Set(request.cases.map(c=>c.id)).size!==request.cases.length)throw new Error('Duplicate or duplicated deal ID in scenario package.'.toLowerCase());
@@ -44,7 +44,7 @@ function routeFor({dir,deal,rules,now,rubric,kind}){
    const identity=readLoanIdentity({dir,loanRef:q.loanId,now,config:rules.config});
    const g=identity.properties?.[0];
    if(q.type!=='bank-loan'||q.decision.status!=='qualified'||deal.startedFrom?.kind!=='county'||deal.startedFrom.rowId!==q.loanId||deal.id!==newDealId(q.loanId)||identity.status!=='verified'||identity.properties.length!==1||g.apns.length!==1||g.sector!==deal.property?.type||deal.property?.county?.value!==g.countyFips||deal.property?.metro!=='38060'||deal.loan?.holderKind!=='bank'||deal.loan?.balance?.value!==q.decision.loanFit?.balanceUsd||loanAliasConflict({dir,loanRef:q.loanId,now}))return {status:'research-lead',reason:'Current recorded loan, exact collateral or verified institutional route unresolved.'};
-   return {status:'qualified',accountId:q.decision.accountId,loanId:q.loanId};
+   return {status:'qualified',accountId:q.decision.accountId,loanId:q.loanId,assetRef:g.propertyRef};
   }catch{return {status:'research-lead',reason:'Current recorded qualification could not be established.'};}
  }
  if(deal.startedFrom?.kind!=='cmbs')return {status:'research-lead',reason:'No exact qualified loan-to-deal binding for this origin; use a verified recorded bank loan or CMBS review. REO remains a separate property disposition.'};
@@ -55,7 +55,7 @@ function routeFor({dir,deal,rules,now,rubric,kind}){
   if(q.loanId!==loanId||loan?.properties?.length!==1||loan.properties[0].sector!==deal.property?.type||loan.properties[0].metro?.cbsa!==deal.property?.metro||loanAliasConflict({dir,loanRef:loanId,now}))return {status:'research-lead',reason:'Exact single-collateral loan basis unresolved or duplicated.'};
   const d=q.decision;
   if(d.status!=='qualified'||!d.accountId||d.loanFit.balanceUsd!==deal.loan?.balance?.value)return {status:'research-lead',reason:'Current qualified route or exact outstanding balance not established.'};
-  return {status:'qualified',accountId:d.accountId,loanId};
+  return {status:'qualified',accountId:d.accountId,loanId,assetRef:loanId};
  }catch{return {status:'research-lead',reason:'Current qualification could not be established.'};}
 }
 export function analyzeInvestmentBatch({dir,request,rules=loadRules(),underwriting=loadUnderwriting(),now=new Date(),rubric}){
@@ -83,12 +83,14 @@ export function analyzeInvestmentBatch({dir,request,rules=loadRules(),underwriti
   const reported=loan?.properties?.length===1?loan.properties[0]?.reportedFinancials:null;
   const manual=c.annualIncome;
   const annualReported=noi?.source==='cmbs_filing'&&reported?.noiMethod!=='UW'&&['CREFC','PSA'].includes(reported?.noiMethod)&&reported.noiUsd===noi.value&&annual(reported.statementFrom,reported.statementTo);
-  const annualAttested=['bank_tape','broker'].includes(noi?.source)&&manual?.value===noi.value&&annual(manual.start,manual.end)&&manual.end===noi.asOf&&typeof manual.sourceRef==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(manual.sourceRef);
+  const annualAttested=['bank_tape','broker'].includes(noi?.source)&&manual?.value===noi.value&&route.status==='qualified'&&manual.assetRef===route.assetRef&&annual(manual.start,manual.end)&&manual.end===noi.asOf&&typeof manual.sourceRef==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(manual.sourceRef);
   const evidenceCurrent=(annualReported||annualAttested)&&current(noi.asOf,day,365)&&['bank_tape','broker','cmbs_filing','public_record'].includes(size?.source)&&current(size.asOf,day,365);
+  const claim=deal.loan?.owed;
+  const claimCurrent=!claim||claim.source==='bank_tape'&&current(claim.asOf,day,35)&&Number.isFinite(claim.value)&&claim.value>=deal.loan?.balance?.value;
   const costExplicit=typeof c.acquisitionCost==='number'&&Number.isFinite(c.acquisitionCost)&&c.acquisitionCost>=0;
-  const provisional=result.provisional!==false||!base?.ok||base.method!=='income'||!evidenceCurrent||!costExplicit;
+  const provisional=result.provisional!==false||!base?.ok||base.method!=='income'||!evidenceCurrent||!costExplicit||!claimCurrent;
   return {id:c.id,loanId:route.loanId??null,hurdle:request.hurdle,sector:property.sector??null,metro:property.metro??null,
-   valuation:base??null,position:result.position,market,stabilization,recovery,route,provisional,evidenceCurrent,costExplicit,annualIncomeBasis:annualReported?'reported-annual':annualAttested?'principal-attested-annual':'unresolved',
+   valuation:base??null,position:result.position,market,stabilization,recovery,route,provisional,evidenceCurrent,costExplicit,claimCurrent,annualIncomeReference:annualAttested?{sourceRef:manual.sourceRef,assetRef:manual.assetRef,start:manual.start,end:manual.end}:null,annualIncomeBasis:annualReported?'reported-annual':annualAttested?'principal-attested-annual':'unresolved',
    underwritingInputs:result.inputs,underwritingAssumptions:result.assumptions,underwritingWarnings:result.warnings};
  });
  return {asOf:day,assumptionsAsOf:request.assumptionsAsOf,hurdle:request.hurdle,cases,comparison:rankInstitutionalOpportunities(cases,request.hurdle,request.riskLimits??null),caveat:'All scenarios are hypothetical. Principal review only. No change to accounts, scores, qualification, or outreach.'};
