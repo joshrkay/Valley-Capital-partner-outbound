@@ -186,6 +186,10 @@
     "universe": "hq-states-and-metro-footprint",
     "labelKinds": ["failure", "assisted_merger", "disclosed_sale", "fdic_loan_sale"]
   },
+  "distressSignals": {
+    "_note": "Fetching a county's open distress file (src/sources/distress.mjs, docs/distress-signals.md). Off until a principal enables it with a dated decision; the fetch refuses without one. Everything else in distress-signals.json is a hand export.",
+    "travis_tax_delinquent": { "enabled": false, "decided": "[CONFIRM: a principal's decision and its date]" }
+  },
   "personalDomains": [
     "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "aol.com",
     "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "gmx.com", "mail.com", "comcast.net", "verizon.net", "att.net", "sbcglobal.net"

@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { REPO } from './paths.mjs';
 import { SECTORS, resolveMetro, resolveOwnershipChain } from './sourcing.mjs';
 import { buildShadowNetwork } from './shadow-network.mjs';
+import { readSignals } from './distress-signals.mjs';
+import { applyStacksToLeads, signalsToLeads } from './distress-signals-match.mjs';
 
 const BUYBOX_MIN_USD = 1_000_000;
 const BUYBOX_MAX_USD = 25_000_000;
@@ -72,6 +74,7 @@ export function computeTimingTriggers({
   lastTouchDate = null,
   holderKind = 'bank',
   paymentStatus = null,
+  signalStack = null,
 }) {
   const qEnd = nextQuarterEnd(asOfDate);
   const daysToQuarterEnd = qEnd ? diffDays(asOfDate, qEnd) : null;
@@ -124,6 +127,12 @@ export function computeTimingTriggers({
     triggers.push(`Active distress status: ${paymentStatus}.`);
   }
 
+  // Recorded distress signals on the property (src/distress-signals-match.mjs stackSignals): a strong stack is a reason to move now.
+  if (signalStack && signalStack.tier && signalStack.tier !== 'none') {
+    if (signalStack.tier === 'strong' && urgency === 'normal') urgency = 'high';
+    triggers.push(...(signalStack.desk?.signalTriggers ?? []));
+  }
+
   // Game-theory cadence: never spam weekly; scale follow-up frequency with real deadline proximity
   const followUpCadenceDays = urgency === 'urgent' ? 14 : urgency === 'high' ? 30 : 45;
   const nextFollowUpDate = lastTouchDate ? addDays(lastTouchDate, followUpCadenceDays) : asOfDate;
@@ -163,6 +172,7 @@ export function screenBasis60s({
   foreclosureSaleDate = null,
   paymentStatus = null,
   holderKind = 'bank',
+  signalStack = null,
   asOfDate = '2026-12-10',
   metros = null,
   root = REPO,
@@ -232,7 +242,7 @@ export function screenBasis60s({
     if (occupancy < 0.7) observations.push(`Depressed occupancy (${(occupancy * 100).toFixed(0)}%) — check whether distress is operational or submarket-wide.`);
   }
 
-  const timing = computeTimingTriggers({ asOfDate, maturityDate, foreclosureSaleDate, holderKind, paymentStatus });
+  const timing = computeTimingTriggers({ asOfDate, maturityDate, foreclosureSaleDate, holderKind, paymentStatus, signalStack });
   if (timing.urgency === 'urgent') score += 20;
   else if (timing.urgency === 'high') score += 10;
 
@@ -271,7 +281,7 @@ export function screenBasis60s({
 
 // ---- 3. Auto-Collect Leads From OUTBOUND_DATA_DIR (Read-Only, Principal Context) ------------------------------------------------
 
-function collectLeadsFromDir(dir) {
+export function collectLeadsFromDir(dir) {
   if (!dir || !existsSync(dir)) return [];
   const leads = [];
 
@@ -321,6 +331,8 @@ function collectLeadsFromDir(dir) {
           id: String(d.id ?? d.number ?? 'county-lead'),
           label: `County Foreclosure ${d.number ?? d.id ?? ''}`.trim(),
           sourceKind: 'county_notice',
+          county: d.county ?? d.fips ?? d.property?.county ?? null,   // carried so a recorded signal can match by parcel, not only by owner name
+          apn: d.apn ?? d.parcel ?? d.property?.apn ?? d.property?.parcel ?? null,
           sector,
           metro: String(metro),
           balance: Number(d.outstanding ?? d.amount ?? d.loan?.outstanding ?? d.loan?.amount) || null,
@@ -359,10 +371,16 @@ export function buildMorningDesk({
   if (metro && !metroObj) throw new Error(`Unknown metro "${metro}".`);
   if (sector && !SECTORS.includes(sector)) throw new Error(`Unknown sector "${sector}". Use hospitality, multifamily, or retail.`);
 
-  const allLeads = [
+  const collected = [
     ...(dir ? collectLeadsFromDir(dir) : []),
     ...leads,
   ];
+  // Recorded distress signals (tax delinquency, liens, receiverships, sale notices) are stacked onto the leads they match, and a
+  // property with a strong stack that is not yet a lead enters as one, holder unknown, for the ownership queue.
+  const signals = dir ? readSignals({ dir, asOfDate, metros }) : [];
+  const allLeads = signals.length
+    ? [...applyStacksToLeads({ leads: collected, signals, asOfDate, metros }).leads, ...signalsToLeads({ signals, leads: collected, asOfDate, metros }).leads]
+    : collected;
 
   // Build Shadow Network in parallel so we can pair warm attorney/receiver/broker routes to today's leads
   const shadow = buildShadowNetwork({
@@ -402,6 +420,7 @@ export function buildMorningDesk({
       foreclosureSaleDate: raw.foreclosureSaleDate ?? null,
       paymentStatus: raw.paymentStatus ?? null,
       holderKind: raw.holderKind ?? 'bank',
+      signalStack: raw.signalStack ?? null,
       asOfDate,
       metros,
       root,
@@ -414,6 +433,7 @@ export function buildMorningDesk({
       lastTouchDate: raw.lastTouchDate ?? null,
       holderKind: raw.holderKind ?? 'bank',
       paymentStatus: raw.paymentStatus ?? null,
+      signalStack: raw.signalStack ?? null,
     });
 
     // Match any shadow-network firms connected to this lead's lender or metro+sector
@@ -445,6 +465,7 @@ export function buildMorningDesk({
       },
       screen,
       timing,
+      signalStack: raw.signalStack ?? null,
       shadowMatches: matchedShadow.map((f) => ({ key: f.key, firmName: f.firmName, kind: f.kind, score: f.score })),
       recommendedOutreach: {
         seat: recommendedSeat,
@@ -462,7 +483,10 @@ export function buildMorningDesk({
   const passedOutOfBox = [];
 
   for (const item of evaluated) {
-    if (!item.screen.inBuyBox) {
+    if (item.sourceKind === 'distress_signal' && !SECTORS.includes(item.sector)) {
+      // A property known only from recorded signals: the sector is the first thing to find out, so it is work, not a pass.
+      ownershipDetectiveQueue.push(item);
+    } else if (!item.screen.inBuyBox) {
       passedOutOfBox.push(item);
     } else if (item.ownership.verificationStatus !== 'verified_current') {
       ownershipDetectiveQueue.push(item);

@@ -83,6 +83,7 @@ import { generateDeterministicIcMemo } from './src/ic-memo.mjs';
 import { importListingComps, parseListingsCsv, buildSubmarketBrief, renderSubmarketBrief } from './src/market-intel.mjs';
 import { planEngagement, writeEngagementDraft, renderEngagementPlan } from './src/engagement.mjs';
 import { loadMethods, recordVerdict, runImprovementReport, renderImprovementReport, renderMethods } from './src/improve.mjs';
+import { TEAM_COMMANDS, TEAM_HELP, runTeamCommand } from './cli-team.mjs';
 
 const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE this repository first.
 
@@ -116,7 +117,7 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound improve record --element E --key ID --result R --by NAME [--version V]
                                                                    a principal's verdict on one case (was the holder right, did the bid clear)
   outbound improve report [--since YYYY-MM-DD] [--json]            success rate by method version; says when a challenger is ahead, changes nothing
-
+${TEAM_HELP}
   CRE Veteran Knowledge & LinkedIn Sourcing (docs/cre-veteran-playbook.md; human-sent only, zero automation):
   outbound veteran seat --seat broker|loan_officer|special_assets|servicer|advisor|counsel [--json]
   outbound veteran linkedin --seat SEAT --metro M [--sector S] [--stage connect|dm|followup] [--name FIRST] [--json]
@@ -1746,6 +1747,8 @@ ${JSON.stringify({ ...r, index: undefined }, null, 2)}`);
     const { report, path } = runOutcomesReport({ dir, config: rules.config, since: flags.since && flags.since !== true ? flags.since : null });
     return out(`${renderOutcomesReport(report)}\n\nWritten: ${path}`);
   }
+
+  if (TEAM_COMMANDS.includes(cmd)) return runTeamCommand({ cmd, sub, flags, dir, rules, ctx, loadAccount, out });   // cli-team.mjs
 
   if (cmd === 'improve') {   // docs/improvement-loop.md: which method did the work and what happened. It reports; a principal promotes.
     const methods = loadMethods();

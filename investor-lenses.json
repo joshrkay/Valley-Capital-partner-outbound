@@ -1,0 +1,76 @@
+{
+  "_note": "Investor lenses (docs/investor-lenses.md, src/investor-lenses.mjs). Each lens is a way of testing a deal that a well-known investor described in public. A lens applies the published discipline; it never speaks as the person, quotes them, or claims to know what they would do. The principles are paraphrases written for this firm; the sources are where a principal can read the original. [CONFIRM] A principal should read each lens and strike or reword any principle the firm does not hold.",
+  "version": 1,
+  "lenses": [
+    {
+      "id": "downside_first",
+      "name": "Downside first",
+      "after": "Sam Zell",
+      "sources": [
+        "Sam Zell, Am I Being Too Subtle? (2017)",
+        "Sam Zell, The Grave Dancer, Real Estate Review (1976)",
+        "Knowledge at Wharton interview: It's all about supply and demand"
+      ],
+      "principles": [
+        "Start with what can be lost. The upside looks after itself once the downside is understood and survivable.",
+        "Replacement cost anchors price: it is what a new competitor must spend, so a basis far below it is protected from new supply.",
+        "Supply and demand decide the rest. New supply coming to a submarket matters more than a story about the asset.",
+        "Liquidity is value. An asset or a note with no ready buyer in a bad market is worth less than its model says.",
+        "Keep it simple. A deal that needs many things to go right is a bad deal at any price."
+      ],
+      "questions": [
+        { "id": "downside", "ask": "If the first resolution path fails, what does the firm own, at what basis, and is that survivable? Use the downside rows of stressTests." },
+        { "id": "replacement_cost", "ask": "Is the basis well below what it would cost to build this property today? If the file has no replacement cost, say it is not provided." },
+        { "id": "new_supply", "ask": "Does the file show new supply coming to this submarket that this property would have to compete with?" },
+        { "id": "liquidity", "ask": "Who would buy this property or this note from the firm in a bad market, and how long would that sale take?" },
+        { "id": "simplicity", "ask": "How many things must go right for the base case to work? Name each one." }
+      ]
+    },
+    {
+      "id": "price_and_cycle",
+      "name": "Price against value, and where we are in the cycle",
+      "after": "Howard Marks",
+      "sources": [
+        "Howard Marks, The Most Important Thing (2011)",
+        "Howard Marks, Mastering the Market Cycle (2018)",
+        "Oaktree Capital memos (public archive)"
+      ],
+      "principles": [
+        "Risk is the chance of permanent loss, not of a price moving.",
+        "No asset is good or bad apart from its price. A poor asset can be a sound purchase and a fine one a poor purchase.",
+        "Ask what is already in the price, and why this seller is selling now. A forced seller is the buyer's best friend.",
+        "Know roughly where the cycle is. When others are careless, be careful; when others are frightened, look harder.",
+        "Margin for error matters more than the forecast. The case should survive being wrong about the future."
+      ],
+      "questions": [
+        { "id": "seller_motive", "ask": "Why is this holder selling now, and does the file show a forced sale or a willing one?" },
+        { "id": "in_the_price", "ask": "Which bad facts are already reflected in the bid range, and which known bad facts are not?" },
+        { "id": "consensus", "ask": "What is the common view of this property type and market in the file, and where could that view be wrong in either direction?" },
+        { "id": "margin_for_error", "ask": "How far can the value fall before principal is lost? Answer from stressTests, not from your own arithmetic." },
+        { "id": "cycle", "ask": "What in the file says where credit and this property type are in their cycle? If nothing does, say so." }
+      ]
+    },
+    {
+      "id": "earning_power",
+      "name": "Earning power you can understand",
+      "after": "Warren Buffett",
+      "sources": [
+        "Berkshire Hathaway shareholder letter for 2013, the section on the Nebraska farm and the New York retail building"
+      ],
+      "principles": [
+        "Judge an asset by what it will produce, not by what its price may do.",
+        "You need not be an expert, but you must know the limits of what you can estimate.",
+        "If the future earnings cannot be roughly estimated, pass. There is no penalty for passing.",
+        "Look at the asset, not at the market's mood about it.",
+        "Borrowing and forced selling are how sound assets are lost."
+      ],
+      "questions": [
+        { "id": "earning_power", "ask": "What does the property earn today, on what evidence in the file, and is that normal for it or depressed?" },
+        { "id": "can_estimate", "ask": "Can what the property earns in five years be roughly estimated from the file? Name what would have to be known first." },
+        { "id": "within_competence", "ask": "Is this a property type, a market and a legal process the file shows the firm has a playbook for?" },
+        { "id": "forced_position", "ask": "What could force the firm to sell, or to put in more money, at a bad time?" },
+        { "id": "no_price_bet", "ask": "Does the case work if the market does not improve? Use the stressTests row that holds value flat or lower." }
+      ]
+    }
+  ]
+}

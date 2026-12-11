@@ -51,6 +51,13 @@
       "good": ["nda_or_data_room"],
       "truth": "Whether the thread reached a confidentiality agreement or a data room."
     },
+    "dataroom": {
+      "label": "Data-room reading",
+      "champion": "v1", "challenger": null, "challengerShare": 0,
+      "results": ["figures_right", "figure_wrong", "missed_flag"],
+      "good": ["figures_right"],
+      "truth": "A principal's confirmations of the extracted figures, and the closing documents."
+    },
     "underwriting": {
       "label": "Underwriting",
       "champion": "v1", "challenger": null, "challengerShare": 0,

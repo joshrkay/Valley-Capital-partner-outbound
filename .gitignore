@@ -13,6 +13,13 @@ data/
 /loans/
 /contactbook/
 /people/
+/detective/
+/conversations/
+/dataroom/
+/panel/
+/signals/
+/improve/
+/agent-briefs/
 KILL
 .DS_Store
 

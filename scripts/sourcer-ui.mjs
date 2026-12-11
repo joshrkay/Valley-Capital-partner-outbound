@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Local Interactive Sourcer & Veteran Outreach Workbench — runnable entrypoint.
 //   node scripts/sourcer-ui.mjs [--port 3847] [--as-of YYYY-MM-DD]
-// Binds to 127.0.0.1 only. Reads OUTBOUND_DATA_DIR (read-only, never created here; it must sit outside the repository).
-// Nothing in the workbench sends email or LinkedIn messages: drafts are copied and sent by a human principal.
+// Binds to 127.0.0.1 only. Reads OUTBOUND_DATA_DIR (never created here; it must sit outside the repository). Two forms store
+// something in it, each under the name a principal types: the Market Intel listings paste and the Improvement verdict form.
+// Nothing in the workbench sends email or LinkedIn messages, writes a draft, approves one or touches Gmail.
 import { createWorkbenchServer, WORKBENCH_DEFAULT_PORT, WORKBENCH_HOST } from '../src/sourcer-workbench.mjs';
 
 const USAGE = 'Usage: node scripts/sourcer-ui.mjs [--port N] [--as-of YYYY-MM-DD]   (PORT and OUTBOUND_DATA_DIR are read from the environment)';
@@ -51,7 +52,9 @@ function main() {
   });
   server.listen(args.port, () => {
     const { port } = server.address();
-    process.stdout.write(`Sourcer Workbench running at http://${WORKBENCH_HOST}:${port}/  (data dir: ${server.workbenchState.dataDir.status}; Ctrl+C to stop)\n`);
+    const status = server.workbenchState.dataDir.status;
+    process.stdout.write(`Sourcer Workbench running at http://${WORKBENCH_HOST}:${port}/  (data dir: ${status}; Ctrl+C to stop)\n`);
+    if (status !== 'readable') process.stdout.write('No data folder attached: the Market Intel, Engagement Plan and Improvement tabs will say so. Set OUTBOUND_DATA_DIR and restart.\n');
   });
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGINT', stop);

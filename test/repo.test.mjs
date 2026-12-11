@@ -67,7 +67,7 @@ test('every configured model has a price, so cost is always reported', () => {
 // the network. backtest/ (PRD E17) holds the point-in-time panel, the labels and the reports, which name banks: src/backtest/ is code.
 const dataFormat = (f) => /(\.(json|jsonl|md|txt)|\/[^/.]+)$/.test(f);
 const isDataFile = (f) => /(^|\/)(suppression\.json|touches\.jsonl|audit\.jsonl|senders\.json|runs\.jsonl|changes\.jsonl|KILL|\.env)$/.test(f)
-  || (dataFormat(f) && /(^|\/)(accounts|research|briefs|drafts|facts|data|candidates|pilot|paper|triage|sales|contacts|network|routes|backtest|intermediaries|market|loans|contactbook|people)\//.test(f))
+  || (dataFormat(f) && /(^|\/)(accounts|research|briefs|drafts|facts|data|candidates|pilot|paper|triage|sales|contacts|network|routes|backtest|intermediaries|market|loans|contactbook|people|detective|conversations|dataroom|panel|signals|improve|agent-briefs)\//.test(f))
   || /^sources\//.test(f);
 
 test('DATA RULE: the data-folder names cover the firm\'s network and the routes, and leave code and rule files alone', () => {

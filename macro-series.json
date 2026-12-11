@@ -1,0 +1,216 @@
+{
+  "_note": "Rules for the macro layer of the market brief (src/macro.mjs, docs/macro-layer.md): which national indicators are kept, where each comes from, how old is too old, how each is worded, and what it means for a hotel, apartment or retail note. NO deal or prospect data lives here; observations are stored in the private data folder (market-evidence/macro.json). Every threshold, bound, staleness limit and sentence below is a PLACEHOLDER marked [CONFIRM] for the owner: nothing was tuned on real outcomes. Endpoints were checked anonymously on 2026-12-10 (docs/macro-layer.md says what was and was not verified). A series whose source is proprietary can never be given a fetch adapter: validateMacroSeries refuses the file.",
+  "schema": 1,
+  "rounding": {
+    "_note": "The stated rule. A figure in a talking point is the stored value shown to the series' `decimals` places (ordinary rounding, half away from zero). A change is the later stored value minus the earlier stored value, rounded to the same places AFTER the subtraction, in percentage points for a rate. A change that rounds to zero is said as 'unchanged'.",
+    "statement": "Figures are the stored observations shown to each series' stated decimal places; changes are the difference of two stored observations, rounded after subtracting."
+  },
+  "changeWindows": {
+    "_note": "[CONFIRM] The change over 3 and 12 months compares the latest observation with the stored one nearest to the date 3 or 12 months earlier, if one lies within toleranceDays of it for the series' cadence. With none inside the tolerance the change is null and says why; it is never filled from a farther observation.",
+    "months": [3, 12],
+    "toleranceDays": { "daily": 7, "monthly": 20, "quarterly": 46, "annual": 60 }
+  },
+  "http": {
+    "_note": "How syncMacro reads the public endpoints. userAgent is a [CONFIRM] placeholder: the firm's name and web site, with no person and no email address (as config.json sba504.userAgent). The run refuses, before any request, while it is a placeholder, unless the caller passes a userAgent. historyDays: how far back a run reads, so the 12-month change has its anchor. keepDailyDays: daily observations newer than this are all kept; older ones are thinned to the last of each week. minCountShare: an FDIC quarter with fewer reporting banks than this share of the quarter before it is taken as still filing and left out.",
+    "userAgent": "[CONFIRM: firm name and web site for public-data requests; no person, no email]",
+    "timeoutMs": 60000,
+    "retries": 2,
+    "historyDays": 400,
+    "keepDailyDays": 14,
+    "minCountShare": 0.9
+  },
+  "sources": {
+    "treasury": {
+      "label": "U.S. Treasury daily par yield curve",
+      "publisher": "U.S. Treasury",
+      "access": "fetch",
+      "proprietary": false,
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "page": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve",
+      "hosts": ["home.treasury.gov"],
+      "minIntervalMs": 5000,
+      "maxBytes": 3000000,
+      "terms": "A U.S. government work. No key. Treasury documents the XML feed (home.treasury.gov/treasury-daily-interest-rate-xml-feed); that page states no terms of use. robots.txt: 'User-agent: *', 'Allow: /', no Crawl-delay. Checked 2026-12-10."
+    },
+    "nyfed": {
+      "label": "New York Fed reference rates (SOFR)",
+      "publisher": "Federal Reserve Bank of New York",
+      "access": "fetch",
+      "proprietary": false,
+      "endpoint": "https://markets.newyorkfed.org/api/rates/secured/sofr/search.json",
+      "page": "https://www.newyorkfed.org/markets/reference-rates/sofr",
+      "hosts": ["markets.newyorkfed.org"],
+      "minIntervalMs": 5000,
+      "maxBytes": 3000000,
+      "terms": "No key; the endpoint answered anonymously on 2026-12-10 and robots.txt answered 404. The New York Fed's terms of use for the reference rates were NOT read (the page could not be found), so SOFR is internal_only until a principal reads them [CONFIRM]."
+    },
+    "fdic": {
+      "label": "FDIC BankFind, Call Report aggregates for all insured banks",
+      "publisher": "FDIC",
+      "access": "fetch",
+      "proprietary": false,
+      "endpoint": "https://api.fdic.gov/banks/financials",
+      "page": "https://banks.data.fdic.gov/docs/",
+      "hosts": ["api.fdic.gov"],
+      "minIntervalMs": 5000,
+      "maxBytes": 3000000,
+      "quarters": 8,
+      "terms": "Public data, no key (the same API src/sources/fdic.mjs reads bank by bank). The aggregate form (agg_by=REPDTE with agg_sum_fields) answered anonymously on 2026-12-10. robots.txt answered 404."
+    },
+    "fed_chargeoff": {
+      "label": "Federal Reserve, Charge-Off and Delinquency Rates on Loans and Leases at Commercial Banks",
+      "publisher": "Federal Reserve",
+      "access": "fetch",
+      "proprietary": false,
+      "endpoint": "https://www.federalreserve.gov/releases/chargeoff/delallsa.htm",
+      "page": "https://www.federalreserve.gov/releases/chargeoff/delallsa.htm",
+      "hosts": ["www.federalreserve.gov"],
+      "column": "RECI",
+      "minIntervalMs": 5000,
+      "maxBytes": 3000000,
+      "terms": "A Federal Reserve Board release, an HTML table (all banks, seasonally adjusted). No key. robots.txt answered 404 on 2026-12-10. The Board's Data Download Program is being retired (its page says by July 1, 2027), so this reads the release page, not the download tool."
+    },
+    "fred": {
+      "label": "FRED (Federal Reserve Bank of St. Louis), for the Fed's Senior Loan Officer Opinion Survey series",
+      "publisher": "Federal Reserve",
+      "access": "fetch",
+      "proprietary": false,
+      "enabled": false,
+      "waitingOn": "[CONFIRM] Counsel's view of FRED's API terms for a commercial user (docs/data-sources.md D4) and a free key in the firm's name (D3). Until enabled is true the FRED adapter makes no request and these series are hand-imported from the Fed's own release.",
+      "keyEnv": "FRED_API_KEY",
+      "endpoint": "https://api.stlouisfed.org/fred/series/observations",
+      "page": "https://www.federalreserve.gov/data/sloos.htm",
+      "hosts": ["api.stlouisfed.org"],
+      "minIntervalMs": 2000,
+      "maxBytes": 3000000,
+      "terms": "Needs a free key (a request without one answered HTTP 400 on 2026-12-10). The API terms require the notice 'This product uses the FRED API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.' and say third-party series need the owner's permission beyond personal use; the SLOOS series are the Board's own (tagged 'Public Domain: Citation Requested')."
+    },
+    "fed_sloos": {
+      "label": "Federal Reserve, Senior Loan Officer Opinion Survey on Bank Lending Practices",
+      "publisher": "Federal Reserve",
+      "access": "hand_import",
+      "proprietary": false,
+      "page": "https://www.federalreserve.gov/data/sloos.htm",
+      "terms": "The Board's release. No stable no-key machine-readable address was confirmed (each survey has its own page; the data package is a zipped XML and the download tool is being retired), so without FRED a principal reads the release and imports the figure."
+    },
+    "fdic_qbp": {
+      "label": "FDIC Quarterly Banking Profile",
+      "publisher": "FDIC",
+      "access": "hand_import",
+      "proprietary": false,
+      "page": "https://www.fdic.gov/quarterly-banking-profile",
+      "terms": "Public. The Problem Bank List count is stated in the quarterly release; no machine-readable address for it was confirmed on 2026-12-10, so a principal reads the release and imports the count."
+    },
+    "cmbs_vendor": {
+      "label": "CMBS delinquency and special-servicing rates published by a data vendor",
+      "access": "hand_import",
+      "proprietary": true,
+      "publishers": ["Trepp", "CRED iQ", "Moody's"],
+      "page": null,
+      "terms": "PROPRIETARY. Never fetched, scraped or copied by software. A principal reads the vendor's public release or a licensed report and imports the single figure with the publisher's name and the link it was read at. Internal use only until the vendor's licence is read. Trepp's terms could not be read on 2026-12-10 (the host refused the session)."
+    },
+    "mba": {
+      "label": "Mortgage Bankers Association, Commercial Real Estate Survey of Loan Maturity Volumes",
+      "access": "hand_import",
+      "proprietary": true,
+      "publishers": ["Mortgage Bankers Association"],
+      "page": "https://www.mba.org/news-and-research/research-and-economics/commercial-multifamily-research",
+      "terms": "PROPRIETARY (a trade association's survey; the headline figures are in its press release, the report is sold). Hand import with the link; internal use only. MBA's terms were not read."
+    }
+  },
+  "series": [
+    { "id": "sofr", "label": "SOFR", "group": "rates", "unit": "percent", "decimals": 2, "source": "nyfed", "fetch": { "adapter": "nyfed" }, "cadence": "daily", "staleDays": 10, "use": "internal_only", "sectors": ["all"], "bounds": [0, 15],
+      "point": "SOFR is {value} ({source}, {date}){vs12}." },
+    { "id": "ust_2y", "label": "2-year Treasury yield", "group": "rates", "unit": "percent", "decimals": 2, "source": "treasury", "fetch": { "adapter": "treasury", "field": "BC_2YEAR" }, "cadence": "daily", "staleDays": 10, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 15],
+      "point": null },
+    { "id": "ust_5y", "label": "5-year Treasury yield", "group": "rates", "unit": "percent", "decimals": 2, "source": "treasury", "fetch": { "adapter": "treasury", "field": "BC_5YEAR" }, "cadence": "daily", "staleDays": 10, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 15],
+      "point": "The 5-year Treasury is {value} ({source}, {date}){vs12}." },
+    { "id": "ust_10y", "label": "10-year Treasury yield", "group": "rates", "unit": "percent", "decimals": 2, "source": "treasury", "fetch": { "adapter": "treasury", "field": "BC_10YEAR" }, "cadence": "daily", "staleDays": 10, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 15],
+      "point": "The 10-year Treasury is {value} ({source}, {date}){vs12}." },
+    { "id": "curve_10y_2y", "label": "10-year minus 2-year Treasury yield", "group": "rates", "unit": "points", "decimals": 2, "source": "treasury", "fetch": { "adapter": "treasury", "minus": ["BC_10YEAR", "BC_2YEAR"] }, "cadence": "daily", "staleDays": 10, "use": "outreach_safe", "sectors": ["all"], "bounds": [-4, 5],
+      "signWords": { "positive": "above", "negative": "below", "zero": "level with" },
+      "point": "The 10-year Treasury yields {abs} {signWord} the 2-year ({source}, {date}){vs12}." },
+
+    { "id": "bank_cre_noncurrent_rate", "label": "Noncurrent share of banks' CRE loans (construction, multifamily, nonfarm nonresidential)", "group": "bank_stress", "unit": "percent", "decimals": 2, "source": "fdic", "fetch": { "adapter": "fdic", "numerator": ["NCRECONS", "NCREMULT", "NCRENRES"], "denominator": ["LNRECONS", "LNREMULT", "LNRENRES"] }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 25],
+      "point": "Banks carried {value} of their commercial real estate loans as noncurrent at {date} ({source}){vs12}." },
+    { "id": "bank_multifamily_noncurrent_rate", "label": "Noncurrent share of banks' multifamily loans", "group": "bank_stress", "unit": "percent", "decimals": 2, "source": "fdic", "fetch": { "adapter": "fdic", "numerator": ["NCREMULT"], "denominator": ["LNREMULT"] }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["multifamily"], "bounds": [0, 25],
+      "point": "Banks carried {value} of their apartment loans as noncurrent at {date} ({source}){vs12}." },
+    { "id": "bank_nonfarm_nonres_noncurrent_rate", "label": "Noncurrent share of banks' nonfarm nonresidential loans (hotel, retail, office and other commercial property, not separable)", "group": "bank_stress", "unit": "percent", "decimals": 2, "source": "fdic", "fetch": { "adapter": "fdic", "numerator": ["NCRENRES"], "denominator": ["LNRENRES"] }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["hospitality", "retail"], "bounds": [0, 25],
+      "point": "Banks carried {value} of their commercial property loans as noncurrent at {date} ({source}){vs12}. Call Reports do not separate hotel or retail from other commercial property." },
+    { "id": "bank_cre_delinquency_rate", "label": "Delinquency rate on commercial real estate loans, all commercial banks, seasonally adjusted", "group": "bank_stress", "unit": "percent", "decimals": 2, "source": "fed_chargeoff", "fetch": { "adapter": "fed_chargeoff" }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 25],
+      "point": "Commercial banks' delinquency rate on commercial real estate loans was {value} for the quarter ending {date} ({source}){vs12}." },
+    { "id": "bank_cre_concentration", "label": "All insured banks: CRE loans counted by the concentration guidance, as a share of tier 1 capital plus the allowance", "group": "bank_stress", "unit": "percent", "decimals": 1, "source": "fdic", "fetch": { "adapter": "fdic", "numerator": ["LNRECONS", "LNREMULT", "LNRENROT", "LNCOMRE"], "denominator": ["RBCT1J", "LNATRES"] }, "cadence": "quarterly", "staleDays": 200, "use": "internal_only", "sectors": ["all"], "bounds": [20, 600],
+      "_note": "[CONFIRM] An industry aggregate of our own definition (the loan lines of src/metrics.mjs CONCENTRATION.cre over tier 1 capital plus the allowance, the denominator every bank reports). It is not the supervisory screen, which is bank by bank; internal only.",
+      "point": "Across all insured banks, the commercial real estate loans that supervisors count toward concentration equal {value} of tier one capital plus the loan-loss allowance at {date} ({source}){vs12}." },
+    { "id": "sloos_cre_tightening_nonfarm_nonres", "label": "Net share of banks tightening standards on nonfarm nonresidential CRE loans (SLOOS)", "group": "bank_stress", "unit": "net_percent", "decimals": 1, "source": "fed_sloos", "fetch": { "adapter": "fred", "seriesId": "SUBLPDRCSN" }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["hospitality", "retail"], "bounds": [-100, 100],
+      "signWords": { "positive": "tightened", "negative": "eased", "zero": "neither tightened nor eased" },
+      "point": "A net {abs} of banks told the Federal Reserve they {signWord} standards on commercial property loans, in the survey dated {date} ({source})." },
+    { "id": "sloos_cre_tightening_multifamily", "label": "Net share of banks tightening standards on multifamily loans (SLOOS)", "group": "bank_stress", "unit": "net_percent", "decimals": 1, "source": "fed_sloos", "fetch": { "adapter": "fred", "seriesId": "SUBLPDRCSM" }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["multifamily"], "bounds": [-100, 100],
+      "signWords": { "positive": "tightened", "negative": "eased", "zero": "neither tightened nor eased" },
+      "point": "A net {abs} of banks told the Federal Reserve they {signWord} standards on apartment loans, in the survey dated {date} ({source})." },
+    { "id": "sloos_cre_tightening_construction", "label": "Net share of banks tightening standards on construction and land development loans (SLOOS)", "group": "bank_stress", "unit": "net_percent", "decimals": 1, "source": "fed_sloos", "fetch": { "adapter": "fred", "seriesId": "SUBLPDRCSC" }, "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["all"], "bounds": [-100, 100],
+      "signWords": { "positive": "tightened", "negative": "eased", "zero": "neither tightened nor eased" },
+      "point": "A net {abs} of banks told the Federal Reserve they {signWord} standards on construction and land loans, in the survey dated {date} ({source})." },
+    { "id": "problem_bank_count", "label": "Banks on the FDIC Problem Bank List", "group": "bank_stress", "unit": "count", "decimals": 0, "integer": true, "source": "fdic_qbp", "cadence": "quarterly", "staleDays": 200, "use": "outreach_safe", "sectors": ["all"], "bounds": [0, 1500],
+      "point": "The FDIC had {value} banks on its problem list at {date} ({source}){vs12}." },
+
+    { "id": "cmbs_delinquency_overall", "label": "CMBS delinquency rate, all property types", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["all"], "bounds": [0, 40],
+      "point": "{source} puts the CMBS delinquency rate at {value} across property types ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_delinquency_lodging", "label": "CMBS delinquency rate, lodging", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["hospitality"], "bounds": [0, 60],
+      "point": "{source} puts the CMBS delinquency rate on hotel loans at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_delinquency_multifamily", "label": "CMBS delinquency rate, multifamily", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["multifamily"], "bounds": [0, 60],
+      "point": "{source} puts the CMBS delinquency rate on apartment loans at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_delinquency_retail", "label": "CMBS delinquency rate, retail", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["retail"], "bounds": [0, 60],
+      "point": "{source} puts the CMBS delinquency rate on retail loans at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_special_servicing_overall", "label": "CMBS special-servicing rate, all property types", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["all"], "bounds": [0, 40],
+      "point": "{source} puts the share of CMBS loans in special servicing at {value} across property types ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_special_servicing_lodging", "label": "CMBS special-servicing rate, lodging", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["hospitality"], "bounds": [0, 60],
+      "point": "{source} puts the share of hotel CMBS loans in special servicing at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_special_servicing_multifamily", "label": "CMBS special-servicing rate, multifamily", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["multifamily"], "bounds": [0, 60],
+      "point": "{source} puts the share of apartment CMBS loans in special servicing at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+    { "id": "cmbs_special_servicing_retail", "label": "CMBS special-servicing rate, retail", "group": "credit_conditions", "unit": "percent", "decimals": 2, "source": "cmbs_vendor", "cadence": "monthly", "staleDays": 75, "use": "internal_only", "sectors": ["retail"], "bounds": [0, 60],
+      "point": "{source} puts the share of retail CMBS loans in special servicing at {value} ({date}){vs12}. Check the licence before quoting it outside the firm." },
+
+    { "id": "cre_maturities_share", "label": "Share of outstanding commercial and multifamily mortgage balances maturing in the survey's calendar year", "group": "maturity_wall", "unit": "percent", "decimals": 0, "source": "mba", "cadence": "annual", "staleDays": 430, "use": "internal_only", "sectors": ["all"], "bounds": [0, 50],
+      "point": "{source} estimated ({date}) that {value} of outstanding commercial and multifamily mortgage balances come due in that calendar year. Check the licence before quoting it outside the firm." },
+    { "id": "cre_maturities_usd_bn", "label": "Commercial and multifamily mortgage balances maturing in the survey's calendar year, $ billions", "group": "maturity_wall", "unit": "usd_bn", "decimals": 0, "source": "mba", "cadence": "annual", "staleDays": 430, "use": "internal_only", "sectors": ["all"], "bounds": [50, 5000],
+      "point": "{source} put the commercial and multifamily mortgage balances coming due in that calendar year at {value} ({date}). Check the licence before quoting it outside the firm." }
+  ],
+  "sectorLens": {
+    "_note": "[CONFIRM] What the national numbers mean for a note on each property type, as rules, not code. A rule speaks only when every series in `uses` is current and its `when` test holds (field: value, change3 or change12; op: gt, gte, lt, lte). The wording is a first draft in a principal's voice for the owner to rewrite; every figure in it is a token filled from a stored observation ({series.value}, {series.abs}, {series.signWord}, {series.date}, {series.source}, {series.vs3}, {series.vs12}). A rule marked outreach_safe is still downgraded to internal_only when any series it uses is internal_only. `all` rules apply to every sector.",
+    "all": [
+      { "id": "refinance_exit_narrow", "use": "internal_only", "uses": ["sloos_cre_tightening_nonfarm_nonres"], "when": { "series": "sloos_cre_tightening_nonfarm_nonres", "field": "value", "op": "gt", "threshold": 0 },
+        "text": "A net {sloos_cre_tightening_nonfarm_nonres.abs} of banks {sloos_cre_tightening_nonfarm_nonres.signWord} standards on commercial property loans ({sloos_cre_tightening_nonfarm_nonres.source}, survey dated {sloos_cre_tightening_nonfarm_nonres.date}). A borrower's refinance exit is narrower, so the lender's realistic outs are an extension, a foreclosure or a note sale." },
+      { "id": "maturity_wall", "use": "internal_only", "uses": ["cre_maturities_share"],
+        "text": "{cre_maturities_share.source} estimated ({cre_maturities_share.date}) that {cre_maturities_share.value} of commercial and multifamily mortgage balances come due in that calendar year. Loans that cannot refinance at today's rates become extensions first and special-assets files second; ask a lender what is maturing, not what is delinquent." },
+      { "id": "problem_banks_rising", "use": "internal_only", "uses": ["problem_bank_count"], "when": { "series": "problem_bank_count", "field": "change12", "op": "gt", "threshold": 0 },
+        "text": "The FDIC's problem list stood at {problem_bank_count.value} banks at {problem_bank_count.date}{problem_bank_count.vs12}. A bank under supervisory pressure sells for certainty and speed, not for the last point of price." }
+    ],
+    "hospitality": [
+      { "id": "hotel_floating_rate_carry", "use": "internal_only", "uses": ["sofr"], "when": { "series": "sofr", "field": "value", "op": "gte", "threshold": 3 },
+        "text": "Hotel loans are mostly short and floating. With SOFR at {sofr.value} ({sofr.source}, {sofr.date}), a lender holding a hotel note that has stopped paying gives up real yield every month it waits. That is the case for a clean cash bid now." },
+      { "id": "hotel_bank_book_rising", "use": "outreach_safe", "uses": ["bank_nonfarm_nonres_noncurrent_rate"], "when": { "series": "bank_nonfarm_nonres_noncurrent_rate", "field": "change12", "op": "gt", "threshold": 0 },
+        "text": "Bank hotel loans sit in the commercial property line of the Call Report, which was {bank_nonfarm_nonres_noncurrent_rate.value} noncurrent at {bank_nonfarm_nonres_noncurrent_rate.date} ({bank_nonfarm_nonres_noncurrent_rate.source}){bank_nonfarm_nonres_noncurrent_rate.vs12}. Special assets desks are working more of this paper than a year ago." },
+      { "id": "hotel_bank_book_not_rising", "use": "internal_only", "uses": ["bank_nonfarm_nonres_noncurrent_rate"], "when": { "series": "bank_nonfarm_nonres_noncurrent_rate", "field": "change12", "op": "lte", "threshold": 0 },
+        "text": "The commercial property line that holds bank hotel loans was {bank_nonfarm_nonres_noncurrent_rate.value} noncurrent at {bank_nonfarm_nonres_noncurrent_rate.date} ({bank_nonfarm_nonres_noncurrent_rate.source}){bank_nonfarm_nonres_noncurrent_rate.vs12}. Do not lead with a rising-stress story; lead with certainty of close on the one loan." },
+      { "id": "hotel_cmbs_gap", "use": "internal_only", "uses": ["cmbs_delinquency_lodging", "cmbs_delinquency_overall"],
+        "text": "Hotel CMBS delinquency is {cmbs_delinquency_lodging.value} ({cmbs_delinquency_lodging.source}, {cmbs_delinquency_lodging.date}) against {cmbs_delinquency_overall.value} for all property types ({cmbs_delinquency_overall.source}, {cmbs_delinquency_overall.date}). Read the gap as how crowded a special servicer's hotel pipeline is; never quote the vendor's number in a letter." }
+    ],
+    "multifamily": [
+      { "id": "apartment_refinance_gap", "use": "outreach_safe", "uses": ["ust_5y", "ust_10y"],
+        "text": "Apartment debt is sized on debt service at today's fixed rates. With the 5-year Treasury at {ust_5y.value} and the 10-year at {ust_10y.value} ({ust_10y.source}, {ust_10y.date}), a low-coupon apartment loan coming due refinances into fewer proceeds, so the borrower brings cash or the lender takes an extension or a sale." },
+      { "id": "apartment_bank_book_rising", "use": "outreach_safe", "uses": ["bank_multifamily_noncurrent_rate"], "when": { "series": "bank_multifamily_noncurrent_rate", "field": "change12", "op": "gt", "threshold": 0 },
+        "text": "Banks carried {bank_multifamily_noncurrent_rate.value} of their apartment loans as noncurrent at {bank_multifamily_noncurrent_rate.date} ({bank_multifamily_noncurrent_rate.source}){bank_multifamily_noncurrent_rate.vs12}. Apartment paper is reaching special assets desks that rarely saw it, and those desks sell rather than operate." },
+      { "id": "apartment_cmbs", "use": "internal_only", "uses": ["cmbs_delinquency_multifamily", "cmbs_special_servicing_multifamily"],
+        "text": "Apartment CMBS delinquency is {cmbs_delinquency_multifamily.value} ({cmbs_delinquency_multifamily.source}, {cmbs_delinquency_multifamily.date}) with {cmbs_special_servicing_multifamily.value} in special servicing ({cmbs_special_servicing_multifamily.source}, {cmbs_special_servicing_multifamily.date}). Floating-rate bridge loans are where the trouble is; ask which loans are past their rate cap." }
+    ],
+    "retail": [
+      { "id": "retail_cap_rate_spread", "use": "outreach_safe", "uses": ["ust_10y"],
+        "text": "Retail trades on its cap-rate spread to the 10-year Treasury, which is {ust_10y.value} ({ust_10y.source}, {ust_10y.date}){ust_10y.vs12}. When the 10-year rises, the value under an older retail loan falls even with the rent roll unchanged, so price off today's yield, not the appraisal in the file." },
+      { "id": "retail_bank_book", "use": "outreach_safe", "uses": ["bank_nonfarm_nonres_noncurrent_rate"],
+        "text": "Bank retail loans sit in the commercial property line of the Call Report, which was {bank_nonfarm_nonres_noncurrent_rate.value} noncurrent at {bank_nonfarm_nonres_noncurrent_rate.date} ({bank_nonfarm_nonres_noncurrent_rate.source}){bank_nonfarm_nonres_noncurrent_rate.vs12}. That line also holds office, so do not read it as a retail number." },
+      { "id": "retail_cmbs", "use": "internal_only", "uses": ["cmbs_delinquency_retail", "cmbs_special_servicing_retail"],
+        "text": "Retail CMBS delinquency is {cmbs_delinquency_retail.value} ({cmbs_delinquency_retail.source}, {cmbs_delinquency_retail.date}) with {cmbs_special_servicing_retail.value} in special servicing ({cmbs_special_servicing_retail.source}, {cmbs_special_servicing_retail.date}). Malls and strip centres are different trades; ask which one the servicer's retail book is." }
+    ]
+  }
+}

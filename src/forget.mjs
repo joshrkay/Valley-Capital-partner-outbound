@@ -342,6 +342,24 @@ export function forgetPerson({ dir, id, by, reason, confirm, name, email, rules,
     }
   }
 
+  // Conversations (src/conversations.mjs): a coaching card and its suggested reply greet the recipient by name. Same treatment as calls.
+  let conversationsChanged = 0;
+  for (const aid of subfolders(dir, 'conversations')) {
+    const lv = level(aid, true);
+    const rel = join('conversations', aid);
+    const bump = (path, before, after, text) => { if (text ? before !== after : !same(before, after)) { text ? writeText(path, after) : writeJson(path, after); conversationsChanged++; } };
+    for (const f of listFiles(join(dir, rel), '.json')) { const p = join(dir, rel, f); const v = readJson(p, null); if (v !== null) bump(p, v, scrub(v, m, lv), false); }
+    for (const f of listFiles(join(dir, rel), '.md')) { const p = join(dir, rel, f); const t = readText(p, null); if (t !== null) bump(p, t, m.redact(t, lv), true); }
+  }
+  if (conversationsChanged) counts.conversations = conversationsChanged;
+
+  // The Detective (src/detective.mjs): a record can hold a person's published contact and the page text quoted beside it. The files
+  // are named by lead, not by account, so every one is read at the strong level.
+  let detectiveChanged = 0;
+  for (const f of listFiles(join(dir, 'detective'), '.json')) { const p = join(dir, 'detective', f); const v = readJson(p, null); if (v === null) continue; const after = scrub(v, m, 'strong'); if (!same(v, after)) { writeJson(p, after); detectiveChanged++; } }
+  for (const f of listFiles(join(dir, 'detective'), '.md')) { const p = join(dir, 'detective', f); const t = readText(p, null); if (t === null) continue; const after = m.redact(t, 'strong'); if (after !== t) { writeText(p, after); detectiveChanged++; } }
+  if (detectiveChanged) counts.detective = detectiveChanged;
+
   // The pilot: truth sheets and reviews. A verdict on a removed finding goes with it.
   for (const f of listFiles(join(dir, 'pilot'), '.json')) {
     const p = join(dir, 'pilot', f);

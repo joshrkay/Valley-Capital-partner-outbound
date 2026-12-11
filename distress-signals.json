@@ -1,0 +1,726 @@
+{
+  "_note": "Distress signals for sourcing (docs/distress-signals.md, src/distress-signals.mjs): the early public tells that a commercial borrower is in trouble before the lender lists the loan. Rules and public-source facts only; no prospect data lives here. Every weight, window and bound is a PLACEHOLDER marked [CONFIRM] for a principal. `counties.*.access` is the research of 2026-12-10: `status` is one of open_data_download | manual_export | paid_only | unverified, and ONLY open_data_download with `verified: true` and a named `adapter` may ever be fetched by code. `basis` says how the row is known: `read` (the page or file was read on 2026-12-10), `repo_docs` (carried from docs/county-playbook.md or docs/county-data-build-vs-buy.md, checked there earlier), `search_only` (a search result said so; the page itself was not read), `not_checked`. Nothing in the code changes this file.",
+  "schema": 1,
+  "researchedOn": "2026-12-10",
+  "statuses": [
+    "open_data_download",
+    "manual_export",
+    "paid_only",
+    "unverified"
+  ],
+  "channels": {
+    "tax": "Treasurer / tax collector: delinquent roll and tax-lien or tax-defaulted sale list",
+    "recorder": "County recorder / clerk index: mechanics' liens, lis pendens, notices of default and of trustee's sale",
+    "court": "State trial court: receiverships and judicial foreclosure",
+    "code": "City code enforcement cases"
+  },
+  "signals": {
+    "tax_delinquency": {
+      "label": "Property-tax delinquency",
+      "channel": "tax",
+      "meaning": "The property tax is unpaid. The tax lien primes the first mortgage, so the lender must advance the taxes to protect its lien.",
+      "noteBuyerRead": "A lender that has started advancing taxes is carrying a loan that costs it cash every half-year: a motivated seller. An owner entity that stops paying tax has usually stopped paying other things first.",
+      "urgency": "high",
+      "weight": 25,
+      "freshDays": 120,
+      "amount": {
+        "required": true,
+        "minUsd": 5000,
+        "maxUsd": 5000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays (a roll older than this must be pulled again: the owner or the lender may have paid); minUsd (set to keep houses and vacant lots out: a year's tax on a $1M+ commercial loan's collateral is rarely below it); maxUsd."
+    },
+    "mechanics_lien": {
+      "label": "Mechanics' lien",
+      "channel": "recorder",
+      "meaning": "A contractor or supplier recorded a lien for unpaid work.",
+      "noteBuyerRead": "Capex or a PIP has stalled, or the owner is out of cash. Expect a priority fight: in some states a mechanics' lien can relate back ahead of the deed of trust. Check the title before pricing.",
+      "urgency": "medium",
+      "weight": 20,
+      "freshDays": 365,
+      "amount": {
+        "required": false,
+        "minUsd": 10000,
+        "maxUsd": 25000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays (a lien lapses if not foreclosed within a statutory period that differs by state; not researched per state); amount bounds. Recorder indexes usually carry no amount, so it is optional."
+    },
+    "lis_pendens": {
+      "label": "Lis pendens",
+      "channel": "recorder",
+      "meaning": "A lawsuit affecting title to the property was filed and notice of it recorded.",
+      "noteBuyerRead": "Often the first recorded step of a judicial foreclosure or of a fight between owner, lender and lienholders. The plaintiff tells you who is enforcing.",
+      "urgency": "high",
+      "weight": 25,
+      "freshDays": 540,
+      "amount": {
+        "required": false,
+        "minUsd": 100000,
+        "maxUsd": 250000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays; amount bounds (rarely present)."
+    },
+    "trustee_sale_notice": {
+      "label": "Notice of default / notice of trustee's sale",
+      "channel": "recorder",
+      "meaning": "The lender has started non-judicial foreclosure. A notice of trustee's sale carries a hard sale date.",
+      "noteBuyerRead": "The lender is already enforcing and has a date. The window to buy the note is before the sale; after it the asset is REO or gone.",
+      "urgency": "urgent",
+      "weight": 40,
+      "freshDays": 180,
+      "saleGraceDays": 30,
+      "amount": {
+        "required": false,
+        "minUsd": 250000,
+        "maxUsd": 250000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays (from recording, when no sale date is known); saleGraceDays (a notice stays live this long after its sale date, for postponements); amount bounds."
+    },
+    "receivership": {
+      "label": "Receivership",
+      "channel": "court",
+      "meaning": "A court appointed a receiver over the property, almost always on the lender's motion.",
+      "noteBuyerRead": "The lender is already enforcing, a named decision-maker (the receiver, and the lender's counsel) exists, and the court sets the timeline. A lender in a receivership has decided it wants out.",
+      "urgency": "urgent",
+      "weight": 40,
+      "freshDays": 730,
+      "amount": {
+        "required": false,
+        "minUsd": 250000,
+        "maxUsd": 250000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays; amount bounds (rarely present)."
+    },
+    "code_violation": {
+      "label": "Open code-enforcement case",
+      "channel": "code",
+      "meaning": "The city opened an enforcement case on the property.",
+      "noteBuyerRead": "Weak on its own. With another signal it says the owner has stopped maintaining the asset.",
+      "urgency": "low",
+      "weight": 8,
+      "freshDays": 365,
+      "amount": {
+        "required": false,
+        "minUsd": 0,
+        "maxUsd": 5000000
+      },
+      "_confirm": "[CONFIRM] weight; freshDays. City datasets carry no owner name, so a row is kept only when the export's property class says commercial, and it can match a lead by parcel number only."
+    }
+  },
+  "stack": {
+    "maturityWithinDays": 365,
+    "maturityWeight": 20,
+    "repeatWeight": 3,
+    "maxRepeatsCounted": 2,
+    "classicTypes": [
+      "tax_delinquency",
+      "mechanics_lien"
+    ],
+    "classicBonus": 15,
+    "maxScore": 100,
+    "tiers": {
+      "elevated": 40,
+      "strong": 60
+    },
+    "leadMinScore": 60,
+    "_confirm": "[CONFIRM] every number. Score = the weight of each DISTINCT fresh signal type on the property, plus repeatWeight for each further fresh signal of a type already counted (at most maxRepeatsCounted per type), plus maturityWeight when the lead's loan matures inside maturityWithinDays or has matured, plus classicBonus when tax delinquency, a mechanics' lien and that maturity are all present. Capped at maxScore. A property with no lead enters as one only at leadMinScore or above."
+  },
+  "entityWords": [
+    "LLC",
+    "LLLP",
+    "LLP",
+    "LP",
+    "LTD",
+    "INC",
+    "CORP",
+    "CO",
+    "PLLC",
+    "NA",
+    "FSB",
+    "REIT",
+    "TRUST",
+    "PARTNERS",
+    "PARTNERSHIP",
+    "HOLDINGS",
+    "PROPERTIES",
+    "INVESTMENTS",
+    "INVESTORS",
+    "ASSOCIATES",
+    "ASSOCIATION",
+    "VENTURES",
+    "ENTERPRISES",
+    "REALTY",
+    "MANAGEMENT",
+    "DEVELOPMENT",
+    "HOSPITALITY",
+    "APARTMENTS",
+    "HOTELS",
+    "SUITES",
+    "LODGING",
+    "EQUITIES",
+    "ACQUISITIONS",
+    "FOUNDATION",
+    "MINISTRIES",
+    "AUTHORITY",
+    "FUND",
+    "GROUP",
+    "CAPITAL",
+    "BANK"
+  ],
+  "_entityNote": "[CONFIRM] These rolls list natural persons, and this platform targets commercial entities only. An owner is kept only when its name carries one of entityWords as a whole word. A name that also carries one of personalMarkers (a family or living trust, an estate, a named trustee, et ux) is a person and is dropped unless it ends the question with one of corporateSuffixes (SMITH FAMILY HOLDINGS LLC is a company). Words that are also surnames or ordinary words (CHURCH, CENTER, INN, HOTEL, PLAZA) are deliberately NOT entity words. keepBareTrusts: a name whose only entity word is TRUST and that has no personal marker (DOE JOHN TRUST) is kept as an entity when true; it may still name a person, so a principal should decide. A commercial owner whose name has none of these words is dropped too: a missed signal, never a stored homeowner. The same test masks a lien claimant, plaintiff or receiver who is a natural person.",
+  "commercialClass": {
+    "include": [
+      "COMMERCIAL",
+      "HOTEL",
+      "MOTEL",
+      "LODGING",
+      "APARTMENT",
+      "APARTMENTS",
+      "MULTIFAMILY",
+      "MULTI FAMILY",
+      "MULTI-FAMILY",
+      "RETAIL",
+      "SHOPPING",
+      "STORE",
+      "RESTAURANT",
+      "OFFICE",
+      "INDUSTRIAL",
+      "WAREHOUSE",
+      "MIXED USE"
+    ],
+    "exclude": [
+      "SINGLE FAMILY",
+      "SINGLE-FAMILY",
+      "SFR",
+      "RESIDENTIAL",
+      "CONDO",
+      "CONDOMINIUM",
+      "TOWNHOME",
+      "TOWNHOUSE",
+      "MOBILE HOME",
+      "MANUFACTURED",
+      "DUPLEX",
+      "HOMESTEAD",
+      "AGRICULTURAL",
+      "FARM",
+      "RANCH",
+      "MINERAL",
+      "PERSONAL PROPERTY"
+    ],
+    "sectors": {
+      "hospitality": [
+        "HOTEL",
+        "MOTEL",
+        "LODGING"
+      ],
+      "multifamily": [
+        "APARTMENT",
+        "APARTMENTS",
+        "MULTIFAMILY",
+        "MULTI FAMILY",
+        "MULTI-FAMILY"
+      ],
+      "retail": [
+        "RETAIL",
+        "SHOPPING",
+        "STORE"
+      ]
+    },
+    "_confirm": "[CONFIRM] Words matched in the export's land-use or property-class text. County use CODES (Travis 'Property Type Code', Maricopa legal class) are not mapped here: a code that matches neither list is kept as class unknown, on the strength of the entity owner alone."
+  },
+  "import": {
+    "maxRows": 200000,
+    "maxFileBytes": 50000000,
+    "_confirm": "[CONFIRM] The most rows and bytes one import reads. A larger export must be filtered by the principal first."
+  },
+  "adapters": {
+    "travis_tax_delinquent": {
+      "county": "48453",
+      "signalType": "tax_delinquency",
+      "label": "Travis County Tax Office: Tax Delinquent open-data file",
+      "url": "https://tax-office.traviscountytx.gov/voterdata/TaxDelqOpenData.csv",
+      "hosts": [
+        "tax-office.traviscountytx.gov"
+      ],
+      "userAgent": "Public-data research client",
+      "_userAgentNote": "[CONFIRM] A neutral string with no firm, person or repository name; the owner decides whether the firm identifies itself.",
+      "minIntervalMs": 5000,
+      "timeoutMs": 120000,
+      "retries": 2,
+      "maxBytes": 12000000,
+      "_maxBytesNote": "[CONFIRM] The file was 1.6 MB on 2026-12-10. A response that reaches this size is refused unread.",
+      "minHoursBetweenPulls": 20,
+      "_minHoursNote": "[CONFIRM] The county refreshes the file once every business day, so one pull a day is the most that can learn anything.",
+      "requiredHeaders": [
+        "Account #",
+        "Delinquent Total",
+        "Owner Name",
+        "Street Number",
+        "Street Name",
+        "Property Zip",
+        "Property Type Code",
+        "1st Year Delinquent"
+      ],
+      "headerReadOn": "2026-12-10",
+      "header": "Account #,Last Tax Roll Year ,Property Type Code,Land Value,Improvement Value,Ag Market,Appraisal Value,Ag Taxable Value,Assessed Value,Exemptions,Delinquent Total,Current Year Total,Total Due,Sequence #,1st Year Delinquent,Cause #,Judgement Date,Bankruptcy Number,Owner ID,Owner Name,Address 1,Address 2,Address 3,City,State,Zip Code,Country,Street Number,Street Name,Property Zip,Legal Description"
+    }
+  },
+  "federalCourts": {
+    "status": "unverified",
+    "basis": "read",
+    "note": "Federal receiverships over real estate are rare next to state ones (diversity cases and SEC matters). PACER charges per page and has no free list of new receiverships. CourtListener's RECAP API (free.law) needs an account token and holds only the dockets its users have bought; its help page read on 2026-12-10 does not document a filter by nature of suit or filing date, and its API terms were not read. No adapter.",
+    "urls": [
+      "https://pacer.uscourts.gov/node/38",
+      "https://wiki.free.law/c/courtlistener/help/api/rest/v4/recap"
+    ]
+  },
+  "counties": {
+    "32003": {
+      "name": "Clark",
+      "state": "NV",
+      "metro": "29820",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": true,
+          "basis": "read",
+          "source": "Clark County Treasurer: annual Notice of Delinquent Taxes on Real Property (NRS 361.565)",
+          "url": "https://www.clarkcountynv.gov/government/elected_officials/county_treasurer/notice-of-delinquent-taxes-nrs-361-565",
+          "format": "PDF (the link the page calls a spreadsheet is also a .pdf): parcel number, owner of record, amount of taxes, penalties, interest and costs",
+          "cadence": "Annual; the FY2026 notice reflects delinquencies as of 2026-05-06 (a search result). The Treasurer's auction list is updated as payments arrive.",
+          "terms": "A statutory publication; no terms of use on the page. A PDF is not bulk data, so there is no adapter.",
+          "howTo": "Download the notice PDF, copy the entity-owned rows into a CSV by hand (parcel, owner, amount), import with --type tax_delinquency --county Clark --roll-date the notice's as-of date."
+        },
+        "recorder": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Clark County Recorder: online records search (summary only); FTP subscription",
+          "url": "https://www.clarkcountynv.gov/government/elected_officials/county_recorder/our-services",
+          "format": "Search summaries online; index and images by FTP",
+          "cadence": "Current",
+          "terms": "The FTP subscription is paid: index $394 to $457 a month, images $374 to $436 a month on the 2020 schedule (NRS 239.052); the agreement's terms were not read. The free search's terms were not read either.",
+          "howTo": "Search by document type (mechanics' lien, notice of breach and election to sell, lis pendens) and date, copy the list to CSV, import by type. For volume, ask the Recorder for the current FTP index price and agreement."
+        },
+        "court": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "Eighth Judicial District Court",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Look up a known borrower entity by party name; import by hand with --type receivership."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "search_only",
+          "source": "City of Las Vegas: Code Enforcement feature service",
+          "url": "https://www.lasvegasnevada.gov/Business/Planning-Zoning/Code-Enforcement",
+          "format": "ArcGIS feature service (a search result)",
+          "cadence": "Unknown",
+          "terms": "Licence not confirmed.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "48453": {
+      "name": "Travis",
+      "state": "TX",
+      "metro": "12420",
+      "access": {
+        "tax": {
+          "status": "open_data_download",
+          "verified": true,
+          "basis": "read",
+          "adapter": "travis_tax_delinquent",
+          "source": "Travis County Tax Office: Tax Delinquent file",
+          "url": "https://tax-office.traviscountytx.gov/pages/property.php",
+          "format": "CSV (about 1.6 MB) and XLSX; 31 columns; header row read 2026-12-10",
+          "cadence": "Refreshed once every business day (the page's words)",
+          "terms": "Listed on the county's Open Data page, which calls open data 'freely available, machine-readable'. The files are 'working documents ... not warranted for any other use'. The county disclaimer lets anyone 'view, copy or distribute' the information if not modified. No clause on automated access was found; tax-office.traviscountytx.gov serves no robots.txt of its own (the request redirects) and www.traviscountytx.gov/robots.txt does not disallow the file's path.",
+          "notVerified": "What each 'Property Type Code' value means (the layout is a PDF this tool could not read), so no commercial filter is applied to this file. Whether 'Account #' equals the appraisal district's parcel number.",
+          "howTo": "Automated once a principal records a decision on the terms (config.json distressSignals.travis_tax_delinquent). By hand: open the page, download 'Tax Delinquent' as CSV, then: outbound signals import --type tax_delinquency --county Travis --from-file PATH --source 'Travis County Tax Office delinquent file' --by NAME"
+        },
+        "recorder": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Travis County Clerk: Public Records Search (GovOS); 'Daily Real Property Information on CD'",
+          "url": "https://countyclerk.traviscountytx.gov/departments/recording/real-property/",
+          "format": "Online search results; the bulk product is a CD, layout not seen",
+          "cadence": "Search is current; the CD is daily",
+          "terms": "The search portal's terms were not read, so nothing reads it by code. The CD is $10 (Gov. Code 552.261); 'Call for Bulk Data Requests'.",
+          "howTo": "In the Clerk's Public Records Search, search by document type (mechanic's lien affidavit, lis pendens, notice of substitute trustee sale) and a recording-date range, export or copy the result list to a CSV with instrument number, recorded date, grantor, grantee and legal description, then import it with --type mechanics_lien | lis_pendens | trustee_sale_notice. For volume, phone the Recording Division about the daily CD."
+        },
+        "court": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Travis County District Clerk: online case information",
+          "url": "https://www.traviscountytx.gov/district-clerk/online-case-information",
+          "format": "Case search by party or cause number",
+          "cadence": "Unknown",
+          "terms": "Not read. Texas's statewide re:SearchTX needs an account and is not used.",
+          "howTo": "Look up a known borrower entity by party name; no list of new receiverships was found. If a list is built by hand, import it with --type receivership."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "City of Austin code cases",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked in this pass.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "08031": {
+      "name": "Denver",
+      "state": "CO",
+      "metro": "19740",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Denver Treasury: unpaid real-estate tax list for the annual tax lien sale",
+          "url": "https://denvergov.org/Government/Agencies-Departments-Offices/Agencies-Departments-Offices-Directory/Department-of-Finance/Our-Divisions/Treasury/Property-Taxes/Real-Estate-Delinquent-Taxes-and-Tax-Lien-Sale",
+          "format": "Posted on the auction website in parcel-number order; whether it downloads as a spreadsheet was not confirmed",
+          "cadence": "Annual: newspaper notice in September, list on the auction site from mid-October, sale in late October or November (2025 dates were seen; the 2026 dates were not)",
+          "terms": "The auction site's terms were not read.",
+          "howTo": "In October open the Treasury page, follow the link to the auction website, download or copy the unpaid-tax list to CSV (parcel, owner, amount), then import with --type tax_delinquency --county Denver."
+        },
+        "recorder": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Denver Clerk and Recorder: online records search; Public Trustee foreclosure search",
+          "url": "https://denvergov.org/Government/Agencies-Departments-Offices/Agencies-Departments-Offices-Directory/Denver-Clerk-and-Recorder/Recording-Division",
+          "format": "Online search results",
+          "cadence": "Current",
+          "terms": "No bulk program was found; state law allows a daily bulk subscription (C.R.S. 30-10-101(2.5)), price not published. The Public Trustee moved its foreclosure system to GTS on 2026-05-01 (a search result; not read).",
+          "howTo": "Search by document type (statement of lien, lis pendens, notice of election and demand) and date range, copy the result list to CSV, import by type. Or ask the Recording Division for the bulk subscription under C.R.S. 30-10-101(2.5)."
+        },
+        "court": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Colorado Judicial Branch docket search (a paid vendor service)",
+          "url": null,
+          "format": "Per-name search",
+          "cadence": "Current",
+          "terms": "About $5 a name search (docs/data-sources.md, Seen). No list of new receiverships by case type.",
+          "howTo": "Pay per name for a known borrower entity; type what is found into a CSV and import with --type receivership."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "search_only",
+          "source": "None found",
+          "url": "https://denvergov.org/Government/Data-and-Maps",
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "A search found no open code-enforcement dataset for Denver.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "08005": {
+      "name": "Arapahoe",
+      "state": "CO",
+      "metro": "19740",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Arapahoe County Treasurer: Tax Lien Sale Files",
+          "url": "https://www.arapahoeco.gov/your_county/county_departments/treasurer/tax_lien_sale/index.php",
+          "format": "A 'viewable file'; format not confirmed (the files page answered 404 to a direct read on 2026-12-10)",
+          "cadence": "Annual: the file is offered only up to three weeks before the sale; the 2026 sale was online on 2026-11-05",
+          "terms": "Not read.",
+          "howTo": "In October open the Treasurer's Tax Lien Sale page, open 'Tax Lien Sale Files', save the list as CSV, import with --type tax_delinquency --county Arapahoe. Outside that window, ask the Treasurer (303-795-4550 on the page) for the delinquent list."
+        },
+        "recorder": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Arapahoe County Clerk and Recorder: records site (free account)",
+          "url": "https://www.arapahoeco.gov/your_county/county_departments/clerk_and_recorder/recording/recording_fees.php",
+          "format": "Online search behind a login",
+          "cadence": "Current",
+          "terms": "The records site needs an account and the account terms were not read, so it is not used (docs/county-data-build-vs-buy.md, Seen). No bulk product found; Colorado law allows a daily bulk subscription (C.R.S. 30-10-101(2.5)).",
+          "howTo": "A principal reads the account terms and decides. Or ask the Recording office for the statutory bulk subscription."
+        },
+        "court": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Colorado Judicial Branch docket search (a paid vendor service)",
+          "url": null,
+          "format": "Per-name search",
+          "cadence": "Current",
+          "terms": "About $5 a name search (docs/data-sources.md, Seen).",
+          "howTo": "As Denver."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "None checked",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "06037": {
+      "name": "Los Angeles",
+      "state": "CA",
+      "metro": "31080",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Los Angeles County Treasurer and Tax Collector: tax-defaulted property auction lists",
+          "url": "https://ttc.lacounty.gov/",
+          "format": "PDF per auction (for example 2023A-auction-property-list.pdf); no spreadsheet was found",
+          "cadence": "Per auction, about twice a year (2026A was on 2026-04-18)",
+          "terms": "Only parcels already subject to the power to sell (tax-defaulted for years) are listed, so this is a LATE signal. No free list of newly delinquent parcels was found. The Chapter 8 web portal with addresses is limited by its terms to public agencies, taxing agencies and nonprofits: do not use it.",
+          "howTo": "Download the current auction's property list PDF, copy the commercial-looking rows (AIN, owner, minimum bid) into a CSV by hand, import with --type tax_delinquency --county 'Los Angeles'."
+        },
+        "recorder": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Los Angeles County Registrar-Recorder/County Clerk",
+          "url": "https://www.lavote.gov/home/recorder/real-estate-records/viewing-real-estate-records/view-real-estate-records",
+          "format": "None online",
+          "cadence": "n/a",
+          "terms": "No online access to records or indexes; viewing is in person at Norwalk (docs/county-data-build-vs-buy.md, Seen). A data vendor is the only practical route.",
+          "howTo": "Buy from a vendor (docs/county-playbook.md lists ATTOM) or send a person to Norwalk; import the result by type."
+        },
+        "court": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Los Angeles Superior Court: civil party name search",
+          "url": "https://www.lacourt.ca.gov/paos/v2web3/CivilIndex/Search",
+          "format": "Per-search results",
+          "cadence": "Current",
+          "terms": "$4.75 per name search whatever the number of results. No search by 'appointment of receiver'. Trellis indexes receiver motions for a fee (docs/county-playbook.md, Unconfirmed).",
+          "howTo": "Pay per name for a known borrower entity; type what is found into a CSV and import with --type receivership."
+        },
+        "code": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "read",
+          "source": "City of Los Angeles, Building and Safety: Code Enforcement Case - Open (N), dataset u82d-eh7z",
+          "url": "https://data.lacity.org/City-Infrastructure-Service-Requests/Building-and-Safety-Code-Enforcement-Case-Open-N-/u82d-eh7z",
+          "format": "Socrata; CSV export. Fields read 2026-12-10: case number, address parts, date generated, case type, status, PIN",
+          "cadence": "Updated within the week of 2026-12-07 (rowsUpdatedAt)",
+          "terms": "The dataset's metadata states NO licence (a retired predecessor was CC0), so it is not treated as confirmed-permissive and has no adapter. City of Los Angeles only, not the county. No owner name, and the parcel field is the City's PIN, not the Assessor's AIN, so rows cannot be matched to a lead without a PIN-to-AIN table.",
+          "howTo": "Low value until a PIN-to-AIN join exists. If wanted: export the CSV in a browser, add a property-class column by hand for the rows of interest, import with --type code_violation."
+        }
+      }
+    },
+    "04013": {
+      "name": "Maricopa",
+      "state": "AZ",
+      "metro": "38060",
+      "access": {
+        "tax": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Maricopa County Treasurer: research material (delinquent list CD035; tax-sale list CD055)",
+          "url": "https://www.treasurer.maricopa.gov/PDFs/ResearchMaterial.pdf",
+          "format": "Files by order number; layout not seen",
+          "cadence": "CD035 quarterly; CD055 each January; the lien sale is online each February",
+          "terms": "CD035 $375, CD055 $25 with class codes, weekly activity CD05 $2,500 (docs/county-playbook.md, Checked November 2026). The price list answered HTTP 530 on 2026-12-10, so prices were not re-read. A free map shows delinquent parcels but is not a list.",
+          "howTo": "Order CD055 in January ($25) and CD035 each quarter from the Treasurer, then import each with --type tax_delinquency --county Maricopa. The class-code column maps to --class."
+        },
+        "recorder": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Maricopa County Recorder: document search by code and date (ML mechanics' lien, LP lis pendens, NS notice of trustee's sale)",
+          "url": "https://legacy.recorder.maricopa.gov/",
+          "format": "Result list by code and date, 500 rows a page; parties without roles; no parcel number and no amount in the index",
+          "cadence": "Same day; names about two business days later",
+          "terms": "Automated scraping of the Recorder search is NOT allowed: the legacy site disallows the search path in robots.txt and the new site sits behind Cloudflare (docs/county-data-build-vs-buy.md, Checked). The county route for volume is its bulk product under a commercial-purpose statement (docs/origination-maricopa-recorder.md). Volumes seen: about 38 mechanics liens and 31 lis pendens a week.",
+          "howTo": "Search one code and a date range, copy the list (recording number, date, names) to CSV, import by type. With no parcel number in the index, these rows match a lead by owner entity only."
+        },
+        "court": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Maricopa County Superior Court: civil case search",
+          "url": null,
+          "format": "Search by party or case number only",
+          "cadence": "Current",
+          "terms": "There is no receivership case type (receivers are appointed inside other cases), bulk new-filing lists are by agreement with the Clerk only, and the Clerk's site blocks scripts (docs/county-playbook.md). Lookup of a known name, by a person, is all there is.",
+          "howTo": "Search a known borrower entity by party name; type a receivership found into a CSV (case number, filed date, plaintiff, defendant entity, parcel if known) and import with --type receivership."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "City of Phoenix and others",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "04021": {
+      "name": "Pinal",
+      "state": "AZ",
+      "metro": "38060",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "Pinal County Treasurer: Tax Lien Sale page ('download a list of tax liens available for purchase')",
+          "url": "https://treasurer.pinal.gov/ParcelInquiry/Main/TaxLienSale",
+          "format": "A generated report; format not confirmed",
+          "cadence": "Annual: the delinquent list is prepared by December 31 (A.R.S. 42-18106) and the sale is each February",
+          "terms": "The page answered HTTP 403 to an automated read on 2026-12-10. That is treated as the county not wanting automated clients: a person downloads it in a browser.",
+          "howTo": "In January open the page in a browser, use the download link (it takes a few minutes), save as CSV, import with --type tax_delinquency --county Pinal."
+        },
+        "recorder": {
+          "status": "paid_only",
+          "verified": false,
+          "basis": "repo_docs",
+          "source": "Pinal County Recorder: commercial CD/FTP product; Acclaim search",
+          "url": "https://explore.pinal.gov/812/Copy-Image-Service-Fee-Schedule",
+          "format": "CD/FTP of recorded instruments; field layout not confirmed",
+          "cadence": "Monthly subscription",
+          "terms": "$150 a month for recorded instruments (docs/county-playbook.md, Seen 2026-12-10); scope, history, agreement and layout not confirmed. Use of the Acclaim search site is not approved (its terms were not read).",
+          "howTo": "Ask the Recorder for the CD/FTP agreement and layout. Once bought, filter it to mechanics liens, lis pendens and notices of trustee sale and import each by type."
+        },
+        "court": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "Pinal County Superior Court",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Not built."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "None checked",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Not built."
+        }
+      }
+    },
+    "06073": {
+      "name": "San Diego",
+      "state": "CA",
+      "metro": "41740",
+      "access": {
+        "tax": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "San Diego County Treasurer-Tax Collector: Notice of Property Tax Default (Delinquent) List and auction notices",
+          "url": "https://www.sdttc.com/",
+          "format": "PDF notices. The County Auditor sells the defaulted tax roll as a data file for $86",
+          "cadence": "Default list each late summer (September 2023 dates seen); auction notices before each sale (auction 7102 was 2026-03-13); the Auditor's defaulted roll is sold year-round",
+          "terms": "The PDFs are public notices; terms not read. The $86 file's layout and licence were not read.",
+          "howTo": "Either copy the entity-owned rows of the PDF default list into a CSV by hand, or buy the defaulted roll file from the Auditor's Property Tax Services (PropTax@sdcounty.ca.gov), then import with --type tax_delinquency --county 'San Diego'."
+        },
+        "recorder": {
+          "status": "manual_export",
+          "verified": false,
+          "basis": "search_only",
+          "source": "San Diego County Assessor/Recorder/County Clerk: Official Records search",
+          "url": "https://arcc-acclaim.sdcounty.ca.gov/search",
+          "format": "Search by document type and by grantor or grantee; index from 1970",
+          "cadence": "Index updated daily",
+          "terms": "The search's terms were not read, so nothing reads it by code. Not every parcel number and name is in the index. No bulk product was found.",
+          "howTo": "Search by document type (mechanics lien, notice of default, notice of trustee's sale, lis pendens) and date range, copy the result list to CSV, import by type."
+        },
+        "court": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "not_checked",
+          "source": "San Diego Superior Court",
+          "url": null,
+          "format": "Unknown",
+          "cadence": "Unknown",
+          "terms": "Not checked.",
+          "howTo": "Look up a known borrower entity by party name; import by hand with --type receivership."
+        },
+        "code": {
+          "status": "unverified",
+          "verified": false,
+          "basis": "search_only",
+          "source": "City of San Diego: code enforcement violations",
+          "url": "https://data.sandiego.gov/datasets/code-enforcement-violations/",
+          "format": "CSV",
+          "cadence": "Stale",
+          "terms": "PDDL licence, but the dataset covers only cases closed between 2015 and 2018. Too old to be a signal.",
+          "howTo": "Not built."
+        }
+      }
+    }
+  },
+  "_urlNote": "A null url means no page was read for that row; a url is one that was read, returned by a search, or carried from the repo docs.",
+  "corporateSuffixes": [
+    "LLC",
+    "LLLP",
+    "LLP",
+    "LP",
+    "LTD",
+    "INC",
+    "CORP",
+    "PLLC",
+    "NA",
+    "FSB",
+    "REIT",
+    "BANK"
+  ],
+  "personalMarkers": [
+    "FAMILY",
+    "LIVING",
+    "REVOCABLE",
+    "REV",
+    "IRREVOCABLE",
+    "SURVIVORS",
+    "SURVIVOR",
+    "TESTAMENTARY",
+    "MARITAL",
+    "BYPASS",
+    "ESTATE",
+    "HEIRS",
+    "ETUX",
+    "ETVIR",
+    "ETAL",
+    "TTEE",
+    "TRUSTEE",
+    "COTRUSTEE",
+    "DECEASED"
+  ],
+  "keepBareTrusts": true
+}

@@ -40,11 +40,15 @@ export const webToolTypes = (model) => isHaiku(model)
   : { search: 'web_search_20260209', fetch: 'web_fetch_20260209' };
 
 // One structured request with no tools. Never throws: returns { ok: false, reason } for an API error, a refusal, a cut-off reply, or bad JSON.
+// A principal's active brief for the agent this job belongs to (src/agent-brief.mjs) goes beneath the fixed instructions, never
+// in place of them. With no brief, the instructions are sent exactly as written.
+export const withGuidanceText = (system, cfg) => (typeof cfg?.guidance === 'string' && cfg.guidance ? `${system}\n\n${cfg.guidance}` : system);
+
 export async function callJson({ client, cfg, system, messages, schema }) {
   const params = {
     model: cfg.model,
     max_tokens: cfg.maxTokens,
-    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+    system: [{ type: 'text', text: withGuidanceText(system, cfg), cache_control: { type: 'ephemeral' } }],
     messages,
     output_config: { effort: cfg.effort, format: { type: 'json_schema', schema } },
   };
@@ -145,7 +149,7 @@ export async function callResearch({ client, cfg, system, user, ledger = newLedg
     { type: web.search, name: 'web_search', max_uses: cfg.maxSearches },
     { type: web.fetch, name: 'web_fetch', max_uses: cfg.maxFetches, ...(cfg.fetchBlockedDomains?.length ? { blocked_domains: cfg.fetchBlockedDomains } : {}) },
   ];
-  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], tools, output_config: { effort: cfg.effort } };
+  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: withGuidanceText(system, cfg), cache_control: { type: 'ephemeral' } }], tools, output_config: { effort: cfg.effort } };
   const messages = [{ role: 'user', content: user }];
   let usage = {};
   for (let turn = 1; turn <= cfg.maxTurns; turn++) {
@@ -198,7 +202,7 @@ export async function callResearchWithSearch({ client, cfg, system, user, ledger
   const maxRounds = cfg.maxRounds ?? 12;
   const maxResultTokens = cfg.maxResultTokens ?? 60000;
   const blocked = cfg.fetchBlockedDomains ?? [];
-  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], cache_control: { type: 'ephemeral' }, tools: [SEARCH_TOOL], output_config: { effort: cfg.effort } };
+  const params = { model: cfg.model, max_tokens: cfg.maxTokens, system: [{ type: 'text', text: withGuidanceText(system, cfg), cache_control: { type: 'ephemeral' } }], cache_control: { type: 'ephemeral' }, tools: [SEARCH_TOOL], output_config: { effort: cfg.effort } };
   const messages = [{ role: 'user', content: user }];
   let usage = {};
   let resultTokens = 0;

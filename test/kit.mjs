@@ -1,5 +1,5 @@
 // Shared test helpers. Every test works in a throwaway folder OUTSIDE the repository, with invented data only.
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,11 @@ export const placeholderBuybox = () => {
   };
 };
 
-export const makeDir = () => mkdtempSync(join(tmpdir(), 'outbound-test-'));
+// Every throwaway folder is removed when the test process ends. Left behind, a full run leaves thousands of them in the system's
+// temporary folder, and enough runs fill the disk.
+const madeDirs = [];
+process.on('exit', () => { for (const dir of madeDirs) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* already gone */ } } });
+export const makeDir = () => { const dir = mkdtempSync(join(tmpdir(), 'outbound-test-')); madeDirs.push(dir); return dir; };
 export const put = (dir, rel, data) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), typeof data === 'string' ? data : JSON.stringify(data, null, 2)); };
 
 // Invented sender, account and contact. Nothing here is real.

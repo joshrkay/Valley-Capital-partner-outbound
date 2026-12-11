@@ -1,0 +1,506 @@
+{
+  "_note": "What to do after a lender replies (docs/conversations.md, src/conversations.mjs). House wording and rules ONLY: zero prospect, borrower, lender or property data. One entry per reply category (src/mailbox.mjs CATEGORIES) and per common objection in a loan or note sale. An entry says what the lender likely means, what the response is for, the next step to ask for, what not to say, and a response template per audience (bank, servicer, broker, counsel) in a ten-year principal's voice. A template is a SUGGESTION for the principal's own reply: the code never sends it and never puts it in Gmail. Every template must pass the house linter (test/conversations.test.mjs runs each one for each audience and sector), so: no figures, no proper names, no statement about the firm outside a {{claim:id}} the code inserts, bank wording for banks (loan sale, OREO) and servicer wording for servicers (note sale, REO). The entries for opt_out, bounce, out_of_office and not_now carry NO template, and the loader refuses the file if one is added. The wording is the house's own and has not been reviewed by counsel or checked against outside sources: a principal edits it in a reviewed change.",
+  "version": "v1",
+  "updatedOn": "2026-12-10",
+  "timing": {
+    "_note": "[CONFIRM] Every number here is a placeholder for the owner. outOfOfficeRevisitDays: days after an automatic absence reply before a principal looks again, when the reply gave no return date. afterReturnDays: days after a stated return date. notNowRevisitDays: days after a plain 'not now'. nextQuarterLagDays: days into the next calendar quarter when they said 'next quarter'. workoutRevisitDays and noLoanSalesRevisitDays: days before checking back on a workout or a 'we do not sell loans'. stalledAfterDays: a thread with no new stage for this long is shown as possibly stalled; a principal decides.",
+    "outOfOfficeRevisitDays": 7,
+    "afterReturnDays": 2,
+    "notNowRevisitDays": 90,
+    "nextQuarterLagDays": 14,
+    "workoutRevisitDays": 90,
+    "noLoanSalesRevisitDays": 180,
+    "stalledAfterDays": 21
+  },
+  "ladder": [
+    { "id": "nda", "label": "A confidentiality agreement, their form or ours, signed before any loan-level information is shared." },
+    { "id": "data_room", "label": "Access to the data room, or the file by secure transfer if there is no data room." },
+    { "id": "documents", "label": "The documents on the checklist: the tape or loan summary first, then operating statements, rent roll and appraisal." }
+  ],
+  "documentChecklist": {
+    "_note": "For the principal's card only; never pasted into a message as is (T-12 and other shorthand would fail the linter). In the order to ask.",
+    "common": [
+      "Loan tape or one-page loan summary: balance, rate, maturity, payment status, last payment date",
+      "Note, loan agreement, mortgage or deed of trust, guaranties, and every modification or forbearance",
+      "Payment history and current payoff or default-interest statement",
+      "Most recent appraisal and any broker opinion of value",
+      "Title report or lender's title policy, and the property tax status",
+      "Environmental report (Phase I) and any property condition report",
+      "Default and demand letters, and the status of any foreclosure, receivership or bankruptcy",
+      "Borrower and guarantor financial statements held in the file"
+    ],
+    "hospitality": [
+      "T-12 operating statement and the prior two year-ends",
+      "STR report (occupancy, rate and index against the comp set)",
+      "Franchise agreement, any default letter from the brand, and the property improvement plan with its cost and deadline",
+      "Hotel occupancy tax status"
+    ],
+    "multifamily": [
+      "T-12 and trailing-three operating statements",
+      "Current rent roll with collections and delinquency",
+      "Down units and the capital budget to bring them back",
+      "Rate cap status and extension tests on floating-rate debt"
+    ],
+    "retail": [
+      "Current rent roll with lease expirations and co-tenancy clauses",
+      "T-12 operating statement and expense reconciliations",
+      "Anchor and major tenant leases, and tenant sales where reported",
+      "Lease abstracts for every tenant over a tenth of the space"
+    ]
+  },
+  "documentAsk": {
+    "_note": "The same request as one plain phrase a message may carry: no figures, no shorthand.",
+    "hospitality": "the loan documents, the payment history, twelve months of operating statements, the franchise agreement and the latest appraisal",
+    "multifamily": "the loan documents, the payment history, twelve months of operating statements, the current rent roll and the latest appraisal",
+    "retail": "the loan documents, the payment history, the current rent roll with lease expirations, twelve months of operating statements and the latest appraisal"
+  },
+  "hardStops": [
+    "No price, range, discount or share of the balance before the documents are in hand. Never 'cents on the dollar', never a percentage of UPB.",
+    "No contact with the borrower, a guarantor, the brand or anyone at the property, and no hint that we might.",
+    "Nothing about the firm beyond the approved claims (claims.json): no speed, no deposit, no track record, no promise about funds in your own words.",
+    "No name of a property, borrower, guarantor or loan in the message, even when the lender used it first, until a confidentiality agreement is signed.",
+    "Never guess who decides. Ask the person who replied; add no name, address or number that did not come from them or from a source a principal recorded.",
+    "No deadline, no quarter-end, no pressure. One reply, then wait.",
+    "Nothing from the private relationship network: who we know, who introduced whom, or what another lender did."
+  ],
+  "entries": [
+    {
+      "id": "opt_out",
+      "kind": "category",
+      "label": "They asked not to be contacted.",
+      "lenderMeans": "Exactly what they said. The reason does not matter.",
+      "goal": "Stop. The person and the address are suppressed; the account is closed to outreach.",
+      "action": "closed",
+      "recommendedAction": "Do nothing. Do not reply, do not acknowledge, do not try another person at the institution without a principal's decision.",
+      "nextStep": null,
+      "doNotSay": ["Anything. No reply of any kind goes to a person who opted out."]
+    },
+    {
+      "id": "bounce",
+      "kind": "category",
+      "label": "The message did not deliver.",
+      "lenderMeans": "The address is wrong or the person has left. Nobody read anything.",
+      "goal": "Stop writing to this address. A principal confirms the right contact from a recorded source before anything else.",
+      "action": "closed",
+      "recommendedAction": "No message. Check the institution's own site for the current person and set the contact again with its source (outbound account set-person, set-email). Never guess an address pattern.",
+      "nextStep": null,
+      "doNotSay": ["Nothing is sent to a bounced address, and no guessed variant of it."]
+    },
+    {
+      "id": "out_of_office",
+      "kind": "category",
+      "label": "An automatic absence reply.",
+      "lenderMeans": "Nothing about the firm. The message is waiting in their inbox.",
+      "goal": "Wait. Look again after they are back.",
+      "action": "wait",
+      "recommendedAction": "No message now. If the auto-reply names a colleague, do not write to that colleague on the strength of it: they were not asked. Look again on the revisit date.",
+      "nextStep": null,
+      "doNotSay": ["Do not write to the colleague an auto-reply names as if they had referred you."]
+    },
+    {
+      "id": "not_now",
+      "kind": "category",
+      "label": "They declined for now, or asked to wait.",
+      "lenderMeans": "Usually true and usually not final: nothing is for sale today, or the credit committee has not decided. A polite no from a special assets officer is worth more than silence.",
+      "goal": "Leave them alone and come back once, on a date, with something worth their time.",
+      "action": "revisit",
+      "revisit": "notNowRevisitDays",
+      "recommendedAction": "No message now. Put the revisit date in your own calendar. When it comes, any note is your own message, written fresh.",
+      "nextStep": null,
+      "doNotSay": ["No 'just checking in'. No reply that argues with the no."]
+    },
+    {
+      "id": "not_now_next_quarter",
+      "kind": "objection",
+      "categories": ["reply", "not_now"],
+      "label": "They said to come back later: next quarter, after year-end, in a few months.",
+      "keywords": ["next (?:quarter|year)", "(?:after|following|past) (?:the )?(?:quarter|year)[- ]end", "(?:try|check|circle|come|get) back (?:to (?:me|us) )?(?:in|after|next)", "(?:in|after) (?:a few|a couple of|several|\\d+|two|three|six) months", "\\bQ[1-4]\\b", "first of the year"],
+      "lenderMeans": "There is often a real reason behind the date: reserves are set at quarter-end, an exam is scheduled, or a workout has a deadline. They told you when to come back, which is an invitation.",
+      "goal": "Come back when they said, not before.",
+      "action": "revisit",
+      "revisit": "nextQuarter",
+      "recommendedAction": "No message now. The revisit date is two weeks into the next quarter, after the books are closed. Do not mention quarter-end when you write.",
+      "nextStep": null,
+      "doNotSay": ["Never mention quarter-end or any deadline of theirs back to them."]
+    },
+    {
+      "id": "interested",
+      "kind": "category",
+      "label": "They want to talk, or asked for more.",
+      "lenderMeans": "They have, or expect to have, something they would rather sell than work. They are now deciding whether you are safe to show a file to.",
+      "goal": "Make the next step easy and safe for them: a confidentiality agreement first, then the data room, then the documents.",
+      "action": "respond",
+      "recommendedAction": "Reply the same day in the same thread, under your own name. Ask for the confidentiality agreement and name the short file you work from. Do not ask what they have.",
+      "nextStep": "nda",
+      "doNotSay": ["Do not ask what is for sale or for a list.", "Do not offer a price or a range to keep them interested."],
+      "templates": {
+        "bank": {
+          "subject": "Next step on a confidentiality agreement",
+          "opener": "Thank you for coming back to me. I would like to keep this simple for your team.",
+          "ask": "Send your form of agreement, or ask for ours, and I will sign it. After that the file we work from is short: {{documents}}. Who on your side should I send the signed agreement to?",
+          "claimIds": ["nda-first"]
+        },
+        "servicer": {
+          "subject": "Next step on bidder qualification",
+          "opener": "Thank you for coming back to me. I would like to get qualified the way your desk prefers.",
+          "ask": "If there is a bidder registration or a confidentiality agreement to complete, send it and I will complete it. After that the file we work from is short: {{documents}}.",
+          "claimIds": ["nda-first", "proof-of-funds"]
+        },
+        "broker": {
+          "subject": "Next step on a confidentiality agreement",
+          "opener": "Thank you for coming back to me. I would like to make this easy for you and for the seller.",
+          "ask": "Send the confidentiality agreement the seller uses and I will sign it. After that the file we work from is short: {{documents}}. If there is a data room, access for two people on our side is enough.",
+          "claimIds": ["nda-first", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "Next step on a confidentiality agreement",
+          "opener": "Thank you for coming back to me. I would like to keep this simple for you and for your client.",
+          "ask": "Send your client's form of agreement, or ask for ours, and I will sign it. After that the file we work from is short: {{documents}}. Tell me whether you would rather I deal with you or with the lender directly.",
+          "claimIds": ["nda-first", "no-obligation"]
+        }
+      }
+    },
+    {
+      "id": "wrong_person",
+      "kind": "category",
+      "label": "They said someone else decides, or that they do not.",
+      "lenderMeans": "The seat was wrong, which is useful: the person who replied knows who handles it and has just shown they answer mail.",
+      "goal": "Thank them and ask who handles loan sales. Nothing else.",
+      "action": "respond",
+      "recommendedAction": "A short thank-you asking who handles it. Never guess the person or write to a name they did not give. Record the ownership verdict so the seat rules improve.",
+      "nextStep": null,
+      "proposedVerdict": { "element": "ownership", "result": "wrong_seat" },
+      "doNotSay": ["Do not name anyone they did not name.", "Do not ask them to forward the message."],
+      "templates": {
+        "bank": {
+          "subject": "Who handles loan sales at the bank",
+          "opener": "Thank you for letting me know, and I am sorry to have landed on the wrong desk.",
+          "ask": "Could you tell me who handles loan sales or special assets at the bank? I will write to them directly and leave you in peace. I am not asking about any particular credit, only who the right person is.",
+          "claimIds": []
+        },
+        "servicer": {
+          "subject": "Who handles note sales on your side",
+          "opener": "Thank you for letting me know, and I am sorry to have landed on the wrong desk.",
+          "ask": "Could you tell me who handles note sales or bidder qualification on your side? I will write to them directly and leave you in peace. I am not asking about any particular asset, only who the right person is.",
+          "claimIds": ["nda-first"]
+        },
+        "broker": {
+          "subject": "Who covers loan sales at your firm",
+          "opener": "Thank you for letting me know, and I am sorry to have landed on the wrong desk.",
+          "ask": "Could you tell me who covers loan sale assignments at your firm? I will write to them directly and leave you in peace. I am not asking about any particular assignment, only who the right person is.",
+          "claimIds": ["nda-first"]
+        },
+        "counsel": {
+          "subject": "Who advises lender clients on loan sales",
+          "opener": "Thank you for letting me know, and I am sorry to have landed on the wrong desk.",
+          "ask": "Could you tell me which of your colleagues advises lender clients on loan sales? I will write to them directly and leave you in peace. I am not asking about any client or matter, only who the right person is.",
+          "claimIds": ["nda-first"]
+        }
+      }
+    },
+    {
+      "id": "no_loan_sales",
+      "kind": "objection",
+      "categories": ["reply", "not_now"],
+      "label": "They said they do not sell loans.",
+      "keywords": ["(?:do not|don'?t|never|not in the business of) sell(?:ing)? (?:our |any |off )?(?:loans|notes|credits|paper)", "we (?:hold|keep|work|work out) (?:all )?(?:of )?our (?:own )?(?:loans|credits|problem loans)", "not (?:a )?seller", "(?:no|not) (?:interest(?:ed)? in|plans? to|looking to) sell", "do not (?:do|entertain) loan sales"],
+      "lenderMeans": "A policy or a habit, and usually true until the credit committee wants one credit gone. It can also mean this person has never been asked to run one. It is not hostility.",
+      "goal": "Do not argue. Stay on file as the call they make if it changes, and learn who would handle it.",
+      "action": "respond",
+      "revisit": "noLoanSalesRevisitDays",
+      "recommendedAction": "One short, gracious reply, then leave them alone until the revisit date. If the reply was sorted as not_now, send nothing.",
+      "nextStep": null,
+      "doNotSay": ["Do not tell a bank why it should sell.", "Do not mention reserves, exams or what other banks are doing."],
+      "templates": {
+        "bank": {
+          "subject": "Understood, and thank you",
+          "opener": "Understood, and thank you for telling me plainly. Most banks we speak with work their own problem loans, and that is usually the right answer.",
+          "ask": "I will not press it. If a credit ever comes up where a loan sale is the cleaner exit than a long workout, I would be glad to be one of the calls you make. Is there someone in special assets I should stay in touch with?",
+          "claimIds": ["no-obligation"]
+        },
+        "servicer": {
+          "subject": "Understood, and thank you",
+          "opener": "Understood, and thank you for telling me plainly. Many assets are better resolved through a modification or a foreclosure than a sale.",
+          "ask": "I will not press it. If a note sale ever becomes the better resolution on an asset in our size range, I would be glad to be on the bidder list. Is there a qualification step I can complete now so we are ready then?",
+          "claimIds": ["no-obligation", "nda-first"]
+        },
+        "counsel": {
+          "subject": "Understood, and thank you",
+          "opener": "Understood, and thank you for telling me plainly. Most lenders would rather work a credit themselves, and that is usually the right answer.",
+          "ask": "I will not press it. If a lender client ever asks whether a loan sale is a cleaner exit than foreclosure, I would be glad to be one of the names you can give them. May I check in once or twice a year?",
+          "claimIds": ["no-obligation", "nda-first"]
+        }
+      }
+    },
+    {
+      "id": "proof_of_funds",
+      "kind": "objection",
+      "categories": ["reply", "interested"],
+      "label": "They asked for proof of funds or evidence of capital.",
+      "keywords": ["proof of funds", "\\bPOF\\b", "(?:evidence|verification|proof) of (?:funds|capital|liquidity|financial capacity)", "bank (?:reference|statement)s?", "source of (?:funds|capital)", "financial statements?", "(?:show|demonstrate) (?:us )?(?:that )?you (?:can|are able to) close"],
+      "lenderMeans": "A screen, not an insult. They have been burned by buyers who tied up a file and could not close, and their credit policy may require it before a file leaves the bank.",
+      "goal": "Treat it as normal. Say when it is provided, in the approved words only, and offer their form.",
+      "action": "respond",
+      "recommendedAction": "Reply with the approved claim where there is one for this audience. For a bank or counsel there is no approved sentence about funds, so the reply offers a short call and their questionnaire instead; a principal answers the substance by phone.",
+      "nextStep": "nda",
+      "doNotSay": ["Never describe the firm's capital, investors or bank in your own words.", "Do not send a statement or a letter by email before a principal has decided to.", "No 'all-cash', no 'guaranteed close'."],
+      "templates": {
+        "bank": {
+          "subject": "Your question about our capital",
+          "opener": "That is a fair thing to ask before your team spends time on us, and I would rather answer it properly than in a line of email.",
+          "ask": "Could we take fifteen minutes by phone this week? I can walk you through how we are set up and what your credit team needs to see from a buyer. If you have a standard buyer questionnaire, send it and I will complete it.",
+          "claimIds": ["no-financing-contingency"]
+        },
+        "servicer": {
+          "subject": "Bidder qualification",
+          "opener": "Happy to. That is the right thing to ask of any bidder.",
+          "ask": "If you have a bidder qualification form, send it and I will complete it. If you need something sooner than a bid, tell me what your desk accepts and from whom, and I will arrange it through the proper channel.",
+          "claimIds": ["proof-of-funds", "no-financing-contingency"]
+        },
+        "broker": {
+          "subject": "Buyer qualification",
+          "opener": "Happy to. You should ask that of any buyer before you put one in front of a seller.",
+          "ask": "If you keep a buyer questionnaire, send it and I will complete it. If your seller needs something sooner than a bid, tell me what they accept and I will arrange it through the proper channel.",
+          "claimIds": ["proof-of-funds", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "Your question about our capital",
+          "opener": "That is a fair thing to ask on a client's behalf, and I would rather answer it properly than in a line of email.",
+          "ask": "Could we take fifteen minutes by phone this week? I can walk you through how we are set up and what your client would need to see from a buyer, and when. If you have a preferred form for that, send it and I will complete it.",
+          "claimIds": ["no-financing-contingency", "nda-first"]
+        }
+      }
+    },
+    {
+      "id": "nda_first",
+      "kind": "objection",
+      "categories": ["reply", "interested"],
+      "label": "They said a confidentiality agreement comes first.",
+      "keywords": ["\\bNDA\\b", "non-?disclosure", "confidentiality agreement", "\\bconfi\\b", "sign (?:our|a|the) (?:agreement|form)"],
+      "lenderMeans": "A good sign. Nobody asks for an agreement with a buyer they mean to ignore. It is their process, and how you handle it is the first thing they learn about you.",
+      "goal": "Sign theirs, without a negotiation, and say what you will need once it is in place.",
+      "action": "respond",
+      "recommendedAction": "Reply the same day. Take their form. Have counsel read it, but do not open a markup over small points: the agreement is the door, not the deal.",
+      "nextStep": "nda",
+      "doNotSay": ["Do not ask for loan-level detail before it is signed.", "Do not push your own form on a bank that has one."],
+      "templates": {
+        "bank": {
+          "subject": "Confidentiality agreement",
+          "opener": "Of course, and we would ask for the same. Please send your form and I will review and sign it.",
+          "ask": "If you would rather start from ours, say so and I will send it. Once it is in place we work from {{documents}}. Nothing further is needed from you until then.",
+          "claimIds": ["nda-first"]
+        },
+        "servicer": {
+          "subject": "Confidentiality agreement",
+          "opener": "Of course. Please send your form, or the bidder registration if that comes first, and I will complete it.",
+          "ask": "Once it is in place we work from {{documents}}. If the asset is in a data room, access for two people on our side is enough.",
+          "claimIds": ["nda-first"]
+        },
+        "broker": {
+          "subject": "Confidentiality agreement",
+          "opener": "Of course. Please send your form, or the seller's, and I will review and sign it.",
+          "ask": "Once it is in place we work from {{documents}}. If the seller has a data room, access for two people on our side is enough.",
+          "claimIds": ["nda-first"]
+        },
+        "counsel": {
+          "subject": "Confidentiality agreement",
+          "opener": "Of course. Please send your client's form and I will review and sign it.",
+          "ask": "If it is easier to start from ours, say so and I will send it. Once it is in place we work from {{documents}}.",
+          "claimIds": ["nda-first", "no-obligation"]
+        }
+      }
+    },
+    {
+      "id": "pricing",
+      "kind": "objection",
+      "categories": ["reply", "interested"],
+      "label": "They asked what you pay, or where you bid.",
+      "keywords": ["pric(?:e|es|ing)", "what (?:do|would|will|can) you (?:pay|bid|offer)", "cents on the dollar", "(?:percent|percentage|%) of (?:UPB|par|the balance|principal)", "discount", "where (?:do|would) you (?:bid|come in)", "ballpark", "indicati(?:on|ve)"],
+      "lenderMeans": "Two things at once. They are testing whether you are a wholesaler with a flat number, and they need something to justify the committee's time. A number given now is wrong, and it becomes the ceiling or the insult.",
+      "goal": "No number before documents. Say how a loan is priced, and ask for the short file under a confidentiality agreement.",
+      "action": "respond",
+      "recommendedAction": "Decline the number, explain the method in one sentence, and ask for the file. If they press on a call, the answer is the same.",
+      "nextStep": "nda",
+      "doNotSay": ["No price, range, 'ballpark' or share of the balance.", "Never 'cents on the dollar' or a percentage of UPB.", "Do not say what you paid, or what others paid, for anything."],
+      "templates": {
+        "bank": {
+          "subject": "How we price a loan",
+          "opener": "A fair question, and I would be guessing if I gave you a number today. We price each loan from its collateral and the time to resolve it.",
+          "ask": "With a confidentiality agreement in place I can give you a figure your credit team can weigh. The file we need is {{documents}}.",
+          "claimIds": ["reply-or-decline", "hold-to-figure"]
+        },
+        "servicer": {
+          "subject": "How we price a note",
+          "opener": "A fair question, and I would be guessing if I gave you a number today. We price each note from its collateral and the time to resolve it.",
+          "ask": "Once we are qualified and in the data room I can give you a figure you can take to your committee. The file we need is {{documents}}.",
+          "claimIds": ["hold-to-figure", "proof-of-funds"]
+        },
+        "broker": {
+          "subject": "How we price a loan",
+          "opener": "A fair question, and I would be guessing if I gave you a number without the file. We price each loan from its collateral and the time to resolve it.",
+          "ask": "Send the offering summary under a confidentiality agreement and I will tell you plainly whether we are a real bidder. The file we need is {{documents}}.",
+          "claimIds": ["hold-to-figure", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "How we price a loan",
+          "opener": "A fair question, and I would be guessing if I gave you a number today. We price each loan from its collateral and the time to resolve it.",
+          "ask": "With a confidentiality agreement in place I can give your client a figure to weigh against the cost of foreclosure. The file we need is {{documents}}.",
+          "claimIds": ["hold-to-figure", "nda-first"]
+        }
+      }
+    },
+    {
+      "id": "working_with_borrower",
+      "kind": "objection",
+      "categories": ["reply", "not_now"],
+      "label": "They said they are working it out with the borrower.",
+      "keywords": ["work(?:ing)? (?:it |this |things |something )?out with (?:the |our )?(?:borrower|sponsor|customer)", "forbearance", "modif(?:y|ying|ied|ication)", "workout (?:is )?(?:in (?:process|progress)|underway|under way)", "borrower (?:is|has been) (?:cooperat\\w+|perform\\w+|paying)", "(?:extension|extended) (?:the )?(?:loan|maturity)"],
+      "lenderMeans": "A forbearance or modification is in place or being papered. A sale is the fallback if it fails. They are also checking that you will not get in the way.",
+      "goal": "Respect it, stay out of the way, and be the fallback they remember.",
+      "action": "respond",
+      "revisit": "workoutRevisitDays",
+      "recommendedAction": "One short reply that asks for nothing, then leave it until the revisit date. If the reply was sorted as not_now, send nothing.",
+      "nextStep": null,
+      "doNotSay": ["Do not ask about the borrower, the terms of the workout or how it is going.", "Never suggest speaking with the borrower.", "Do not predict that the workout will fail."],
+      "templates": {
+        "bank": {
+          "subject": "Understood on the workout",
+          "opener": "Understood, and that is usually the better outcome for everyone when it holds. I will stay out of the way.",
+          "ask": "If the workout does not hold and a loan sale becomes worth a look, I would be glad to hear from you then. I will check back in a few months unless you would rather I did not.",
+          "claimIds": ["no-obligation"]
+        },
+        "servicer": {
+          "subject": "Understood on the modification",
+          "opener": "Understood, and that is usually the better outcome for everyone when it holds. I will stay out of the way.",
+          "ask": "If the modification does not hold and a note sale becomes the better resolution, I would be glad to bid then. I will check back in a few months unless you would rather I did not.",
+          "claimIds": ["no-obligation", "nda-first"]
+        },
+        "broker": {
+          "subject": "Understood on the workout",
+          "opener": "Understood, and thank you for telling me where it stands. I will stay out of the way.",
+          "ask": "If the lender's workout does not hold and a sale of the loan comes back on the table, I would be glad to hear from you then. I will check back in a few months unless you would rather I did not.",
+          "claimIds": ["no-obligation", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "Understood on the workout",
+          "opener": "Understood, and that is usually the better outcome when it holds. I will stay out of the way.",
+          "ask": "If the workout does not hold and your client weighs a loan sale against foreclosure, I would be glad to hear from you then. I will check back in a few months unless you would rather I did not.",
+          "claimIds": ["no-obligation", "nda-first"]
+        }
+      }
+    },
+    {
+      "id": "talk_to_broker",
+      "kind": "objection",
+      "categories": ["reply", "interested", "wrong_person"],
+      "label": "They said to talk to their broker or loan sale advisor.",
+      "keywords": ["(?:talk|speak|reach out|go|work) (?:to|through|with) (?:our|the|my) (?:broker|advisor|adviser|agent)", "(?:our|the) (?:broker|advisor|adviser|loan sale advisor) (?:handles|is handling|runs|is running|will)", "(?:listed|marketed|being marketed|offered) (?:with|by|through)", "(?:engaged|hired|retained) (?:a |an )?(?:broker|advisor|adviser|firm)", "contact (?:our|the) (?:broker|advisor|adviser)"],
+      "lenderMeans": "A real referral. A sale process exists or is being set up, and the advisor controls the buyer list. Going around the advisor ends it.",
+      "goal": "Go through the advisor, with the lender's blessing, and learn who it is from the lender.",
+      "action": "respond",
+      "recommendedAction": "Thank them and ask who the advisor is. Never guess the firm or the person, and do not write to an advisor on a hunch. When you write to the advisor it is a new first conversation with a broker.",
+      "nextStep": null,
+      "doNotSay": ["Do not ask the lender for the file once they have pointed you to an advisor.", "Do not name an advisor they did not name."],
+      "templates": {
+        "bank": {
+          "subject": "Your loan sale advisor",
+          "opener": "Thank you. I will go through your advisor and not around them.",
+          "ask": "Could you tell me who that is and the best way to reach them? With your permission I will mention that you pointed me their way. I will not ask you for anything further on the loan itself.",
+          "claimIds": ["nda-first"]
+        },
+        "servicer": {
+          "subject": "Your note sale advisor",
+          "opener": "Thank you. I will go through your advisor and not around them.",
+          "ask": "Could you tell me who that is and the best way to reach them? With your permission I will mention that you pointed me their way. I will not ask you for anything further on the asset itself.",
+          "claimIds": ["nda-first", "proof-of-funds"]
+        },
+        "counsel": {
+          "subject": "Your client's advisor",
+          "opener": "Thank you. I will go through the advisor and not around them.",
+          "ask": "Could you tell me who that is and the best way to reach them? With your permission I will mention that you pointed me their way. I will not ask you for anything further on the matter itself.",
+          "claimIds": ["nda-first"]
+        }
+      }
+    },
+    {
+      "id": "borrower_inquiry",
+      "kind": "objection",
+      "categories": ["reply", "wrong_person"],
+      "label": "They asked whether this is a borrower inquiry, or took you for someone seeking a loan.",
+      "keywords": ["borrower inquiry", "(?:are you|is this) (?:a |an |from a |about a )?(?:borrower|existing customer|loan request|loan application)", "(?:looking|applying|apply) for (?:a |an )?(?:loan|financing|mortgage)", "loan (?:application|request)", "(?:need|seeking|seek) (?:a loan|financing)", "(?:commercial )?lending (?:team|department|officer) (?:can|will) (?:help|assist)"],
+      "lenderMeans": "The message was routed as a loan request, or they suspect you represent one of their borrowers. Until it is corrected they will either ignore you or treat you as a risk.",
+      "goal": "Correct it in one plain sentence: a buyer of loans from lenders, not a borrower and not a borrower's agent. Then ask for the right desk.",
+      "action": "respond",
+      "recommendedAction": "Reply the same day. Say what you are and are not, and ask who handles loan sales. Say nothing that sounds like knowledge of a particular borrower.",
+      "nextStep": null,
+      "proposedVerdict": { "element": "ownership", "result": "wrong_seat", "onlyForCategory": "wrong_person" },
+      "doNotSay": ["Do not name or describe any borrower or loan to prove what you mean.", "Do not explain how you came to write to them."],
+      "templates": {
+        "bank": {
+          "subject": "A buyer of loans, not a borrower",
+          "opener": "No, and I am sorry for the confusion. I am not a borrower and I am not asking about a loan for ourselves. We buy loans from banks when a bank would rather sell a credit than work it.",
+          "ask": "If that belongs with special assets or with whoever handles loan sales, could you point me to the right person? I am not asking about any particular credit.",
+          "claimIds": ["principal-buyer"]
+        },
+        "servicer": {
+          "subject": "A note buyer, not a borrower",
+          "opener": "No, and I am sorry for the confusion. I am not a borrower and I am not asking for a loan. We bid on note sales and REO when a servicer brings an asset to market.",
+          "ask": "If that belongs with your asset managers or a bidder qualification desk, could you point me to the right person? I am not asking about any particular asset.",
+          "claimIds": ["principal-buyer", "nda-first"]
+        },
+        "broker": {
+          "subject": "A buyer of loans, not a borrower",
+          "opener": "No, and I am sorry for the confusion. I am not looking for financing. We buy loans from lenders when a lender would rather sell a credit than work it.",
+          "ask": "If your firm handles loan sale assignments, could you point me to whoever covers them? I am not asking about any particular assignment.",
+          "claimIds": ["principal-buyer", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "A buyer of loans, not a borrower",
+          "opener": "No, and I am sorry for the confusion. I do not act for a borrower and I am not asking about any matter of yours. We buy loans from lenders that would rather sell than foreclose.",
+          "ask": "If a lender client ever asks who buys loans like these, I would welcome being one of the names. Is there a colleague I should speak with instead?",
+          "claimIds": ["principal-buyer", "nda-first"]
+        }
+      }
+    },
+    {
+      "id": "loan_sold_or_paid_off",
+      "kind": "objection",
+      "categories": ["reply", "wrong_person"],
+      "label": "They said the loan paid off, was sold, or is no longer theirs.",
+      "keywords": ["(?:paid|pays|paying) (?:us )?off", "paid in full", "(?:already|have|has|been|was) sold", "no longer (?:on our books|hold|holds|own|owns|service|services|with us)", "pay-?off", "(?:transferred|assigned) (?:to|servicing)", "refinanced (?:out|away|elsewhere)"],
+      "lenderMeans": "Our read of who holds the debt was out of date. That is a fact about our sourcing, not about them, and they were kind enough to say so.",
+      "goal": "Thank them, correct the record, and leave the door open for another credit.",
+      "action": "respond",
+      "recommendedAction": "A short thank-you. Do not ask who bought it or at what price. Record the ownership verdict so the sourcing rules improve.",
+      "nextStep": null,
+      "proposedVerdict": { "element": "ownership", "result": "sold_or_paid_off" },
+      "doNotSay": ["Do not ask who the buyer was, or the price.", "Do not name the loan or the property in your thanks."],
+      "templates": {
+        "bank": {
+          "subject": "Thank you, noted",
+          "opener": "Thank you for letting me know. I have noted it and will not raise it again.",
+          "ask": "For the future, we remain a buyer of first-lien loans and OREO on hotels, multifamily and retail. If another credit comes up where a loan sale is worth a look, I would be glad to hear from you.",
+          "claimIds": ["no-obligation"]
+        },
+        "servicer": {
+          "subject": "Thank you, noted",
+          "opener": "Thank you for letting me know. I have noted it and will not raise it again.",
+          "ask": "For the future, we remain a bidder on first-lien note sales and REO on hotels, multifamily and retail. If another asset comes to market in our size range, I would be glad to be on the bidder list.",
+          "claimIds": ["no-obligation", "nda-first"]
+        },
+        "broker": {
+          "subject": "Thank you, noted",
+          "opener": "Thank you for letting me know. I have noted it and will not raise it again.",
+          "ask": "For the future, we remain a buyer of first-lien loans on hotels, multifamily and retail. If another assignment comes up in our size range, I would be glad to see it.",
+          "claimIds": ["no-obligation", "no-financing-contingency"]
+        },
+        "counsel": {
+          "subject": "Thank you, noted",
+          "opener": "Thank you for letting me know. I have noted it and will not raise it again.",
+          "ask": "For the future, we remain a buyer of first-lien loans on hotels, multifamily and retail. If a lender client weighs a loan sale against foreclosure, I would be glad to be one of the names.",
+          "claimIds": ["no-obligation", "nda-first"]
+        }
+      }
+    }
+  ]
+}

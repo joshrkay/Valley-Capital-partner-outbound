@@ -10,6 +10,7 @@
   "scripts": {
     "outbound": "node cli.mjs",
     "workbench": "node scripts/sourcer-ui.mjs",
+    "console": "node scripts/console.mjs",
     "outbound:test": "node --test test/*.test.mjs",
     "test": "node --test test/*.test.mjs",
     "sync-site": "node scripts/sync-site.mjs",
@@ -18,6 +19,9 @@
     "test:db": "OUTBOUND_TEST_PG=\"${OUTBOUND_TEST_PG:?set OUTBOUND_TEST_PG to a disposable Postgres, e.g. host=/tmp/vcpg port=54329 user=postgres}\" node --test test/db.test.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.8.0"
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@langchain/core": "1.5.4",
+    "@langchain/langgraph": "1.7.8",
+    "zod": "4.6.7"
   }
 }

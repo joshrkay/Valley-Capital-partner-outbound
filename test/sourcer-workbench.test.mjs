@@ -99,13 +99,15 @@ test('with a data folder, the Morning Desk and Shadow Network fill in, and nothi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the HTML has the six tabs, a quarter-end badge, no external requests, no send buttons, and escapes data', () => {
+test('the HTML has the nine tabs, a quarter-end badge, no external requests, no send buttons, and escapes data', () => {
   const s = buildWorkbenchState({ dir: null, asOfDate: AS_OF });
   const html = renderWorkbenchHtml(s, { nonce: 'abc123' });
-  for (const label of ['Morning Desk', 'Shadow Network', '60-Sec Basis Screener', 'Who Owns What', 'LinkedIn Drafter &amp; Tourist Detector', 'Sourcing Coverage &amp; Gaps']) {
+  // The last three (Market Intel, Engagement Plan, Improvement) are covered in test/workbench-tabs.test.mjs.
+  for (const label of ['Morning Desk', 'Shadow Network', '60-Sec Basis Screener', 'Who Owns What', 'LinkedIn Drafter &amp; Tourist Detector', 'Sourcing Coverage &amp; Gaps', 'Market Intel', 'Engagement Plan', 'Improvement']) {
     assert.ok(html.includes(`>${label}</button>`), label);
   }
-  assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 6);
+  assert.equal((html.match(/role="tabpanel"/g) ?? []).length, 9);
+  assert.equal((html.match(/role="tab"/g) ?? []).length, 9);
   assert.match(html, /Bank quarter-end window OPEN — 21 days to 2026-12-31/);
   for (const api of ['/api/screen', '/api/ownership', '/api/linkedin', '/api/lint']) assert.ok(html.includes(`data-api="${api}"`), api);
   assert.match(html, /<script nonce="abc123">/);
@@ -252,7 +254,9 @@ test('validateInput keeps only known fields and rejects overlong text', () => {
 
 test('the workbench and its script stay clear of restricted folders, sending modules and dynamic loading', () => {
   const NAMED = /['"`]deals['"`/]|deals-[a-z]+\.mjs|dealgrade|dealstages|\/(?:deals|underwrite|comps|dealfields)\.mjs|dealLoads|dealShowLoads|dealStartLoads|LOADS\.deal/;
-  for (const rel of ['src/sourcer-workbench.mjs', 'scripts/sourcer-ui.mjs', 'src/ic-memo.mjs']) {
+  const tabModules = readdirSync(join(REPO, 'src')).filter((f) => /^workbench-.*\.mjs$/.test(f)).map((f) => `src/${f}`);
+  assert.ok(tabModules.length >= 6, 'the shell\'s own modules are checked too');
+  for (const rel of ['src/sourcer-workbench.mjs', 'scripts/sourcer-ui.mjs', 'src/ic-memo.mjs', ...tabModules]) {
     const text = readFileSync(join(REPO, rel), 'utf8');
     assert.doesNotMatch(text, NAMED, rel);
     assert.doesNotMatch(text, /\bimport\s*\(|\brequire\s*\(/, rel);

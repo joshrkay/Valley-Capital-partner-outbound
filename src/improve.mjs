@@ -92,7 +92,7 @@ export function latestVerdicts(lines) {
 
 // ---- 3. First touches, from the drafts and the touch log --------------------------------------------------------------------------------
 
-function draftRecords(dir) {
+export function draftRecords(dir) {
   const records = [];
   for (const file of listFiles(join(dir, 'accounts'), '.json')) {
     const accountId = file.replace(/\.json$/, '');
