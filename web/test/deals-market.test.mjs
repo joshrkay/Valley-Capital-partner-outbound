@@ -87,7 +87,7 @@ test('matches: the table holds this deal\'s metro, ZIP and county figures, stale
   assert.equal(m.unmatchedScopeCount, 2, 'the other ZIP and the named sub-market are counted, not shown');
   assert.ok(!JSON.stringify(m.benchmarks).includes('Invented Riverside Submarket'), 'a named sub-market value is never shown against the deal');
   assert.ok(!m.benchmarks.some((b) => b.sector === 'retail'));
-  assert.deepEqual(m.missing.sort(), ['cap_rate', 'closed_sales', 'net_absorption', 'new_supply']);   // no current figure: the stale one and three never stored for this deal
+  assert.deepEqual(m.missing.sort(), ['cap_rate', 'closed_sales', 'net_absorption', 'new_supply', 'sale_price_per_unit']);   // no current figure: the stale one and four never stored for this deal
   const v = m.benchmarks.find((b) => b.metric === 'vacancy');
   assert.deepEqual([v.source.publisher, v.source.title, v.source.url, v.source.retrievedOn, v.source.approval.on], ['Invented Tourism Board', 'Invented Market Report Q3', 'https://example.test/reports/q3', '2026-10-15', '2026-10-16']);
   assert.equal(v.definition, 'Invented definition: the share of rentable units not occupied.');
@@ -440,7 +440,7 @@ test('a hotel deal in Austin and a retail deal in Phoenix read their own kind an
   const h = await page(hotel);
   assert.equal(h.market.state, 'matches');
   assert.deepEqual(h.market.benchmarks.map((b) => [b.sector, b.metro, b.metric]).sort(), [['hospitality', '12420', 'adr'], ['hospitality', '12420', 'occupancy'], ['hospitality', '12420', 'revpar']]);
-  assert.deepEqual(h.market.missing, ['new_supply']);
+  assert.deepEqual([...h.market.missing].sort(), ['new_supply', 'sale_price_per_key']);
   const retail = await world({ market, create: { type: 'retail', metro: '38060' }, place: { type: 'retail', metro: '38060', zip: '85004', county: '04013' } });
   const r = await page(retail);
   assert.deepEqual(r.market.benchmarks.map((b) => [b.sector, b.metro, b.metric]).sort(), [['retail', '38060', 'asking_rent'], ['retail', '38060', 'cap_rate'], ['retail', '38060', 'vacancy']]);
@@ -539,8 +539,8 @@ test('a stored file with exactly one record is not "no figures"; the rules the p
 
 test('every unit the engine defines is worded plainly, a share is percent, and an unknown unit falls back to its stored words', async () => {
   const units = new Set(Object.values(METRICS).flatMap((m) => Object.values(m).map((v) => v[0])));
-  assert.ok(units.size >= 9);
-  const plain = { 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year', 'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night', rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions', share: 'percent' };
+  assert.ok(units.size >= 12);
+  const plain = { 'usd-per-key': 'dollars per key', 'usd-per-unit': 'dollars per unit', 'usd-per-sf': 'dollars per square foot', 'usd-per-unit-month': 'dollars per unit per month', 'usd-per-sf-year': 'dollars per square foot per year', 'usd-per-occupied-room-night': 'dollars per occupied room night', 'usd-per-available-room-night': 'dollars per available room night', rooms: 'rooms', units: 'units', 'square-feet': 'square feet', transactions: 'transactions', share: 'percent' };
   for (const u of units) { assert.ok(Object.hasOwn(W.UNIT_WORDS, u), `${u} has a plain wording`); assert.equal(W.unitOf({ unit: u }), plain[u], u); assert.ok(!/usd|-/.test(W.unitOf({ unit: u })), u); }
   assert.equal(W.unitOf({ unit: 'new-unit' }), 'new unit');
 });
@@ -711,14 +711,14 @@ test('U5: the figures show for exactly the recorded area; the left-out count goe
   const p0 = await page(w);
   assert.equal(p0.market.benchmarks.some((b) => b.recorded), false);
   assert.equal(p0.market.unmatchedScopeCount, 2 + 5, 'the other ZIP, the riverside area and five records of the publishers\' areas');
-  assert.deepEqual([...p0.market.missing].sort(), ['cap_rate', 'closed_sales', 'net_absorption', 'new_supply']);
+  assert.deepEqual([...p0.market.missing].sort(), ['cap_rate', 'closed_sales', 'net_absorption', 'new_supply', 'sale_price_per_unit']);
   await record(w);
   const p1 = await page(w);
   const rec1 = p1.market.benchmarks.filter((b) => b.recorded);
   assert.deepEqual(rec1.map((b) => b.metric).sort(), ['asking_rent', 'new_supply', 'vacancy']);
   assert.ok(rec1.every((b) => b.scope.kind === 'named-submarket' && b.scope.name === NORTH && b.source.publisher === PUB && b.recorded.source === 'principal_estimate' && b.recorded.asOf === '2026-12-01'));
   assert.equal(p1.market.unmatchedScopeCount, p0.market.unmatchedScopeCount - 3);
-  assert.deepEqual([...p1.market.missing].sort(), ['cap_rate', 'closed_sales', 'net_absorption'], 'the new current new_supply figure is counted; the stale rent is not');
+  assert.deepEqual([...p1.market.missing].sort(), ['cap_rate', 'closed_sales', 'net_absorption', 'sale_price_per_unit'], 'the new current new_supply figure is counted; the stale rent is not');
   assert.equal(rec1.find((b) => b.metric === 'asking_rent').status, 'stale');
   assert.equal(rec1.find((b) => b.metric === 'vacancy').status, 'current');
   assert.deepEqual(p1.market.benchmarks.map((b) => b.id), [...p1.market.benchmarks].sort((a, b) => b.period.end.localeCompare(a.period.end) || a.id.localeCompare(b.id)).map((b) => b.id), 'engine order');
@@ -1089,4 +1089,31 @@ test('U5 left-out sentence: true in each of the four cases (nothing recorded; a 
   // Each sentence is its own, singular and plural, with the hyphen.
   for (const n of [1, 3]) assert.equal(new Set(W.LEFT_OUT_MODES.map((m) => W.unmatchedWords(n, m))).size, 4);
   for (const m of W.LEFT_OUT_MODES) assert.ok(!/submarket/.test(W.unmatchedWords(2, m)) && !/\s-\d/.test(W.unmatchedWords(2, m)));
+});
+
+test('the sale-price benchmarks: each kind shows its own metro-scope figure with the right metric and unit, in dollars and plain unit words, and the metric leaves the missing list', async () => {
+  const cases = [
+    { kind: 'hospitality', metro: '12420', place: { zip: '78701', county: '48453' }, metric: 'sale_price_per_key', unit: 'usd-per-key', value: 185000, dollars: '$185,000', words: 'dollars per key', missing: 'sale price per key' },
+    { kind: 'multifamily', metro: '19740', place: {}, metric: 'sale_price_per_unit', unit: 'usd-per-unit', value: 212.5, dollars: '$212.50', words: 'dollars per unit', missing: 'sale price per unit' },
+    { kind: 'retail', metro: '38060', place: { zip: '85004', county: '04013' }, metric: 'sale_price_per_sf', unit: 'usd-per-sf', value: 240, dollars: '$240', words: 'dollars per square foot', missing: 'sale price per sf' },
+  ];
+  for (const c of cases) {
+    const make = (records) => world({ market: records, create: { type: c.kind, metro: c.metro }, place: { type: c.kind, metro: c.metro, ...c.place } });
+    const without = await page(await make({ schema: 1, records: [] }));
+    assert.ok(without.market.missing.includes(c.metric), `${c.kind}: missing before`);
+    const w = await make([metroOnly(c.kind, c.metro, c.metric, c.unit, c.value)]);
+    const p = await page(w);
+    assert.equal(p.market.state, 'matches', c.kind);
+    assert.deepEqual(p.market.benchmarks.map((b) => [b.metric, b.unit, b.value]), [[c.metric, c.unit, c.value]], c.kind);
+    assert.ok(!p.market.missing.includes(c.metric), `${c.kind}: no longer missing`);
+    assert.equal(W.valueOf(p.market.benchmarks[0]), c.dollars);
+    assert.equal(W.unitOf(p.market.benchmarks[0]), c.words);
+    const html = await renderHtml(PANEL, { d: p });
+    assert.ok(html.includes(`<th scope="row">${c.metric.replace(/_/g, ' ')}</th>`), c.kind);
+    assert.ok(html.includes(`${c.dollars}<div class="small muted">${c.words}</div>`), `${c.kind}: dollar value and plain unit in the row`);
+    assert.ok(!html.includes('usd per'), `${c.kind}: no raw unit words`);
+    noJunk(html, c.kind);
+    assert.equal(W.missingWords([c.metric]), `No current figure for: ${c.missing}.`);
+  }
+  assert.equal(W.missingWords(['sale_price_per_key']), 'No current figure for: sale price per key.');
 });
