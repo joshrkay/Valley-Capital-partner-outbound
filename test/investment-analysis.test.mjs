@@ -40,3 +40,11 @@ test('explicit downside and duration constraints exclude a high modeled expected
  const ranked=rankInstitutionalOpportunities([row],.2,{maxNegativeNpvProbability:.2,maxWorstNpvLossPerCapital:.6,maxExpectedMonths:30});
  assert.equal(ranked.ranked.length,0);assert.match(ranked.excluded[0].reason,/downside/);
 });
+test('market matched sale-price growth is a counterfactual per-key metric, not property valuation',()=>{
+ const property={metro:'38060',sector:'hospitality'};
+ const metric='sale_price_per_key',unit='usd-per-key';
+ const records=[b(100000,'2024-01-01','2024-12-31','old',{metric,unit}),b(120000,'2025-01-01','2025-12-31','new',{metric,unit})];
+ const input={metric,unit,marketStartId:'old',marketEndId:'new',propertyStart:obs(100000,'2024-01-01','2024-12-31','a'),propertyEnd:obs(75000,'2025-01-01','2025-12-31','b')};
+ const r=marketRelative({property,records,input,now});
+ assert.equal(r.ok,true);assert.equal(r.marketMatchedEndMetric,120000);assert.equal(r.observedVsMarketMatched,-45000);
+});
