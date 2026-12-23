@@ -22,18 +22,18 @@
       "signalKind": "event",
       "pacing": { "minIntervalSeconds": 21 },
       "robots": {
-        "checkedOn": "2026-11-18",
+        "checkedOn": "2026-12-22",
         "url": "https://caldwellcounty.texas.gov/robots.txt",
         "status": 200,
         "relevant": ["User-agent: *", "Disallow: /admin", "Disallow: /api", "Disallow: /auth"],
         "allowsUs": true
       },
       "terms": {
-        "checkedOn": "2026-11-18",
+        "checkedOn": "2026-12-22",
         "url": "https://caldwellcounty.texas.gov/disclaimer",
         "automatedAccess": "not forbidden; unreasonable load and circumventing rate limits are",
         "quote": "You may read, print and download material from this site for personal, non-commercial use, and for any use permitted by the Texas Public Information Act. You may not: ... use automated means to place an unreasonable load on the site, or to circumvent its rate limits; harvest personal information from the site for solicitation",
-        "version": "effective 21 August 2026; the page says it is under review by the County District Attorney's office"
+        "version": "effective 21 August 2026 and, on the recheck of 2026-12-22, not revised since; the page says it is under review by the County District Attorney's office"
       },
       "barriers": [],
       "verdict": "allowed",
@@ -48,8 +48,8 @@
         "decision": "allowed",
         "decidedOn": "2026-11-18",
         "by": "a principal",
-        "robotsCheckedOn": "2026-11-18",
-        "termsCheckedOn": "2026-11-18",
+        "robotsCheckedOn": "2026-12-22",
+        "termsCheckedOn": "2026-12-22",
         "cadence": "weekly",
         "use": "Lender-level use only, as a use permitted by the Texas Public Information Act; never harvesting personal information for solicitation.",
         "conditions": [
@@ -59,7 +59,7 @@
         ],
         "recheckEvery": "monthly",
         "recheckUrl": "https://caldwellcounty.texas.gov/disclaimer",
-        "nextRecheckOn": "2026-12-18"
+        "nextRecheckOn": "2027-01-22"
       },
       "toConfirm": []
     },

@@ -87,5 +87,5 @@ test('sources.json: a recorded principal decision has the gate\'s shape, matches
     if (d.nextRecheckOn !== undefined) assert.ok(isDate(d.nextRecheckOn) && d.nextRecheckOn > d.termsCheckedOn, `${s.id}: nextRecheckOn after the terms check`);
   }
   const c = reg.sources.find((s) => s.id === 'tx-caldwell-notices-of-sale').principalDecision;
-  assert.deepEqual([c.decidedOn, c.recheckEvery, c.nextRecheckOn], ['2026-11-18', 'monthly', '2026-12-18']);
+  assert.deepEqual([c.decidedOn, c.termsCheckedOn, c.recheckEvery, c.nextRecheckOn], ['2026-11-18', '2026-12-22', 'monthly', '2027-01-22']);
 });

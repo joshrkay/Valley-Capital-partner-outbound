@@ -448,7 +448,7 @@ The backfill of Jefferson's NED archive (`report?t=14`, monthly from January 202
 - no borrower, and no individual named in a notice, is ever contacted from this data;
 - the county's disclaimer is rechecked monthly, because it is under review by the County District Attorney's office.
 
-The decision is the gate: the adapter's terms come from it, and the source runs only while the entry is enabled, its verdict allowed, and today is on or before `nextRecheckOn` (2026-12-18 at first). After that date the weekly job refuses and fails until a principal rereads the disclaimer and records the check (`termsCheckedOn`, `terms.checkedOn`) and the next date.
+The decision is the gate: the adapter's terms come from it, and the source runs only while the entry is enabled, its verdict allowed, and today is on or before `nextRecheckOn` (2026-12-18 at first; after the recheck of 2026-12-22 found the disclaimer unchanged, 2027-01-22). After that date the weekly job refuses and fails until a principal rereads the disclaimer and records the check (`termsCheckedOn`, `terms.checkedOn`) and the next date.
 
 **The list.** One GET a week of `https://caldwellcounty.texas.gov/foreclosures`, which holds every notice since 2020, 21 seconds after robots.txt. Each `li.doc-item` is one notice:
 
