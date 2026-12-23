@@ -63,6 +63,7 @@ import { work, JOB_KINDS } from './src/platform/worker.mjs';
 import { push, pull } from './src/platform/move.mjs';
 import { smoke } from './src/platform/smoke.mjs';
 import { doctor, doctorReport } from './src/platform/doctor.mjs';
+import { tick, statePath, readState, writeState } from './src/platform/schedule.mjs';
 import { runCallPrep, saveNotes, runCallExtract, buildExtractPrompt, confirmInFolder, rejectProposal, editProposal, listCalls, renderProposal, needDate, MAX_NOTES } from './src/calls.mjs';
 import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
@@ -511,6 +512,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   outbound platform doctor [--strict]             what the database accepts against what this code can queue: each job kind and later
                                                   table, and which migration files to apply, in order. Changes nothing. Exits 0
                                                   unless --strict (a migration that switches a feature on is the owner's to apply)
+  outbound mini tick [--queue] [--dry-run] [--max N]   one run of the schedule on your own worker host (docs/mac-mini.md): runs the queue, any day
+                                                  of the week. With --queue (or OUTBOUND_MINI_QUEUE=true) it first queues what has come due
+                                                  since its last tick, catching up after sleep; use that only once the GitHub schedule is off
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
   outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build|sources.area [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--lane ID] [--force] [--bank fdic:CERT (people.build)]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
@@ -583,7 +587,7 @@ async function main() {
     return;
   }
 
-  if (['worker', 'enqueue', 'platform'].includes(cmd)) {   // the platform's commands use the database, not a local data folder
+  if (['worker', 'enqueue', 'platform', 'mini'].includes(cmd)) {   // the platform's commands use the database, not a local data folder
     const env = process.env;
     if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the service key, for the worker and operators only).');
     if (cmd === 'platform' && sub === 'doctor') {   // changes nothing: see src/platform/doctor.mjs for how it asks
@@ -598,6 +602,16 @@ async function main() {
       if (done.some((d) => d.outcome === 'failed')) process.exitCode = 1;
       return out(`${done.length} job(s) run.`);
     }
+    if (cmd === 'mini' && sub === 'tick') {   // one run of the schedule on a worker host that is not GitHub Actions (docs/mac-mini.md)
+      const queue = flags.queue === true || env.OUTBOUND_MINI_QUEUE === 'true';
+      const path = statePath(env);
+      const verify = async (name) => (await client.unitOfWork(name === 'enforcement' || name === 'occorders' ? LOADS.enforcement : name === 'mergerapps' ? LOADS.mergers : LOADS.sales, (dir) => runVerify(dir, name, rules, { sample: 0 }), { retries: 0 })).result === true;
+      const r = await tick({ client, rules, env, state: readState(path), queue, dryRun: flags['dry-run'] === true, max: Number(flags.max ?? 20), verify, log: (l) => console.log(l), deps: { makeModelClient: env.ANTHROPIC_API_KEY ? makeClient : null } });
+      if (flags['dry-run'] !== true && queue) writeState(path, r.state);
+      if (!r.ok) process.exitCode = 1;
+      return out(`${queue ? `${r.queued.length} job(s) ${flags['dry-run'] === true ? 'would be queued' : 'queued'}; ` : 'queueing is off (GitHub Actions is the scheduler); '}${r.jobs.length} job(s) run; ${r.checks.filter((c) => !c.ok).length} of ${r.checks.length} check(s) failed.`);
+    }
+    if (cmd === 'mini') { out('Usage: outbound mini tick [--queue] [--dry-run] [--max N]'); process.exitCode = 1; return; }
     if (cmd === 'enqueue') {
       if (!JOB_KINDS.includes(sub)) throw new Error(`Usage: outbound enqueue ${JOB_KINDS.join('|')}`);
       if (sub === 'sources.area' && flags.force !== undefined && flags.force !== true) throw new Error('--force takes no value.');

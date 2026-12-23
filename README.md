@@ -24,21 +24,28 @@ Start with `docs/prd-signal-pipeline.md` for the pipeline, and `docs/research-ag
 - **The FDIC adapter has run live** (2026-11-13): 268 banks, 8 quarters to June 30, 2026, about 7 seconds, public data with no key. The scoring weights, thresholds and tier cuts in `scoring.json` are **placeholders**. The buy box (`buybox.json`) has `[CONFIRM]` fields a principal must fill. Until then `score run` refuses, or with `--draft-buybox` it labels its list PROVISIONAL.
 - **The CMBS adapter has run live** on 40 trusts (2026-11-13) with a generic User-Agent. `config.sec.userAgent` stays a `[CONFIRM]` placeholder, and the adapter refuses to run until a principal fills it with the firm's name and contact (PRD Q11).
 - **Enforcement orders have run live from the Federal Reserve and the OCC** (2026-11-16). **FDIC orders are built blind and run on a principal's machine** (see below); their first run there is the test. State orders were checked and not built (PRD next-five E18-S2). Orders add no points (D-E1).
-- **The platform is built but not deployed.** The migrations and their access rules pass 16 tests on Postgres 16 (`npm run test:db`). The client, worker and web app are tested against a fake of Supabase's REST API; the first run against a real project is E12-S7, which needs a Supabase project and a Vercel team (PRD Q17, Q18).
+- **The platform is deployed and the worker runs on a schedule** (checked against the live project on 2026-12-22):
+  - The Supabase project has the foundation and accepts 14 job kinds. The worker (GitHub Actions) had run 60 jobs since 2026-11-17: the FDIC check, scoring and the triage weekly, the CMBS pull monthly, the SEC filings listener on weekdays, enforcement orders, merger applications and FDIC loan sales. The web app's production deployment serves `main`.
+  - **No research, drafting or call job has run on the platform.** Everything above is the signal pipeline. The first-live-run warnings in this list still apply to the briefer and the drafter.
+  - **Four migrations are not applied there:** `jobs_sba504`, `jobs_people`, `mail_connections` and `jobs_area`. Each switches a feature on and is the owner's to apply. `outbound platform doctor` asks the live database what it accepts and names the files to apply, in order; it changes nothing.
+  - The migrations and their access rules pass 16 tests on Postgres 16 (`npm run test:db`). The client, worker and web app are tested against a fake of Supabase's REST API.
+  - The worker can also run on a principal's Mac, every day of the week, with catch-up after sleep: `docs/mac-mini.md` (built, not yet run on a Mac).
+- **Two things the schedule turned up** (2026-12):
+  - The Federal Reserve moved the H.2 week list out of its index page into `ReleaseDates.json` (week of 2026-12-14). The merger-applications adapter reads the page first, then that file.
+  - The CMBS pull skips a trust whole when any of its asset records lacks an asset number or a reporting period. Two new 2026 trusts were skipped that way on 2026-12-20. The run notes and the `edgar.accounted` check now give each skipped trust's CIK, filing, file and which field was missing. **Why those records lack the field has not been looked at** (the SEC refused the environment this was written in); whether to keep a trust's good records is an open decision.
 - **Not built yet:**
   - county records beyond Caldwell (PRD E5). Built (`docs/county-loans.md`):
     - the document record and its weekly diff;
     - the lender match to `fdic:CERT`;
     - the notice-list adapter interface with an invented example;
     - "Loans we can see" on the bank page and county rows on Status;
-    - the first real county, Caldwell County, TX (its posted notices of trustee's sale, read weekly on a principal's decision of 2026-11-18, each notice's OCR text read with `pdftotext` from poppler-utils), and the weekly worker job `loans.watch`, whose migration is written but not applied.
+    - the first real county, Caldwell County, TX (its posted notices of trustee's sale, read weekly on a principal's decision of 2026-11-18, each notice's OCR text read with `pdftotext` from poppler-utils), and the weekly worker job `loans.watch`. The live database accepts that job kind (checked 2026-12-22); no `loans.watch` job had run there.
 
     No other county adapter exists yet;
   - City of Austin construction permits (`docs/austin.md`, `outbound sources run austin`): built and switched off. Shows, for a deal in Travis, Williamson or Hays county, the stored building permits at its street and number and the new building permits issued in its ZIP by year. Display only, never graded; the pull refuses before any request until `config.json` `place.austin` records a principal's decision.
   - SBA 504 first mortgages (`docs/sba-504.md`, `outbound sources run sba504`, `outbound sba504 ...`): built. The SBA's quarterly file of every 504 loan, kept for hotels in the six metros as a holdings census: one file per bank, the quarter's change, saved ad hoc searches. Context for principals only; its worker job `sources.sba504` has a migration that is written but not applied;
   - servicers as scored candidates (E4-S3);
   - a contact-data vendor's API (E7-S2 tests a vendor's exported results; no vendor is wired in);
-  - deploying the platform (E12-S7);
   - Gmail drafts and reply detection (E9) are built as a command-line tool (`src/mailbox.mjs`, below) but have not been run against a real mailbox, and the web app and the worker never call them. Sends and replies are recorded by hand in the web app: see "Working without Gmail" below. Sending one approved email from the engine (`src/gmailsend.mjs`) is built and SWITCHED OFF: see "Sending one approved email" below;
   - state enforcement orders (next-five E18-S2 has the Federal Reserve, the OCC, and the FDIC on a principal's machine; state orders were checked and not built, see the PRD), and merger applications the OCC or the FDIC decide alone (E18-S3 reads the Federal Reserve's H.2);
   - quarterly nurture (E10);

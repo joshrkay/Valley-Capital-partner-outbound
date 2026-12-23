@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The platform worker on a principal's Mac, once an hour at :17, every day (docs/mac-mini.md).
+     Copy to ~/Library/LaunchAgents/, replace REPLACE_WITH_REPO_PATH and REPLACE_WITH_HOME (three places), then: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.valleycapital.outbound-worker.plist
+     launchd runs a missed time once when the Mac wakes; the tick itself catches up on every schedule it slept through. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.valleycapital.outbound-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>REPLACE_WITH_REPO_PATH/scripts/mini/run-tick.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Minute</key><integer>17</integer></dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>REPLACE_WITH_HOME/.valley-outbound/worker.log</string>
+  <key>StandardErrorPath</key><string>REPLACE_WITH_HOME/.valley-outbound/worker.log</string>
+</dict>
+</plist>
