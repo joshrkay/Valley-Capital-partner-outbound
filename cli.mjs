@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Command line for the three outbound agents. Prospect data lives in $OUTBOUND_DATA_DIR (outside the repo); nothing here can send a message.
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { dataDir, insideRepo } from './src/paths.mjs';
 import { loadRules } from './src/rules.mjs';
 import { readJson, readJsonl, writeJson, readText, listFiles, exists, safeId, audit } from './src/store.mjs';
@@ -61,6 +62,7 @@ import { runVendorTest, passVendor, listVendors } from './src/vendors.mjs';
 import { work, JOB_KINDS } from './src/platform/worker.mjs';
 import { push, pull } from './src/platform/move.mjs';
 import { smoke } from './src/platform/smoke.mjs';
+import { doctor, doctorReport } from './src/platform/doctor.mjs';
 import { runCallPrep, saveNotes, runCallExtract, buildExtractPrompt, confirmInFolder, rejectProposal, editProposal, listCalls, renderProposal, needDate, MAX_NOTES } from './src/calls.mjs';
 import { runOutcomesReport, renderOutcomesReport } from './src/outcomes.mjs';
 import { addPerson, addFirm, addMembership, listNetwork } from './src/network.mjs';
@@ -506,6 +508,9 @@ const HELP = `Outbound agents. Set OUTBOUND_DATA_DIR to a private folder OUTSIDE
   Platform (PRD E12): needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the worker's key; never put it in the web app).
   outbound platform smoke                         check a new project with SUPABASE_URL and SUPABASE_ANON_KEY (the PUBLIC key only):
                                                   sign-ups off, every table and function present and refusing the public key
+  outbound platform doctor [--strict]             what the database accepts against what this code can queue: each job kind and later
+                                                  table, and which migration files to apply, in order. Changes nothing. Exits 0
+                                                  unless --strict (a migration that switches a feature on is the owner's to apply)
   outbound worker [--max N]                       run queued jobs until the queue is empty (or N have run); prints ids and outcomes only
   outbound enqueue sources.fdic|sources.edgar|sources.filings|sources.fdicsales|sources.sba504|sources.enforcement|sources.mergerapps|loans.watch|score.run|triage.run|sweep.run|research.run|draft.run|call.prep|call.extract|people.build|sources.area [--account ID] [--channel C] [--step N] [--date D] [--by NAME] [--draft-buybox] [--include-hq] [--since YYYY-MM-DD] [--retrieval anthropic|perplexity] [--candidate K] [--tier A|B] [--limit N] [--effort low|medium] [--escalate] [--lane ID] [--force] [--bank fdic:CERT (people.build)]
   outbound platform push [--from DIR]             copy a data folder into the platform (default: OUTBOUND_DATA_DIR); safe to re-run
@@ -581,6 +586,12 @@ async function main() {
   if (['worker', 'enqueue', 'platform'].includes(cmd)) {   // the platform's commands use the database, not a local data folder
     const env = process.env;
     if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (the service key, for the worker and operators only).');
+    if (cmd === 'platform' && sub === 'doctor') {   // changes nothing: see src/platform/doctor.mjs for how it asks
+      const r = await doctor({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, migrationsDir: join(dirname(fileURLToPath(import.meta.url)), 'supabase', 'migrations') });
+      console.log(doctorReport(r));
+      if (flags.strict && !r.ok) process.exitCode = 1;
+      return;
+    }
     const client = platformClient({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY });
     if (cmd === 'worker') {
       const done = await work({ client, rules, max: Number(flags.max ?? 10), log: (l) => console.log(l), deps: { makeModelClient: env.ANTHROPIC_API_KEY ? makeClient : null } });
