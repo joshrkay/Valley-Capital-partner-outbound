@@ -200,9 +200,13 @@ export async function verifyEdgar({ dir, sec, fetchImpl = globalThis.fetch, samp
   const outcomes = state.outcomes ?? [];
 
   // 1. Every filer is accounted for, and nothing that looks like CMBS was set aside as something else.
-  const doubtful = outcomes.filter((o) => o.outcome !== 'cmbs' && CMBS_NAME.test(o.company ?? '') && o.outcome !== 'no_ex102');
+  // A trust with bad records passed the CMBS namespace test before it was skipped, so it is CMBS whatever its name says: the name
+  // test alone missed a skipped trust whose shelf name is not on the list.
+  const doubtful = outcomes.filter((o) => o.outcome === 'bad_records' || (o.outcome !== 'cmbs' && CMBS_NAME.test(o.company ?? '') && o.outcome !== 'no_ex102'));
+  // Which ones, by CIK (a public filer number, never a name), with what the pull recorded about each skipped trust.
+  const detail = (o) => `CIK ${o.cik} ${o.outcome}${o.outcome === 'bad_records' ? ` (${o.count ?? '?'}${o.records ? ` of ${o.records}` : ''} assets${o.missing ? `: ${o.missing.assetNumber} without assetNumber, ${o.missing.reportingPeriodEndDate} without reportingPeriodEndDate` : ''}${o.accession ? `; ${o.accession} ${o.file ?? ''}`.trimEnd() : ''})` : ''}`;
   checks.push(check('edgar.accounted', outcomes.length === state.counts?.filings && !doubtful.length,
-    `${outcomes.length} of ${state.counts?.filings} filers have a recorded outcome: ${['cmbs', 'too_large', 'not_cmbs', 'no_ex102', 'bad_records', 'error'].map((k) => `${outcomes.filter((o) => o.outcome === k).length} ${k}`).join(', ')}.${doubtful.length ? ` ${doubtful.length} look like CMBS by name but were not read as CMBS; check them.` : ''}`,
+    `${outcomes.length} of ${state.counts?.filings} filers have a recorded outcome: ${['cmbs', 'too_large', 'not_cmbs', 'no_ex102', 'bad_records', 'error'].map((k) => `${outcomes.filter((o) => o.outcome === k).length} ${k}`).join(', ')}.${doubtful.length ? ` ${doubtful.length} are CMBS, by name or by their file, but were not read as CMBS; check them: ${doubtful.slice(0, 10).map(detail).join('; ')}${doubtful.length > 10 ? `; and ${doubtful.length - 10} more` : ''}.` : ''}`,
     doubtful.length ? { doubtful: doubtful.slice(0, 20) } : undefined));
 
   // 2. The parser against plain counting: for a few trusts, fetch the EX-102 again and compare loans and total balance.

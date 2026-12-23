@@ -221,3 +221,20 @@ test('property-only records are folded into their parent loan, so a portfolio is
   const loan = toLoan({ asset: assets[0], trust: { cik: '1', name: 'T' }, idx, sectors: ['multifamily'], src: {} });
   assert.equal(loan, null, 'no property type in this fixture, so no sector: dropped, as any loan outside the buy box is');
 });
+
+test('a CMBS trust with unusable records is skipped whole, and its outcome says which filing, how many records and which field', async () => {
+  const dir = makeDir();
+  // The same file with the reporting period taken off the first loan record.
+  const broken = EX102.replace(/<reportingPeriodEndDate>[^<]*<\/reportingPeriodEndDate>/, '');
+  assert.notEqual(broken, EX102);
+  const r = await run(dir, { ...SEC_CFG, ...fakeSec({ ex102: broken }) });
+  const o = readJson(edgarPaths(dir).state).outcomes.find((x) => x.cik === '1000001');
+  assert.equal(o.outcome, 'bad_records');
+  assert.equal(o.count, 1);
+  assert.deepEqual(o.missing, { assetNumber: 0, reportingPeriodEndDate: 1 });
+  assert.ok(o.records >= 1);
+  assert.equal(o.accession, '0009999999-26-000102');
+  assert.equal(o.file, 'exh_102.xml');
+  assert.equal(r.loansKept ?? 0, 0);
+  assert.match(JSON.stringify(readJsonl(join(dir, 'sources', 'runs.jsonl'))), /1 of \d+ asset\(s\) unusable \(0 without assetNumber, 1 without reportingPeriodEndDate\) in 0009999999-26-000102 exh_102\.xml; trust skipped/);
+});

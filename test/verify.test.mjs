@@ -118,6 +118,21 @@ test('EDGAR: on clean data every check passes; the parser equals a plain count o
   assert.match(r.sample[0].check, /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/1000001\/000999999926000102\/ \(open the EX-102/);
 });
 
+test('EDGAR: a trust skipped for bad records is flagged whatever its name, by CIK with what was wrong; an older record without the detail still reads', async () => {
+  const dir = await edgarDir();
+  const p = join(dir, 'sources', 'edgar', 'state.json');
+  const st = readJson(p);
+  st.outcomes.push({ cik: '1000008', company: 'Example Capital I Trust 2026-EX1', outcome: 'bad_records', count: 4, records: 30, missing: { assetNumber: 0, reportingPeriodEndDate: 4 }, accession: '0009999999-26-000900', file: 'exh_102.xml' });
+  st.outcomes.push({ cik: '1000007', company: 'Example Capital I Trust 2026-EX2', outcome: 'bad_records', count: 2 });
+  st.counts.filings += 2; writeJson(p, st);
+  const c = byId(await verifyEdgar({ dir, sec: SEC_CFG, fetchImpl: fakeSec().fetchImpl, sleep: async () => {} }))['edgar.accounted'];
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.detail.doubtful.map((o) => o.cik).sort(), ['1000007', '1000008']);
+  assert.match(c.summary, /CIK 1000008 bad_records \(4 of 30 assets: 0 without assetNumber, 4 without reportingPeriodEndDate; 0009999999-26-000900 exh_102\.xml\)/);
+  assert.match(c.summary, /CIK 1000007 bad_records \(2 assets\)/);
+  assert.doesNotMatch(c.summary, /Example Capital/, 'CIKs only: the check prints into a scheduled job log');
+});
+
 test('EDGAR: a CMBS-looking filer set aside as something else is flagged; a placeholder contact skips the re-read', async () => {
   const dir = await edgarDir();
   const p = join(dir, 'sources', 'edgar', 'state.json');

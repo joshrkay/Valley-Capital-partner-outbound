@@ -382,7 +382,15 @@ export async function runEdgar({ dir, metros, buybox, sec, scoring = {}, fetchIm
         if (parsed.namespace !== CMBS_NS) { counts.notCmbs++; outcomes.push({ cik, company, outcome: 'not_cmbs', namespace: parsed.namespace }); continue; }
         counts.cmbsTrusts++;
         const bad = parsed.assets.filter((a) => !a.fields.assetNumber || !a.fields.reportingPeriodEndDate);
-        if (bad.length) { counts.trustErrors++; outcomes.push({ cik, company, outcome: 'bad_records', count: bad.length }); notes.push(`trust ${f.cik}: ${bad.length} asset(s) without assetNumber or reporting period; trust skipped`); continue; }
+        if (bad.length) {
+          // The trust is skipped whole, so say exactly what was wrong: which filing and file, how many of its records, and which of the
+          // two fields. A principal can then open that one file. Counts and public filing references only.
+          const missing = { assetNumber: bad.filter((a) => !a.fields.assetNumber).length, reportingPeriodEndDate: bad.filter((a) => !a.fields.reportingPeriodEndDate).length };
+          counts.trustErrors++;
+          outcomes.push({ cik, company, outcome: 'bad_records', count: bad.length, records, missing, accession: f.accession, file: ex.name });
+          notes.push(`trust ${f.cik}: ${bad.length} of ${records} asset(s) unusable (${missing.assetNumber} without assetNumber, ${missing.reportingPeriodEndDate} without reportingPeriodEndDate) in ${f.accession} ${ex.name}; trust skipped`);
+          continue;
+        }
         const folded = mergePropertyRecords(parsed.assets);
         parsed.assets = folded.assets;
         counts.propertyRecordsMerged = (counts.propertyRecordsMerged ?? 0) + folded.merged;
