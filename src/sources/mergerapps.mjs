@@ -68,6 +68,26 @@ export function weeksFromIndex(html) {
   return [...new Set([...String(html ?? '').matchAll(/href="(?:\/releases\/h2\/)?(\d{8})(?:\/(?:default\.htm)?)?"/g)].map((m) => m[1]))].sort();
 }
 
+// From the week of 2026-12-14 the index page no longer carries the links: a script on it reads this file and writes them in. Seen
+// 2026-12-22: [{ yearValue, Months: [{ MonthName, MonthValue, Dates: ["YYYYMMDD", ...] }] }], newest year first, back to 1996.
+export const H2_RELEASE_DATES = `${H2_INDEX}ReleaseDates.json`;
+// The same weeks from that file, oldest first. Before 2005-10-15 a week was a PDF only (the page's own H2_DEFAULT_START), which the
+// old index's links never matched either, so those are left out. Anything that is not a real calendar date is dropped; a body that
+// is not the list of years gives no weeks, and the run then fails as it does for an index with none.
+export const H2_FIRST_HTML_WEEK = '20051015';
+const realDay = (w) => /^\d{8}$/.test(w) && !Number.isNaN(Date.parse(`${w.slice(0, 4)}-${w.slice(4, 6)}-${w.slice(6)}T00:00:00Z`)) && new Date(`${w.slice(0, 4)}-${w.slice(4, 6)}-${w.slice(6)}T00:00:00Z`).toISOString().slice(0, 10).replace(/-/g, '') === w;
+export function weeksFromReleaseDates(body) {
+  let years;
+  try { years = typeof body === 'string' ? JSON.parse(body) : body; } catch { return []; }
+  if (!Array.isArray(years)) return [];
+  const out = new Set();
+  for (const y of years) for (const m of Array.isArray(y?.Months) ? y.Months : []) for (const d of Array.isArray(m?.Dates) ? m.Dates : []) {
+    const w = String(d ?? '');
+    if (realDay(w) && w >= H2_FIRST_HTML_WEEK) out.add(w);
+  }
+  return [...out].sort();
+}
+
 // A district page's "Filings received" table: { weekEnding, rows: [{ filer, types, proposal, newspaper, fedreg }] }, or null with no table.
 export function parseDistrictPage(html) {
   const s = String(html ?? '');
@@ -245,8 +265,10 @@ export async function runMergerApps({ dir, mergers = {}, fetchImpl = globalThis.
   const get = async (path) => { await pace(); counts.requests++; return (await getText(new URL(path, FED_WWW).toString(), {}, { fetchImpl, userAgent: ua, sleep, retries: 2, maxBytes: 3_000_000 })).text; };
   const state = readJson(p.state, { weeks: {} });
   try {
-    const all = weeksFromIndex(await get(H2_INDEX));
-    if (!all.length) throw new Error('The H.2 index lists no weeks: the page may have changed. Nothing was written.');
+    // The links in the page itself (the layout to 2026-12), else the file the page's script reads (the layout since).
+    let all = weeksFromIndex(await get(H2_INDEX));
+    if (!all.length) { all = weeksFromReleaseDates(await get(H2_RELEASE_DATES).catch((e) => { if (e instanceof HttpError && e.status === 404) return ''; throw e; })); counts.indexFromReleaseDates = all.length ? 1 : 0; }
+    if (!all.length) throw new Error('The H.2 index lists no weeks, in the page or in ReleaseDates.json: the page may have changed. Nothing was written.');
     const from = addDays(now.toISOString().slice(0, 10), -7 * mergers.backfillWeeks).replace(/-/g, '');
     const todo = all.filter((w) => w >= from && !state.weeks?.[w]);
     const batch = todo.slice(0, mergers.maxWeeksPerRun);

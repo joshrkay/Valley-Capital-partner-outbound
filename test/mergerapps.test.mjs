@@ -9,13 +9,13 @@ import { loadRules } from '../src/rules.mjs';
 import { readJson } from '../src/store.mjs';
 import { RUNS, CHANGES } from '../src/sources/runlog.mjs';
 import {
-  runMergerApps, verifyMergerApps, mergerPaths, weeksFromIndex, parseDistrictPage, proposalParties, applicationOf, parseActions, applyOutcomes,
+  runMergerApps, verifyMergerApps, mergerPaths, weeksFromIndex, weeksFromReleaseDates, parseDistrictPage, proposalParties, applicationOf, parseActions, applyOutcomes,
   closingEvent, mergerSignals, validateMergerConfig,
 } from '../src/sources/mergerapps.mjs';
 import { detectMergerSignals, scoreBank } from '../src/score.mjs';
 import { buildCard } from '../src/candidates.mjs';
 import { LOADS } from '../src/uow.mjs';
-import { fakeH2, districtPage, PEOPLE } from './mergerapps-fake.mjs';
+import { fakeH2, districtPage, PEOPLE, releaseDates } from './mergerapps-fake.mjs';
 import { INSTITUTIONS } from './enforcement-fake.mjs';
 
 const rules = loadRules();
@@ -196,4 +196,37 @@ test('THE GAP: mergers that closed from leadDays after the first H.2 week, split
   assert.deepEqual(g.rows.map((r) => r.transnum), ['2', '3']);
   const out = execFileSync('node', [join(REPO, 'cli.mjs'), 'mergers', 'gap'], { env: { ...process.env, OUTBOUND_DATA_DIR: dir }, encoding: 'utf8' });
   assert.match(out, /Seen only at their close: 2 \(66\.7%\)/);
+});
+
+// ---- The index since 2026-12: the weeks are in ReleaseDates.json, not in the page --------------------------------------------------
+test('the release-dates file: every HTML-era week, oldest first; PDF-era weeks, impossible dates and other shapes give none', () => {
+  assert.deepEqual(weeksFromReleaseDates(releaseDates(['20261107', '20261024', '20261031'])), ['20261024', '20261031', '20261107']);
+  assert.deepEqual(weeksFromReleaseDates([{ yearValue: '2026', Months: [{ Dates: ['20261205', '20261205', '20261340', 'x', null, 20261212] }] }, { yearValue: '2005', Months: [{ Dates: ['20051008', '20051015'] }] }]), ['20051015', '20261205', '20261212']);
+  for (const bad of ['', '<html>not json</html>', '{}', '{"Months":[]}', null, [{ Months: 'x' }], [{ Months: [{ Dates: 'x' }] }]]) assert.deepEqual(weeksFromReleaseDates(bad), []);
+});
+
+test('a run against the new index reads the same weeks from ReleaseDates.json and stores the same applications', async () => {
+  const a = world(), b = world();
+  const before = await run(a);
+  const site = fakeH2({ layout: 'json' });
+  const after = await run(b, site);
+  assert.equal(after.outcome, 'ok');
+  assert.deepEqual(site.calls.slice(0, 2), ['/releases/h2/', '/releases/h2/ReleaseDates.json']);
+  assert.equal(after.weeks, before.weeks);
+  assert.equal(after.applications, before.applications);
+  assert.deepEqual(Object.keys(apps(b)).sort(), Object.keys(apps(a)).sort());
+  assert.ok(Object.keys(apps(b)).length > 0);
+  // The old layout never asks for the file.
+  const old = fakeH2(); await run(world(), old);
+  assert.ok(!old.calls.includes('/releases/h2/ReleaseDates.json'));
+});
+
+test('the new index with no file, or a file that is not the list, fails the run and writes nothing', async () => {
+  for (const site of [fakeH2({ layout: 'json', releaseDatesBody: '<html>moved</html>' }), fakeH2({ layout: 'json', status: { '/releases/h2/ReleaseDates.json': 404 } })]) {
+    const dir = world();
+    const r = await run(dir, site);
+    assert.equal(r.outcome, 'failed');
+    assert.match(r.errors[0], /lists no weeks, in the page or in ReleaseDates\.json/);
+    assert.deepEqual(apps(dir), {});
+  }
 });

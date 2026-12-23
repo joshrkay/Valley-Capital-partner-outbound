@@ -31,9 +31,19 @@ export const DELACTIONS = (w) => (w === '20261107' ? `<html><body><h3>Bank Holdi
 <h4>San Francisco</h4><p>Example Coast Bancorp, Harbor, California -- withdrawal of its application to acquire Example Coast Bank, Harbor, California.</p><p>Withdrawn: November 6, 2026</p>
 <p>Example Holdings, Inc., Houston, Texas -- relief from certain commitments entered into by Pat Person.</p><p>Granted: November 5, 2026</p></body></html>` : '<html><body><h3>Bank Holding Companies</h3></body></html>');
 
-export function fakeH2({ weeks = WEEKS, pages = PAGES(), missing = [], status = {} } = {}) {
+// layout 'links' is the index seen on 2026-11-16 (the weeks are links in the page). layout 'json' is the one seen on 2026-12-22: the page
+// holds "Loading release dates..." and a script, and the weeks are in ReleaseDates.json (years newest first, with one PDF-era week).
+export const releaseDates = (weeks) => {
+  const years = {};
+  for (const w of [...weeks, '20050702']) ((years[w.slice(0, 4)] ??= {})[w.slice(0, 6)] ??= []).push(w);
+  return JSON.stringify(Object.keys(years).sort().reverse().map((y) => ({ yearValue: y, Months: Object.keys(years[y]).sort().reverse().map((m) => ({ MonthName: 'Month', MonthValue: m, Dates: years[y][m].sort() })) })));
+};
+export function fakeH2({ weeks = WEEKS, pages = PAGES(), missing = [], status = {}, layout = 'links', releaseDatesBody } = {}) {
   const calls = [];
-  const files = { '/releases/h2/': `<html><body>${weeks.map((w, i) => `<a href="${i % 2 ? w : `${w}/default.htm`}">${w}</a>`).join(' ')}<a href="20050702/h2.pdf">old</a></body></html>` };
+  const files = layout === 'json'
+    ? { '/releases/h2/': '<html><body><div id="h2ReleaseDates"><p>Loading release dates...</p><noscript><p>JavaScript is required to display the release dates.</p></noscript></div><script>var H2_JSON_URL = "ReleaseDates.json";</script></body></html>',
+      '/releases/h2/ReleaseDates.json': releaseDatesBody ?? releaseDates(weeks) }
+    : { '/releases/h2/': `<html><body>${weeks.map((w, i) => `<a href="${i % 2 ? w : `${w}/default.htm`}">${w}</a>`).join(' ')}<a href="20050702/h2.pdf">old</a></body></html>` };
   for (const w of weeks) {
     for (const d of DISTRICTS) if (!missing.includes(`${w}/${d}`)) files[`/releases/h2/${w}/${d}.htm`] = districtPage(w, d, pages[w]?.[d] ?? []);
     files[`/releases/h2/${w}/delactions.htm`] = DELACTIONS(w);
