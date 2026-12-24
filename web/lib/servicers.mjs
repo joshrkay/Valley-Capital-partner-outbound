@@ -16,7 +16,7 @@ export function loansFor(loans, name) {
   return Object.values(loans ?? {}).filter((l) => (l.specialServicer ?? 'Unknown') === want)
     .sort((a, b) => rank(b) - rank(a) || (b.balance ?? 0) - (a.balance ?? 0) || String(a.key).localeCompare(String(b.key)));
 }
-const rank = (l) => (l.signals ?? []).reduce((n, s) => n + ({ note_sale: 8, special_servicing: 4, delinquent: 2, foreclosure: 2, reo: 2, matured_nonperforming: 2, dpo: 2, maturing: 1 }[s.type] ?? 0), 0);
+const rank = (l) => (l.signals ?? []).reduce((n, s) => n + ({ note_sale: 8, special_servicing: 4, delinquent: 2, foreclosure: 2, reo: 2, matured_nonperforming: 2, dpo: 2, maturing: 1, low_dscr: 1, low_occupancy: 1 }[s.type] ?? 0), 0);
 
 // "ABS-EE 0001888524-26-019853 exh_102.xml" -> the filing's address on sec.gov, or null if the endpoint is not in that shape.
 export function filingUrl(source, cik) {

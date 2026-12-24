@@ -222,7 +222,10 @@
     "windowDays": 365
   },
   "cmbs": {
-    "_note": "CMBS loan signals (PRD E4-S3). A loan is 'maturing' when its maturity (or post-modification maturity) falls within maturityMonths. A placeholder, like every number here.",
-    "maturityMonths": 18
+    "_note": "CMBS loan signals (PRD E4-S3). A loan is 'maturing' when its maturity (or post-modification maturity) falls within maturityMonths. The early warnings, a watch list that never acts and never scores: 'low_occupancy' when a property's latest physical occupancy is under occupancyBelow, 'low_dscr' when its latest debt coverage (net cash flow, else NOI) is under dscrBelow, counted only from a statement that ended within statementMonths of the loan's reporting period. Placeholders, like every number here.",
+    "maturityMonths": 18,
+    "occupancyBelow": 0.8,
+    "dscrBelow": 1,
+    "statementMonths": 24
   }
 }

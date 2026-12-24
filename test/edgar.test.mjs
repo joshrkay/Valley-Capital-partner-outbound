@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { makeDir, PLACEHOLDER_UA } from './kit.mjs';
 import { loadRules } from '../src/rules.mjs';
 import { readJson, readJsonl } from '../src/store.mjs';
-import { parseFormIndex, latestByCik, filingsByCik, coFiled, mergePropertyRecords, quartersFor, parseCmbsAssets, decodeEntities, metroIndex, toLoan, loanSignals, specialServicerFromReport, runEdgar, edgarPaths, CMBS_NS, checkLoanFields } from '../src/sources/edgar.mjs';
+import { parseFormIndex, latestByCik, filingsByCik, coFiled, mergePropertyRecords, quartersFor, parseCmbsAssets, decodeEntities, metroIndex, toLoan, loanSignals, WATCH_SIGNAL_TYPES, specialServicerFromReport, runEdgar, edgarPaths, CMBS_NS, checkLoanFields } from '../src/sources/edgar.mjs';
 import { getText } from '../src/sources/http.mjs';
 import { fakeSec, FORM_IDX, EX102, NOT_CMBS, REPORT, idxLine } from './edgar-fake.mjs';
 
@@ -65,10 +65,33 @@ test('signals: note sale, special servicing until the loan goes back to the mast
   const idx = metroIndex(rules.metros);
   const [mf, , , retail] = parseCmbsAssets(EX102).assets.map((asset) => toLoan({ asset, trust: { cik: '1', name: 'T' }, idx, sectors: rules.buybox.sectors.include, src: {} }));
   const types = (l, o) => loanSignals(l, { now: NOW, ...o }).map((s) => s.type);
-  assert.deepEqual(types(mf), ['special_servicing', 'note_sale', 'delinquent', 'maturing']);
-  assert.deepEqual(types(retail), ['maturing'], 'returned to the master servicer after its transfer, so not in special servicing');
+  // The fixture's properties report 0.92x coverage (an early warning) and 81% occupancy (not one).
+  assert.deepEqual(types(mf), ['special_servicing', 'note_sale', 'delinquent', 'maturing', 'low_dscr']);
+  assert.deepEqual(types(retail), ['maturing', 'low_dscr'], 'returned to the master servicer after its transfer, so not in special servicing');
   assert.deepEqual(types(mf, { maturityMonths: 6 }).includes('maturing'), false);
   assert.deepEqual(types({ ...mf, paidOff: true }), []);
+});
+
+test('early warnings: occupancy under 80% and coverage under 1.00x, from a recent statement, labelled with the figures and never above the limit', () => {
+  const P = (occ, dscr, to, noi = null) => ({ reportedFinancials: { physicalOccupancyFraction: occ, dscrNcf: dscr, dscrNoi: noi, statementTo: to } });
+  const sig = (props, o) => loanSignals({ period: '2026-11-17', properties: props }, { now: NOW, ...o });
+  assert.deepEqual(sig([P(0.64, 0.78, '2026-06-30')]), [
+    { type: 'low_occupancy', label: 'Occupancy 64%, under 80%' },
+    { type: 'low_dscr', label: 'Debt coverage 0.78x, under 1.00x (statement to 2026-06-30)' },
+  ]);
+  assert.deepEqual(sig([P(0.8, 1, '2026-06-30')]), [], 'at the limit is not under it');
+  assert.deepEqual(sig([P(0.7999, 0.999, null)]).map((s) => s.label), ['Occupancy 79.9%, under 80%', 'Debt coverage 0.99x, under 1.00x (statement period not given)'], 'rounded down, never printed as the limit');
+  assert.deepEqual(sig([P(null, null, '2026-06-30', 0.9)]).map((s) => s.type), ['low_dscr'], 'NOI coverage when net cash flow is absent');
+  assert.deepEqual(sig([P(0.95, 0.5, '2023-12-31')]), [], 'a statement more than 24 months before the reporting period is too old to count');
+  assert.deepEqual(sig([P(0.95, 0.5, '2023-12-31')], { statementMonths: 48 }).map((s) => s.type), ['low_dscr'], 'the window is a setting');
+  assert.deepEqual(sig([P(0.9, 1.4, '2026-06-30'), P(0.7, 0.85, '2026-03-31'), P(null, null, null)]).map((s) => s.label), [
+    'Occupancy under 80% at 1 of 3 properties (lowest 70%)',
+    'Debt coverage under 1.00x at 1 of 3 properties (lowest 0.85x, statement to 2026-03-31)',
+  ]);
+  assert.deepEqual(sig([P(1.25, -0.2, '2026-06-30')]).map((s) => s.type), ['low_dscr'], 'an occupancy above 100% is not a fraction and is ignored; negative coverage is real');
+  assert.deepEqual(sig([P(0.85, 1.1, '2026-06-30')], { occupancyBelow: 0.9, dscrBelow: 1.25 }).map((s) => s.type), ['low_occupancy', 'low_dscr'], 'both limits are settings');
+  assert.deepEqual(loanSignals({ period: '2026-11-17', paidOff: true, properties: [P(0.1, 0.1, '2026-06-30')] }, { now: NOW }), [], 'nothing for a paid-off loan');
+  assert.deepEqual(WATCH_SIGNAL_TYPES, ['low_occupancy', 'low_dscr']);
 });
 
 test('a repeated workout code is kept whole, every listed code signals, and the new fields are optional with a format check', () => {

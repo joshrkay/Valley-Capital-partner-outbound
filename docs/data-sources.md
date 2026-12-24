@@ -344,6 +344,7 @@ Built: `docs/sba-504.md` has the facts, the rules and the commands. **Checked** 
 |---|---|---|---|---|
 | CMBS loan marked for note sale (workout code 5) | SEC CMBS | Monthly | Special servicer | The sale is planned: act now |
 | CMBS loan moved to special servicing, or maturing within the window | SEC CMBS | Monthly | Special servicer | Months |
+| CMBS early warning: a property's latest occupancy under 80%, or its debt coverage under 1.00x from a statement of the last 24 months (`low_occupancy`, `low_dscr`; limits in `scoring.json` `cmbs`) | SEC CMBS | Monthly | Special servicer, as a watch list: never acts, never scores | Months to quarters: before the loan goes late |
 | Noncurrent or past-due CRE rising, first charge-offs | FDIC | Quarterly | Bank | Quarters (**built**) |
 | Bank meets the concentration screen (construction 100%, or CRE 300% with 50% growth, of total risk-based capital) | Call Reports (UBPR as a cross-check) | Quarterly | Bank | Quarters: pressure from examiners |
 | Enforcement order | OCC, FDIC, Fed, state lists | Monthly | Bank | Months |

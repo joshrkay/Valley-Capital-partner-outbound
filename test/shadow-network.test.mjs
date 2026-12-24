@@ -118,4 +118,10 @@ test('extractFromCmbsLoans skips Unknown servicers and non-distressed loans when
   ]);
   assert.equal(obs.length, 1);
   assert.equal(obs[0].ref, '3');
+  // An early warning is a watch list: it neither excludes a loan nor counts as distress.
+  const watch = extractFromCmbsLoans([
+    { key: '4', specialServicer: 'Real Servicer', signals: [{ type: 'low_dscr' }], metros: ['12420'], sectors: ['retail'], balance: 5000000 },
+    { key: '5', specialServicer: 'Real Servicer', signals: [{ type: 'maturing' }, { type: 'low_occupancy' }], metros: ['12420'], sectors: ['retail'], balance: 5000000 },
+  ]);
+  assert.deepEqual(watch.map((o) => o.ref), ['4'], 'as if it had no signal at all');
 });
