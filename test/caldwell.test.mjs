@@ -36,13 +36,13 @@ test('the gate is the principal\'s decision in sources.json: allowed, dated, who
   assert.match(e.principalDecision.conditions.join(' '), /lender-level/i);
   assert.match(e.principalDecision.conditions.join(' '), /no individual named in a notice, is ever contacted/i);
   assert.match(e.principalDecision.conditions.join(' '), /disclaimer monthly/i);
-  assert.equal(e.principalDecision.nextRecheckOn, '2026-12-18');
+  assert.deepEqual([e.principalDecision.termsCheckedOn, e.principalDecision.nextRecheckOn], ['2026-12-22', '2027-01-22']);
   assert.equal(caldwellCounty.terms.decision, 'allowed');
   assert.equal(caldwellCounty.minIntervalMs, 21000, 'sources.json pacing: 21 seconds');
   assert.equal(intervalFrom({ pacing: { minIntervalSeconds: 5 } }), 21000, 'never less than 21 seconds');
   assert.equal(runnable(caldwellCounty, { now: T1 }).ok, true);
   // After the recheck date, nothing runs until a principal rechecks and records the next date.
-  assert.match(runnable(caldwellCounty, { now: new Date('2026-12-19T09:00:00Z') }).reason, /rechecked by 2026-12-18/);
+  assert.match(runnable(caldwellCounty, { now: new Date('2027-01-23T09:00:00Z') }).reason, /rechecked by 2027-01-22/);
   // An entry not enabled, or with no decision, refuses.
   assert.match(runnable(caldwellSource({ ...e, enabled: false }), { now: T1 }).reason, /no recorded decision/);
   assert.match(runnable(caldwellSource({ ...e, principalDecision: null }), { now: T1 }).reason, /no recorded decision/);

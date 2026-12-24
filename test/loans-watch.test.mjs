@@ -43,10 +43,10 @@ test('the worker\'s loans.watch job runs every watched county in its own unit of
   assert.doesNotMatch(JSON.stringify(job.result), /Example|Sample|Placeholder|files\//, 'the job result holds counts, not names or links');
   // After the decision's recheck date the job refuses and fails, which turns the workflow red.
   await platformClient({ url, key: 'anon-key', accessToken: 'user:pat@example.test', fetchImpl: fake.fetchImpl }).enqueue('loans.watch');
-  await work({ client: service, rules, deps: { fetchImpl: fakeCaldwell().fetchImpl, now: () => new Date('2026-12-21T14:00:00Z'), sleep: async () => {} } });
+  await work({ client: service, rules, deps: { fetchImpl: fakeCaldwell().fetchImpl, now: () => new Date('2027-01-25T14:00:00Z'), sleep: async () => {} } });
   assert.equal(fake.jobs[1].status, 'failed');
   assert.deepEqual([fake.jobs[1].result.counties[0].outcome], ['refused']);
-  assert.match(fake.jobs[1].result.counties[0].error, /rechecked by 2026-12-18/);
+  assert.match(fake.jobs[1].result.counties[0].error, /rechecked by 2027-01-22/);
 });
 
 test('the workflow installs pdftotext and queues loans.watch on the Monday cron, before scoring and the triage, once enabled', () => {
