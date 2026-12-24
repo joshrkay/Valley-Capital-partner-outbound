@@ -266,7 +266,7 @@ export function dispositionOf(loan, previous = null) {
 }
 
 // What makes a loan worth a principal's attention. Workout code 5 (note sale) is the most direct signal there is.
-export function loanSignals(loan, { now = new Date(), maturityMonths = 18 } = {}) {
+export function loanSignals(loan, { now = new Date(), maturityMonths = 18, occupancyBelow = 0.8, dscrBelow = 1, statementMonths = 24 } = {}) {
   const s = [];
   const add = (type, label) => s.push({ type, label });
   if (loan.paidOff) return s;
@@ -286,8 +286,35 @@ export function loanSignals(loan, { now = new Date(), maturityMonths = 18 } = {}
     if (mat >= now.toISOString().slice(0, 10) && mat <= horizon.toISOString().slice(0, 10)) add('maturing', `Matures ${mat}`);
   }
   if (loan.modification) add('modified', `Modified: ${loan.modification.label}`);
+  // Early warnings (WATCH_SIGNAL_TYPES): the properties' own latest figures from the servicer's report, a watch list rather than distress.
+  // Occupancy carries no measurement date in the filing, so none is given. Coverage counts only from a statement that ended within
+  // statementMonths of the loan's reporting period, and its label says when that was; a statement with no end date is counted and says so.
+  const props = loan.properties ?? [];
+  const occ = props.map((p) => fraction(p.reportedFinancials?.physicalOccupancyFraction ?? p.occupancy)).filter((v) => v !== null);
+  const lowOcc = occ.filter((v) => v < occupancyBelow);
+  if (lowOcc.length) {
+    const low = Math.min(...lowOcc);
+    add('low_occupancy', props.length > 1 ? `Occupancy under ${pctLabel(occupancyBelow)} at ${lowOcc.length} of ${props.length} properties (lowest ${pctLabel(low)})` : `Occupancy ${pctLabel(low)}, under ${pctLabel(occupancyBelow)}`);
+  }
+  const cov = props.map((p) => ({ v: coverageOf(p), to: p.reportedFinancials?.statementTo ?? null }))
+    .filter((c) => c.v !== null && !(c.to && loan.period && monthsBetween(c.to, loan.period) > statementMonths));
+  const lowCov = cov.filter((c) => c.v < dscrBelow);
+  if (lowCov.length) {
+    const low = lowCov.reduce((a, b) => (b.v < a.v ? b : a));
+    const when = low.to ? `statement to ${low.to}` : 'statement period not given';
+    add('low_dscr', props.length > 1 ? `Debt coverage under ${ratioLabel(dscrBelow)} at ${lowCov.length} of ${props.length} properties (lowest ${ratioLabel(low.v)}, ${when})` : `Debt coverage ${ratioLabel(low.v)}, under ${ratioLabel(dscrBelow)} (${when})`);
+  }
   return s;
 }
+
+// The early-warning signal types: a watch list, never distress. Consumers that act on "any signal" leave these out.
+export const WATCH_SIGNAL_TYPES = Object.freeze(['low_occupancy', 'low_dscr']);
+const fraction = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+const coverageOf = (p) => { const f = p.reportedFinancials; const v = f ? (f.dscrNcf ?? f.dscrNoi) : p.dscr; return typeof v === 'number' && Number.isFinite(v) ? v : null; };
+// Rounded down, so a value under the limit never prints as the limit itself (0.7999 is 79.9%, 0.999 is 0.99x).
+const pctLabel = (v) => `${Math.floor(Math.round(v * 1e6) / 1e3) / 10}%`;
+const ratioLabel = (v) => `${(Math.floor(Math.round(v * 1e6) / 1e4) / 100).toFixed(2)}x`;
+const monthsBetween = (a, b) => { const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
 
 // ---- The special servicer, from the distribution report's cover ------------------------------------------------------------------
 // The labels that start the next cell on a distribution report's cover, seen in October 2026 filings.
@@ -393,7 +420,7 @@ export async function runEdgar({ dir, metros, buybox, sec, scoring = {}, fetchIm
           counts.loansRead++;
           const loan = toLoan({ asset: a, trust, idx, sectors, src: src(a) });
           if (loan) {
-            loan.signals = loanSignals(loan, { now, maturityMonths: scoring?.cmbs?.maturityMonths ?? 18 }); loans[loan.key] = loan; kept++;
+            loan.signals = loanSignals(loan, { now, maturityMonths: scoring?.cmbs?.maturityMonths ?? 18, occupancyBelow: scoring?.cmbs?.occupancyBelow ?? 0.8, dscrBelow: scoring?.cmbs?.dscrBelow ?? 1, statementMonths: scoring?.cmbs?.statementMonths ?? 24 }); loans[loan.key] = loan; kept++;
             const fc = checkLoanFields(a);
             for (const k of fc.absent) absent[k]++;
             for (const i of fc.issues) { counts.fieldIssues++; if (counts.fieldIssues <= 20) notes.push(`trust ${f.cik} asset ${a.fields.assetNumber}: ${i.field} ${i.problem}`); }

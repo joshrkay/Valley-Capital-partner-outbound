@@ -7,6 +7,7 @@
 //
 // Firms/organizations only: never stores personal phone numbers, emails, or borrower solicitation lists.
 // Pure deterministic code: zero LLM calls, zero network calls, never touches outreach drafts or restricted folders.
+import { WATCH_SIGNAL_TYPES } from './sources/edgar.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from './paths.mjs';
@@ -146,7 +147,8 @@ export function extractFromCmbsLoans(loansObj = {}) {
     if (!l || typeof l !== 'object') continue;
     const servicer = cleanName(l.specialServicer ?? '');
     if (!servicer || servicer.toLowerCase() === 'unknown') continue;
-    const signals = Array.isArray(l.signals) ? l.signals : [];
+    // Early warnings (low occupancy, low coverage) are a watch list: they neither count as distress nor exclude a loan.
+    const signals = (Array.isArray(l.signals) ? l.signals : []).filter((s) => !WATCH_SIGNAL_TYPES.includes(s.type ?? s));
     const activeDistress = signals.some((s) => ['special_servicing', 'note_sale', 'delinquent', 'maturity_soon'].includes(s.type ?? s));
     if (signals.length > 0 && !activeDistress) continue;
     const metros = Array.isArray(l.metros) ? l.metros : (l.metro ? [l.metro] : [null]);
